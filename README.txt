@@ -5,8 +5,8 @@
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
 
-  · 普通用户（安装、启动、操作、排障） → 请读  【使用说明.txt】
-  · 验证结果与原始证据                 → 请读  【验证记录.txt】 + 验证证据/
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-Setup-V1.0.exe，
+    按向导安装即可（详见下文 六、组装 Release）
   · 版本变更                           → 请读  【CHANGELOG.txt】
 
 ──────────────────────────────────────────────────────────────────────────────
@@ -38,7 +38,7 @@
      尽量低的延迟与开销。不叠加非必需的体验功能。
 
   4. 开源、可复现、可扩展
-     —— 源码、构建脚本、验证记录全部公开，欢迎社区继续修改和扩展。
+     —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
   二、功能概览（V1.0）
@@ -130,7 +130,7 @@
   兼容性是本项目的首要目标。我们直接用 Khronos 官方的 OpenXR 一致性测试
   （OpenXR-CTS，conformance_cli v1.1.65）来验收，而不是只靠自研测试。
 
-  3.1  Khronos OpenXR CTS 结果（开发阶段实测，详见 验证记录.txt）
+  3.1  Khronos OpenXR CTS 结果（开发阶段实测，conformance_cli v1.1.65）
 
   ┌────────────┬──────────────────────────────┬───────────────────────────────────────────────┐
   │ 日期       │ 图形 API / 范围              │ 结果                                          │
@@ -148,8 +148,7 @@
   │            │ 虚拟手输入                   │                                               │
   └────────────┴──────────────────────────────┴───────────────────────────────────────────────┘
 
-  · 原始 XML 在 验证证据/ 目录（cts_d3d11_auto_2026-12-23.xml、
-    cts_d3d11_composition_interactive_2026-12-22.xml、ext_audit_2026-12-23.txt）。
+  · 以上均为开发阶段 CTS 原始输出的实测数据（用例数 / 断言数 / 耗时）。
   · 需要说明：交互类（需要真人按键/转头）用例只做过可选的部分试跑，没有取得
     “全量含交互一次通过”的 CTS 报告，因此 不能宣称已通过 Khronos OpenXR
     合规认证。自动组（无需人操作的全部用例）当前 0 失败。
@@ -211,8 +210,6 @@
   third_party/openxr_loader/  OpenXR Loader 导出定义（用于生成导入库，不含二进制）
   third_party/licenses/     Release 运行时依赖的第三方许可文本
   monado/LICENSES/          Monado 上游第三方许可文本
-  使用说明.txt              面向用户的中文使用说明（发布包内名为 README.txt）
-  验证记录.txt / 验证证据/  CTS 摘要与原始结果 XML（已脱敏）
   CHANGELOG.txt             更新记录
 
   仓库中 不包含：
@@ -279,11 +276,9 @@
     HWvrglass-Runtime-V1.0/
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
-      hwrx.config.json / hwrx.desktop.state / README.txt / LICENSE
+      hwrx.config.json / hwrx.desktop.state / LICENSE
       THIRD_PARTY_NOTICES.txt
       third_party_licenses/
-      VERIFICATION.txt
-      VERIFICATION_EVIDENCE/
       runtime/
         monado-service.exe / openxr_monado.dll / posehost.exe
         openxr_hwrx.json      （首次启动或 install-openxr 时生成）
@@ -350,8 +345,8 @@
   · 显示与光学：畸变、投影、IPD 模型、更广的 FOV 尝试。
   · 运行时界面与工具：主菜单、桌面模式、校准流程、控制中心体验。
   · 扩展支持：如果你愿意实现并验证 CTS，新增扩展广告 PR 非常欢迎
-    —— 但请同时更新 验证记录.txt 和 验证证据/。
-  · 文档与翻译：使用说明、排障手册、英文版文档。
+    —— 请在 PR 中附上新增扩展的 CTS 验证结果。
+  · 文档与翻译：README、排障手册、英文版文档。
 
   提 PR 前的小建议：
 

@@ -23,7 +23,7 @@ HWvrglass Runtime V1.0 安装说明
 二、安装之后
   · 安装目录会写入 assistant_dir.txt 与 env_paths.txt（记录的正是你在第 2 步确认的路径）。
   · 安装包里的文件已全部释放到安装目录，本目录（setup.exe 和 README.txt）不再需要，可以直接删除。
-  · 运行时使用说明见安装目录下的 README.txt，验证记录见 VERIFICATION.txt。
+  · 运行时使用说明见仓库 README.txt。
   · 如需卸载：删除安装目录，再删除桌面和开始菜单的「VRGlass 助手」快捷方式即可。
 
 三、注意事项

@@ -1071,7 +1071,7 @@ namespace HWvrglassSetup
                     "安装位置：\r\n  " + target + "\r\n\r\n" +
                     "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n" +
                     "  · 桌面\r\n  · 开始菜单\r\n\r\n" +
-                    "使用说明见安装目录 README.txt；验证记录见 VERIFICATION.txt。\r\n" +
+                    "使用说明见仓库 README.txt。\r\n" +
                     "安装包里的文件已全部释放到安装目录，setup.exe 和同目录 README.txt 不再需要，可以手动删除。" +
                     (errors.Length > 0 ? "\r\n\r\n注意：\r\n" + errors : "");
                 SetStep(4);
