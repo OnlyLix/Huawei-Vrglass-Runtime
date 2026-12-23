@@ -191,6 +191,17 @@ if (Test-Path $pcmode) {
 		(Join-Path $M '..\suite\official\HwPCVR Assistant\pcCastScreen\Hmd.dll'),
 		(Join-Path $M '..\suite\official\pcCastScreen\Hmd.dll')
 	)
+	$adFile = Join-Path $M 'assistant_dir.txt'
+	if (Test-Path -LiteralPath $adFile) {
+		$ad = (Get-Content -LiteralPath $adFile -Encoding UTF8 -TotalCount 1)
+		if ($ad) {
+			$ad = $ad.Trim()
+			$hmdCandidates = @(
+				(Join-Path $ad 'pcCastScreen\Hmd.dll'),
+				(Join-Path $ad 'steamVRDriver\huaweiVR\bin\win64\Hmd.dll')
+			) + $hmdCandidates
+		}
+	}
 	foreach ($b in Get-ProgramBases) {
 		$hmdCandidates += @(
 			(Join-Path $b 'pcCastScreen\Hmd.dll'),
@@ -301,6 +312,17 @@ if (-not $env:HWRX_HMD_DIR) {
 		(Join-Path $M 'official\pcCastScreen'),
 		(Join-Path $M 'official\HwPCVR Assistant\pcCastScreen')
 	)
+	$adFile = Join-Path $M 'assistant_dir.txt'
+	if (Test-Path -LiteralPath $adFile) {
+		$ad = (Get-Content -LiteralPath $adFile -Encoding UTF8 -TotalCount 1)
+		if ($ad) {
+			$ad = $ad.Trim()
+			$hdCandidates = @(
+				(Join-Path $ad 'pcCastScreen'),
+				(Join-Path $ad 'steamVRDriver\huaweiVR\bin\win64')
+			) + $hdCandidates
+		}
+	}
 	foreach ($b in Get-ProgramBases) {
 		$hdCandidates += @(
 			(Join-Path $b 'pcCastScreen'),

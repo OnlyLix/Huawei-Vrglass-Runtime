@@ -207,6 +207,7 @@
   tools/light/              点亮面板、切回 PC 模式辅助工具源码
   tools/hwrx_config.py      配置 JSON 到环境变量的映射工具
   packaging/                Release 包使用的启动、停止、OpenXR 注册脚本和默认配置
+  installer/                单文件安装向导源码（Installer.cs、app.manifest、构建脚本、安装说明）
   third_party/openxr_loader/  OpenXR Loader 导出定义（用于生成导入库，不含二进制）
   third_party/licenses/     Release 运行时依赖的第三方许可文本
   monado/LICENSES/          Monado 上游第三方许可文本
@@ -296,13 +297,30 @@
         hwrx.desktop.state
         3dof/hwrx-3dof.exe
 
-  packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先从
-  用户本机的标准华为官方安装路径查找 Hmd.dll，找不到时提示用户自行安装官方驱动。
-  文档对应关系：README.txt ← 使用说明.txt，VERIFICATION.txt ← 验证记录.txt，
-  VERIFICATION_EVIDENCE/ ← 验证证据/，CHANGELOG.txt 同名。
+  packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先读取
+  安装程序写入的 assistant_dir.txt（官方助手目录），其次查找用户本机的标准
+  华为官方安装路径，找不到时提示用户自行安装官方驱动。
+
+  6.1  打包单文件安装程序
+
+  在组装好的 Release 目录基础上，用系统自带的 .NET Framework 4.x 编译器生成
+  安装向导（无额外依赖）：
+
+      installer\build_installer.cmd <Release目录> <输出exe>
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.0 D:\VRGLASS_Release\HWvrglass-Runtime-V1.0-Setup\HWvrglass-Runtime-Setup-V1.0.exe
+
+  脚本把 Release 目录打成 zip 嵌入 exe 作为资源，并带上 installer\README.txt。
+  安装向导行为：中文四步向导；自动检测华为官方助手 / Steam / SteamVR /
+  HUAWEI VR Glass 6DoF Driver，缺任一项报错并阻止继续；默认安装到
+  %LOCALAPPDATA%\Programs\HWvrglass-Runtime（可浏览更改，免管理员）；释放
+  全部文件、写入 assistant_dir.txt，并在桌面和开始菜单创建「VRGlass 助手」
+  快捷方式（hwrx-switch --launch，先启动官方助手，侧栏附带 OpenXR 切换按钮）。
+  另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] 用于自动测试。
 
   当前 Release 附件（GitHub Releases 页面 V1.0）：
-    · HWvrglass-Runtime-V1.0.zip
+    · HWvrglass-Runtime-Setup-V1.0.exe    单文件安装向导（推荐）
+    · README.txt                          安装说明（与 installer/README.txt 相同）
+    · HWvrglass-Runtime-V1.0.zip          原始压缩包（手动解压方式）
     · SHA256SUMS.txt
 
 ══════════════════════════════════════════════════════════════════════════════
