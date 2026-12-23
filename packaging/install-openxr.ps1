@@ -1,4 +1,4 @@
-# install-openxr.ps1 - make this copy the machine's OpenXR runtime.
+﻿# install-openxr.ps1 - make this copy the machine's OpenXR runtime.
 #
 #   .\install-openxr.ps1              (run as administrator)
 #   .\install-openxr.ps1 -Uninstall
@@ -21,6 +21,12 @@ $rt = Join-Path $root 'runtime'
 $manifest = Join-Path $rt 'openxr_hwrx.json'
 $key = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'
 $backup = Join-Path $root 'active-runtime-backup.txt'
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host '[hwrx] administrator rights required: open PowerShell as administrator and run this script again'
+    exit 1
+}
 
 if ($Uninstall) {
     if (Test-Path $backup) {
@@ -58,7 +64,9 @@ if (-not (Test-Path $key)) {
     New-Item -Path $key -Force | Out-Null
 }
 $cur = (Get-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime
-Set-Content -Path $backup -Value ($cur ? $cur : '') -Encoding ascii
+if (-not (Test-Path $backup)) {
+    Set-Content -Path $backup -Value ([string]$cur) -Encoding ascii
+}
 Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $manifest
 Write-Host "[hwrx] ActiveRuntime = $manifest"
 Write-Host '[hwrx] done; start a game and it will use this runtime'

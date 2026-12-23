@@ -1,4 +1,4 @@
-# start.ps1 - compatibility wrapper.  The real startup path (guard, pcmode,
+﻿# start.ps1 - compatibility wrapper.  The real startup path (guard, pcmode,
 # posehost, monado-service, hwrx-3dof, panel, overlay desktop+menu) lives in
 # run_runtime.ps1.
 #   .\start.ps1                 start the runtime stack

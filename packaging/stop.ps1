@@ -1,4 +1,4 @@
-# stop.ps1 - hand the display over cleanly (same path as the control centre's
+﻿# stop.ps1 - hand the display over cleanly (same path as the control centre's
 # "official assistant" button) and stop anything the supervisor missed.
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sw = Join-Path $root 'tools\hwrx-switch.exe'

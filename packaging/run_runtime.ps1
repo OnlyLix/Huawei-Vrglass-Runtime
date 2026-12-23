@@ -1,4 +1,4 @@
-# Start the runtime the way the panel wants it: guard the display, stop the old
+﻿# Start the runtime the way the panel wants it: guard the display, stop the old
 # instance gracefully, then pose host, service, desktop mode.
 #
 # Why the guard exists: our compositor takes the glasses panel in direct mode.

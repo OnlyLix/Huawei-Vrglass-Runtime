@@ -1,4 +1,4 @@
-# Recover the glasses panel when it fell out of the system (no DISPLAY2, no HWV0003).
+﻿# Recover the glasses panel when it fell out of the system (no DISPLAY2, no HWV0003).
 #
 # Root cause: the panel's DP receiver stays latched in the "output taken over" state.
 # Windows then stops seeing a monitor on that DP link even though the GPU still drives

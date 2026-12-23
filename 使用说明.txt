@@ -21,6 +21,7 @@ HuaweiXR-Runtime-V1.0/
   run_runtime.ps1             实际启动脚本
   install-openxr.ps1          注册 / 注销系统默认 OpenXR 运行时（管理员）
   hwrx.config.json            配置文件（IPD、地面、输入、桌面模式等）
+  hwrx.desktop.state          桌面模式默认参数
   README.txt                  本使用说明
   CHANGELOG.txt               更新记录
   VERIFICATION.txt            验证记录（对应仓库 验证记录.txt）
