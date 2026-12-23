@@ -210,12 +210,13 @@
   tools/switch/             运行时 / 官方助手切换器源码（hwrx-switch.exe）
   tools/light/              点亮面板、切回 PC 模式辅助工具源码
   tools/hwrx_config.py      配置 JSON 到环境变量的映射工具
-  packaging/                Release 包使用的启动、停止、OpenXR 注册脚本、
-                            默认配置和中文使用说明
+  packaging/                Release 包使用的启动、停止、OpenXR 注册脚本和默认配置
   third_party/openxr_loader/  OpenXR Loader 导出定义（用于生成导入库，不含二进制）
   third_party/licenses/     Release 运行时依赖的第三方许可文本
   monado/LICENSES/          Monado 上游第三方许可文本
-  验证记录.txt / 验证证据/   CTS 摘要与原始结果 XML（已脱敏）
+  使用说明.txt              面向用户的中文使用说明（发布包内名为 README.txt）
+  验证记录.txt / 验证证据/  CTS 摘要与原始结果 XML（已脱敏）
+  CHANGELOG.txt             更新记录
 
   仓库中 不包含：
   · HwPCVRAssistant 官方助手
@@ -300,6 +301,8 @@
 
   packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先从
   用户本机的标准华为官方安装路径查找 Hmd.dll，找不到时提示用户自行安装官方驱动。
+  文档对应关系：README.txt ← 使用说明.txt，VERIFICATION.txt ← 验证记录.txt，
+  VERIFICATION_EVIDENCE/ ← 验证证据/，CHANGELOG.txt 同名。
 
   当前 Release 附件（GitHub Releases 页面 V1.0）：
     · HuaweiXR-Runtime-V1.0.zip
