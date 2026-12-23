@@ -325,7 +325,7 @@
   当前 Release 附件（GitHub Releases 页面 V1.0）只有一个压缩包：
     · HWvrglass-Runtime-V1.0-Setup.zip
       内含 HWvrglass-Runtime-Setup-V1.0.exe（单文件安装向导）和 README.txt（安装说明）
-      校验和：501F3BDF3759D32ADAC169DB245016BC69CCD43902109C0C8F36F29B552C3F7E
+      校验和：EE2F1D957A6896650AB43C8245D4B40F7517A284385D581DDBE778E9F9D93602
 
 ══════════════════════════════════════════════════════════════════════════════
   七、许可
