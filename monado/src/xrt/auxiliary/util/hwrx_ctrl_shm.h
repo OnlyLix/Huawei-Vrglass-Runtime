@@ -1,0 +1,379 @@
+// Copyright 2026, Huawei XR Project.
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Shared memory contract between the runtime (monado-service /
+ *         openxr_monado) and the standalone overlay applications
+ *         (hwrx-overlay.exe desktop|menu|calib).
+ *
+ * Pure POD + static inline helpers, no runtime headers, so the same file is
+ * compiled into the service, the OpenXR client DLL and the overlay tools.
+ *
+ * Two named blocks, both in the session local namespace:
+ *
+ *  Local\HuaweiXR_Ctrl
+ *      runtime -> overlays: state (calibration open, live IPD, recenter
+ *      generation, main application visible, runtime heartbeat)
+ *      overlays -> runtime: one command slot per overlay role, single writer
+ *      desktop overlay -> calib overlay: the frozen desktop anchor frame
+ *  Local\HuaweiXR_Input
+ *      runtime -> overlays: the controller / head pose snapshot the old
+ *      in-compositor menu read directly (hwrx_sysui_input).
+ *
+ * Seqlocks: every multi-field section carries a 32-bit sequence counter that
+ * is odd while being written and even when stable.
+ *
+ * Pure ASCII on purpose (MSVC C4819).
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#define HWRX_CTRL_SHM_NAME "Local\\HuaweiXR_Ctrl"
+#define HWRX_INPUT_SHM_NAME "Local\\HuaweiXR_Input"
+#define HWRX_CTRL_SHM_MAGIC 0x48575258u /* 'HWRX' */
+#define HWRX_CTRL_SHM_VERSION 1u
+
+/* Overlay roles; index into hwrx_shm_ctrl::slots. */
+enum hwrx_shm_role
+{
+	HWRX_ROLE_DESKTOP = 0,
+	HWRX_ROLE_MENU = 1,
+	HWRX_ROLE_CALIB = 2,
+	HWRX_ROLE_COUNT = 3,
+};
+
+/* Commands an overlay can send to the runtime. */
+enum hwrx_shm_cmd_kind
+{
+	HWRX_CMD_NONE = 0,
+	HWRX_CMD_RECENTER = 1,    /*!< re-anchor the session heading (bumps recenter_gen) */
+	HWRX_CMD_SET_IPD = 2,     /*!< f0 = software IPD in millimetres (55..71) */
+	HWRX_CMD_CALIB_OPEN = 3,  /*!< calibration space became visible */
+	HWRX_CMD_CALIB_DONE = 4,  /*!< calibration space closed */
+	HWRX_CMD_PASSTHROUGH = 5, /*!< f0 = 1 on / 0 off: camera passthrough background */
+	HWRX_CMD_SET_PROFILE = 6, /*!< f0 = 0 Touch (oculus/touch_controller) / 1 Generic */
+	HWRX_CMD_SET_BUTTON = 7,  /*!< i0 = button index (0..11, -1 = reset all), i1 = target (0..8) */
+
+	/* Reserved command kinds for the future space calibration (spacecal)
+	 * module, see 06-文档/空间校准-spacecal-接口预留-20261223.md.
+	 * The current runtime ignores them (default: break in hwrx_ctrl.c).
+	 * Do not renumber. */
+	HWRX_CMD_SPACECAL_BEGIN = 8,  /*!< f0 = constraint (0 yaw_only / 1 full_6dof), i0 = provider id */
+	HWRX_CMD_SPACECAL_FEED = 9,   /*!< i0 = source device index, i1 = target device index */
+	HWRX_CMD_SPACECAL_APPLY = 10, /*!< i0 = profile / target index (0 = active profile) */
+	HWRX_CMD_SPACECAL_CANCEL = 11,/*!< cancel the current sampling session */
+};
+
+/* Number of remappable physical controller buttons (6 per hand):
+ * L: trigger, grip, X, Y, stick click, menu
+ * R: trigger, grip, A, B, stick click, red ball */
+#define HWRX_BTN_COUNT 12
+
+/* Logical targets a physical button can be mapped to. */
+enum hwrx_btn_target
+{
+	HWRX_BTN_TGT_NONE = 0,
+	HWRX_BTN_TGT_TRIGGER = 1,
+	HWRX_BTN_TGT_GRIP = 2,
+	HWRX_BTN_TGT_PRIMARY = 3,
+	HWRX_BTN_TGT_SECONDARY = 4,
+	HWRX_BTN_TGT_STICK_CLICK = 5,
+	HWRX_BTN_TGT_MENU = 6,
+	HWRX_BTN_TGT_SYSTEM = 7,
+	HWRX_BTN_TGT_MENU_SYSTEM = 8,
+	HWRX_BTN_TGT_COUNT = 9,
+};
+
+struct hwrx_shm_pose
+{
+	float px, py, pz;
+	float qx, qy, qz, qw;
+};
+
+/*! Mirror of struct hwrx_sysui_input (util/hwrx_sysui.h). */
+struct hwrx_shm_input
+{
+	uint32_t head_valid;
+	struct hwrx_shm_pose head;
+	uint32_t hand_valid[2]; /*!< 0 = left, 1 = right */
+	struct hwrx_shm_pose hand[2];
+	uint32_t menu;
+	uint32_t trigger[2];
+	uint32_t grip[2];
+	float stick[2][2];
+	uint64_t source_seq;
+};
+
+/*! One command slot, owned by a single overlay role. */
+struct hwrx_shm_cmd
+{
+	volatile uint32_t seq; /*!< incremented after the fields are written */
+	int32_t kind;
+	float f0;
+	float f1;
+	int32_t i0;
+	int32_t i1;
+};
+
+struct hwrx_shm_state
+{
+	int32_t calib_active;     /*!< 1 while the calibration space is open */
+	float ipd_mm;             /*!< current software IPD */
+	uint32_t recenter_gen;    /*!< mirrors hwrx_sysui_recenter_generation() */
+	uint32_t main_app_visible;/*!< 1 while a primary OpenXR application is visible */
+	uint32_t runtime_tick_ms; /*!< GetTickCount() heartbeat of the runtime poll */
+	int32_t passthrough;      /*!< 1 while camera passthrough background is on */
+	int32_t ctrl_profile;     /*!< 0 Touch (oculus/touch_controller), 1 Generic (khr/generic_controller) */
+	int32_t btn_map[HWRX_BTN_COUNT]; /*!< physical button -> hwrx_btn_target */
+};
+
+struct hwrx_shm_ctrl
+{
+	volatile uint32_t magic;
+	volatile uint32_t version;
+
+	/* runtime -> overlays, seqlock state_seq */
+	volatile uint32_t state_seq;
+	struct hwrx_shm_state state;
+
+	/* overlay -> runtime, one single-writer slot per role */
+	struct hwrx_shm_cmd slots[HWRX_ROLE_COUNT];
+
+	/* desktop overlay -> calib overlay, seqlock anchor_seq */
+	volatile uint32_t anchor_seq;
+	volatile uint32_t anchor_valid;
+	volatile float anchor_px, anchor_py, anchor_pz;
+	volatile float anchor_yaw, anchor_pitch;
+	volatile float anchor_glide; /*!< 1 while a recenter glide is running */
+	volatile float anchor_tex_aspect; /*!< desktop texture height / width */
+};
+
+struct hwrx_shm_input_block
+{
+	volatile uint32_t seq; /*!< seqlock */
+	struct hwrx_shm_input in;
+};
+
+#ifdef _WIN32
+
+/*! Open (never create) an existing shared block. Returns NULL when missing. */
+static inline void *
+hwrx_shm_open_existing(const char *name, size_t size)
+{
+	HANDLE h = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
+	if (h == NULL) {
+		return NULL;
+	}
+	void *p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
+	CloseHandle(h);
+	return p;
+}
+
+static inline void
+hwrx_shm_barrier(void)
+{
+	MemoryBarrier();
+}
+
+/*! Read the runtime state block (seqlock). Returns 1 on success. */
+static inline int
+hwrx_shm_state_read(const struct hwrx_shm_ctrl *ctrl, struct hwrx_shm_state *out)
+{
+	if (ctrl == NULL) {
+		return 0;
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = ctrl->state_seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		struct hwrx_shm_state st;
+		st.calib_active = ctrl->state.calib_active;
+		st.ipd_mm = ctrl->state.ipd_mm;
+		st.recenter_gen = ctrl->state.recenter_gen;
+		st.main_app_visible = ctrl->state.main_app_visible;
+		st.runtime_tick_ms = ctrl->state.runtime_tick_ms;
+		st.passthrough = ctrl->state.passthrough;
+		st.ctrl_profile = ctrl->state.ctrl_profile;
+		for (int bi = 0; bi < HWRX_BTN_COUNT; bi++) {
+			st.btn_map[bi] = ctrl->state.btn_map[bi];
+		}
+		MemoryBarrier();
+		uint32_t s1 = ctrl->state_seq;
+		if (s0 == s1) {
+			if (out != NULL) {
+				*out = st;
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Read the desktop anchor frame (seqlock). Returns 1 on success. */
+static inline int
+hwrx_shm_anchor_read(const struct hwrx_shm_ctrl *ctrl,
+                     uint32_t *valid,
+                     float *px,
+                     float *py,
+                     float *pz,
+                     float *yaw,
+                     float *pitch,
+                     float *glide,
+                     float *tex_aspect)
+{
+	if (ctrl == NULL) {
+		return 0;
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = ctrl->anchor_seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		uint32_t v = ctrl->anchor_valid;
+		float x = ctrl->anchor_px;
+		float y = ctrl->anchor_py;
+		float z = ctrl->anchor_pz;
+		float ya = ctrl->anchor_yaw;
+		float pi = ctrl->anchor_pitch;
+		float gl = ctrl->anchor_glide;
+		float ta = ctrl->anchor_tex_aspect;
+		MemoryBarrier();
+		uint32_t s1 = ctrl->anchor_seq;
+		if (s0 == s1) {
+			if (valid) *valid = v;
+			if (px) *px = x;
+			if (py) *py = y;
+			if (pz) *pz = z;
+			if (yaw) *yaw = ya;
+			if (pitch) *pitch = pi;
+			if (glide) *glide = gl;
+			if (tex_aspect) *tex_aspect = ta;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Read the input snapshot block (seqlock). Returns 1 on success. */
+static inline int
+hwrx_shm_input_read(const struct hwrx_shm_input_block *blk, struct hwrx_shm_input *out)
+{
+	if (blk == NULL) {
+		return 0;
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = blk->seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		struct hwrx_shm_input in;
+		in.head_valid = blk->in.head_valid;
+		in.head = blk->in.head;
+		in.hand_valid[0] = blk->in.hand_valid[0];
+		in.hand_valid[1] = blk->in.hand_valid[1];
+		in.hand[0] = blk->in.hand[0];
+		in.hand[1] = blk->in.hand[1];
+		in.menu = blk->in.menu;
+		in.trigger[0] = blk->in.trigger[0];
+		in.trigger[1] = blk->in.trigger[1];
+		in.grip[0] = blk->in.grip[0];
+		in.grip[1] = blk->in.grip[1];
+		in.stick[0][0] = blk->in.stick[0][0];
+		in.stick[0][1] = blk->in.stick[0][1];
+		in.stick[1][0] = blk->in.stick[1][0];
+		in.stick[1][1] = blk->in.stick[1][1];
+		in.source_seq = blk->in.source_seq;
+		MemoryBarrier();
+		uint32_t s1 = blk->seq;
+		if (s0 == s1) {
+			if (out != NULL) {
+				*out = in;
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Process-wide cached mapping of the control block (read side only). */
+static inline struct hwrx_shm_ctrl *
+hwrx_shm_get_ctrl(void)
+{
+	static struct hwrx_shm_ctrl *g_ptr = NULL;
+	struct hwrx_shm_ctrl *p = g_ptr;
+	if (p == NULL) {
+		p = (struct hwrx_shm_ctrl *)hwrx_shm_open_existing(HWRX_CTRL_SHM_NAME, sizeof(struct hwrx_shm_ctrl));
+		if (p != NULL && p->magic == HWRX_CTRL_SHM_MAGIC && p->version == HWRX_CTRL_SHM_VERSION) {
+			g_ptr = p;
+		} else {
+			p = NULL;
+		}
+	}
+	return p;
+}
+
+/*! Process-wide cached mapping of the input block. */
+static inline const struct hwrx_shm_input_block *
+hwrx_shm_get_input(void)
+{
+	static const struct hwrx_shm_input_block *g_ptr = NULL;
+	const struct hwrx_shm_input_block *p = g_ptr;
+	if (p == NULL) {
+		p = (const struct hwrx_shm_input_block *)hwrx_shm_open_existing(HWRX_INPUT_SHM_NAME,
+		                                                               sizeof(struct hwrx_shm_input_block));
+		if (p != NULL) {
+			g_ptr = p;
+		}
+	}
+	return p;
+}
+
+/*! Live IPD in metres published by the runtime; 0 when unavailable. */
+static inline float
+hwrx_shm_ipd_m(void)
+{
+	struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+	if (ctrl == NULL) {
+		return 0.0f;
+	}
+	struct hwrx_shm_state st;
+	if (!hwrx_shm_state_read(ctrl, &st)) {
+		return 0.0f;
+	}
+	if (st.ipd_mm < 30.0f || st.ipd_mm > 90.0f) {
+		return 0.0f;
+	}
+	return st.ipd_mm / 1000.0f;
+}
+
+/*! Queue one command from an overlay role to the runtime. */
+static inline void
+hwrx_shm_send_cmd(struct hwrx_shm_ctrl *ctrl, int role, int kind, float f0, float f1, int i0, int i1)
+{
+	if (ctrl == NULL || role < 0 || role >= HWRX_ROLE_COUNT) {
+		return;
+	}
+	struct hwrx_shm_cmd *c = &ctrl->slots[role];
+	c->kind = kind;
+	c->f0 = f0;
+	c->f1 = f1;
+	c->i0 = i0;
+	c->i1 = i1;
+	MemoryBarrier();
+	InterlockedIncrement((volatile LONG *)&c->seq);
+}
+
+#endif /* _WIN32 */

@@ -1,0 +1,120 @@
+// Copyright 2026, Huawei XR Project.
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Shared helpers for hwrx-overlay.exe (desktop | menu | calib).
+ */
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <math.h>
+#include <string>
+#include <vector>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#include "../../monado/src/xrt/auxiliary/util/hwrx_ctrl_shm.h"
+#include "../../monado/src/xrt/compositor/main/hwrx_settings.h"
+
+/*! Route used in log lines and the single-instance mutex. */
+extern const char *g_ov_role;
+
+void
+ov_log_open(const char *role);
+
+void
+ov_log(const char *fmt, ...);
+
+long long
+ov_now_ns(void);
+
+std::wstring
+ov_module_path(void);
+
+/*! Poll interval helper: returns true when ms milliseconds elapsed since last mark. */
+bool
+ov_due(long long *last_ms, int ms);
+
+/* --------------------------------------------------------- desktop geometry
+ * Kept in one place because both the desktop overlay (which owns the anchor)
+ * and the calibration overlay (which replaces the desktop capture at the same
+ * place) have to agree on the frame math.
+ */
+struct ov_pose
+{
+	float px, py, pz;
+	float qx, qy, qz, qw;
+};
+
+float
+ov_yaw_of(float qx, float qy, float qz, float qw);
+
+float
+ov_pitch_of(float qx, float qy, float qz, float qw);
+
+void
+ov_quat_yaw_pitch(float yaw, float pitch, float *qx, float *qy, float *qz, float *qw);
+
+void
+ov_quat_rotate(float qx, float qy, float qz, float qw, float vx, float vy, float vz, float *ox, float *oy, float *oz);
+
+float
+ov_wrap_pi(float a);
+
+float
+ov_dot3(float ax, float ay, float az, float bx, float by, float bz);
+
+/*! Shared desktop / calibration geometry settings read from hwrx.desktop.state. */
+struct ov_desktop_cfg
+{
+	int on;
+	int auto_show;
+	float distance;
+	float width;
+	float curvature;
+	float opacity;
+	int follow;
+	int fixed;
+	float height_pct;
+	float deadzone;
+	float hold;
+	float tau;
+	float max_speed;
+	float pitch_follow;
+	int dup_force;
+};
+
+void
+ov_desktop_cfg_defaults(ov_desktop_cfg *c);
+
+/*! Read hwrx.desktop.state into cfg (keeps current value for missing keys,
+ *  applies the same clamps as the old comp_desktop.c). */
+void
+ov_desktop_cfg_load(ov_desktop_cfg *c);
+
+/*! Compute the desktop quad / cylinder pose for a frozen anchor frame.
+ *  All values are in the session local space (metres / radians). */
+struct ov_layer_geom
+{
+	bool cylinder;
+	/* quad: centre pose + size; cylinder: origin pose */
+	float px, py, pz;
+	float qx, qy, qz, qw;
+	float size_w, size_h; /* quad size */
+	float radius, central_angle, aspect;
+};
+
+void
+ov_desktop_geom(const float anchor[3], float yaw, float pitch, const ov_desktop_cfg *c, float tex_aspect_h_over_w,
+                ov_layer_geom *out);

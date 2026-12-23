@@ -1,0 +1,852 @@
+// Copyright 2019-2022, Collabora, Ltd.
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Microsoft Windows window code.
+ * @author Rylie Pavlik <rylie.pavlik@collabora.com>
+ * @author Lubosz Sarnecki <lubosz.sarnecki@collabora.com>
+ * @author Jakob Bornecrantz <jakob@collabora.com>
+ * @ingroup comp_main
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include "xrt/xrt_compiler.h"
+#include "main/comp_window.h"
+#include "main/hwrx_ctrl.h"
+#include "util/u_misc.h"
+#include "os/os_threading.h"
+
+
+#undef ALLOW_CLOSING_WINDOW
+
+/*
+ *
+ * Private structs.
+ *
+ */
+
+/*!
+ * A Microsoft Windows window.
+ *
+ * @implements comp_target_swapchain
+ */
+struct comp_window_mswin
+{
+	struct comp_target_swapchain base;
+	struct os_thread_helper oth;
+
+	ATOM window_class;
+	HINSTANCE instance;
+	HWND window;
+
+
+	bool fullscreen_requested;
+	bool should_exit;
+	bool thread_started;
+	bool thread_exited;
+
+	//! Monitor chosen at init time, and its work area.
+	HMONITOR monitor;
+	RECT monitor_rect;
+
+	//! True when the user asked for an exclusive fullscreen mode switch.
+	bool want_exclusive;
+	//! True when the user asked to stay windowed during bring-up.
+	bool want_windowed;
+	//! True when we actually switched the display mode and must restore it.
+	bool display_mode_changed;
+};
+
+static WCHAR szWindowClass[] = L"Monado";
+static WCHAR szWindowData[] = L"MonadoWindow";
+
+#define COMP_ERROR_GETLASTERROR(C, MSG_WITH_PLACEHOLDER, MSG_WITHOUT_PLACEHOLDER)                                      \
+	do {                                                                                                           \
+		DWORD err = GetLastError();                                                                            \
+		char *buf = NULL;                                                                                      \
+		if (0 != FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, err,        \
+		                        LANG_SYSTEM_DEFAULT, (LPSTR)&buf, 256, NULL)) {                                \
+			COMP_ERROR(C, MSG_WITH_PLACEHOLDER, buf);                                                      \
+			LocalFree(buf);                                                                                \
+		} else {                                                                                               \
+			COMP_ERROR(C, MSG_WITHOUT_PLACEHOLDER);                                                        \
+		}                                                                                                      \
+	} while (0)
+/*
+ *
+ * Functions.
+ *
+ */
+
+static void
+draw_window(HWND hWnd, struct comp_window_mswin *cwm)
+{
+	ValidateRect(hWnd, NULL);
+}
+
+/*!
+ * X on the window only *requests* shutdown, the window stays alive.
+ *
+ * It used to DestroyWindow right here: the window thread kept spinning and
+ * the present path kept using the handle while the main thread was already
+ * tearing the compositor down -> 0xc0000005 on a destroyed window.
+ * Now the window thread only signals a named event; the service main loop
+ * (ipc_server main_loop) asks clients to quit, joins this thread, then tears down.
+ */
+
+#define HWRX_CLOSE_EVENT_NAME L"Local\\HwrxServiceCloseRequest"
+
+static void
+hwrx_window_request_close(struct comp_window_mswin *cwm)
+{
+	HANDLE h = OpenEventW(EVENT_MODIFY_STATE, FALSE, HWRX_CLOSE_EVENT_NAME);
+	if (h == NULL) {
+		COMP_ERROR(cwm->base.base.c, "WM_CLOSE: cannot open the close event (%lu)", GetLastError());
+		return;
+	}
+	SetEvent(h);
+	CloseHandle(h);
+	COMP_INFO(cwm->base.base.c, "WM_CLOSE: graceful exit requested, window kept until teardown");
+}
+
+static LRESULT CALLBACK
+WndProc(HWND hWnd, unsigned int message, WPARAM wParam, LPARAM lParam)
+{
+	struct comp_window_mswin *cwm = GetPropW(hWnd, szWindowData);
+
+	if (!cwm) {
+		// This is before we've set up our window, or for some other helper window...
+		// We might want to handle messages differently in here.
+		return DefWindowProcW(hWnd, message, wParam, lParam);
+	}
+	switch (message) {
+	case WM_ACTIVATEAPP: {
+		// P5-9: on Windows a fullscreen window that is not the foreground
+		// window is demoted by the compositor/driver to ~30 Hz presents
+		// (measured: vkQueuePresentKHR blocks 20-27 ms, loop settles at
+		// 30.0 fps within ~1.5 s of losing foreground, back to 90 the
+		// moment it is foreground again). Report focus changes so the
+		// window loop can react.
+		struct comp_compositor *c = cwm->base.base.c;
+		COMP_INFO(c, "HWRX-FG window %s foreground", wParam ? "gained" : "lost");
+		break;
+	}
+	case WM_PAINT:
+		// COMP_INFO(c, "WM_PAINT");
+		draw_window(hWnd, cwm);
+		break;
+	case WM_QUIT:
+		// COMP_INFO(c, "WM_QUIT");
+		PostQuitMessage(0);
+		break;
+	case WM_CLOSE:
+		// COMP_INFO(c, "WM_CLOSE");
+		hwrx_window_request_close(cwm);
+		break;
+	case WM_DESTROY:
+		// COMP_INFO(c, "WM_DESTROY");
+		// Post a quit message and return.
+		PostQuitMessage(0);
+		break;
+	default: return DefWindowProcW(hWnd, message, wParam, lParam);
+	}
+	return 0;
+}
+
+
+static inline struct vk_bundle *
+get_vk(struct comp_window_mswin *cwm)
+{
+	return &cwm->base.base.c->base.vk;
+}
+
+// Defined further down, needed by destroy.
+static void
+comp_window_mswin_leave_exclusive(struct comp_window_mswin *w);
+
+static void
+comp_window_mswin_destroy(struct comp_target *ct)
+{
+	struct comp_window_mswin *cwm = (struct comp_window_mswin *)ct;
+
+	COMP_INFO(ct->c, "TEARDOWN mswin: thread destroy start");
+	// Stop the Windows thread first, destroy also stops the thread.
+	os_thread_helper_destroy(&cwm->oth);
+	COMP_INFO(ct->c, "TEARDOWN mswin: thread gone");
+
+	// Give the panel back its original mode before we go away.
+	comp_window_mswin_leave_exclusive(cwm);
+	COMP_INFO(ct->c, "TEARDOWN mswin: exclusive released");
+
+	comp_target_swapchain_cleanup(&cwm->base);
+	COMP_INFO(ct->c, "TEARDOWN mswin: swapchain cleaned");
+
+	//! @todo
+
+	free(ct);
+}
+
+static void
+comp_window_mswin_update_window_title(struct comp_target *ct, const char *title)
+{
+	//! @todo
+}
+
+/*
+ *
+ * Monitor selection and fullscreen helpers.
+ *
+ */
+
+/*!
+ * State used while scanning the monitors.
+ */
+struct mswin_monitor_pick
+{
+	//! Index of the requested monitor, -1 for auto.
+	int requested_index;
+	//! Substring of the device name to match, NULL for none.
+	const char *requested_name;
+
+	//! Number of monitors seen so far.
+	int seen;
+	//! Best match found, if any.
+	HMONITOR best;
+	RECT best_rect;
+	//! True when the name match already succeeded.
+	bool name_matched;
+};
+
+static BOOL CALLBACK
+mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
+{
+	(void)hdc;
+	(void)rect;
+	struct mswin_monitor_pick *pick = (struct mswin_monitor_pick *)data;
+
+	MONITORINFOEXW mi;
+	U_ZERO(&mi);
+	mi.cbSize = sizeof(mi);
+	if (!GetMonitorInfoW(hm, (MONITORINFO *)&mi)) {
+		return TRUE;
+	}
+
+	const RECT work = mi.rcMonitor;
+	const uint32_t w = (uint32_t)(work.right - work.left);
+	const uint32_t h = (uint32_t)(work.bottom - work.top);
+
+	// Match by device name first, it is the most explicit request.
+	if (pick->requested_name != NULL && !pick->name_matched) {
+		WCHAR wide[64];
+		U_ZERO(wide);
+		MultiByteToWideChar(CP_ACP, 0, pick->requested_name, -1, wide, 64);
+		if (wcsstr(mi.szDevice, wide) != NULL) {
+			pick->best = hm;
+			pick->best_rect = work;
+			pick->name_matched = true;
+			pick->seen++;
+			return TRUE;
+		}
+	}
+
+	// Match by index, if one was requested.
+	if (pick->requested_index >= 0 && pick->seen == pick->requested_index) {
+		pick->best = hm;
+		pick->best_rect = work;
+		pick->seen++;
+		return TRUE;
+	}
+
+	// Automatic choice when nothing specific matched: fall back to the
+	// largest non primary monitor, also when a name was requested but did
+	// not match anything.
+	if (pick->requested_index < 0 && (pick->requested_name == NULL || !pick->name_matched)) {
+		if (pick->best == NULL) {
+			pick->best = hm;
+			pick->best_rect = work;
+		} else if (!(mi.dwFlags & MONITORINFOF_PRIMARY)) {
+			const RECT cur = pick->best_rect;
+			const uint32_t cur_w = (uint32_t)(cur.right - cur.left);
+			const uint32_t cur_h = (uint32_t)(cur.bottom - cur.top);
+			if (w >= cur_w && h >= cur_h) {
+				pick->best = hm;
+				pick->best_rect = work;
+			}
+		}
+	}
+
+	pick->seen++;
+	return TRUE;
+}
+
+/*!
+ * Pick the monitor we render to, honouring the environment.
+ *
+ *   XRT_COMPOSITOR_MONITOR    monitor index (0, 1, ...) or device name
+ *                             substring such as HWV0003 or DISPLAY2
+ *   XRT_COMPOSITOR_EXCLUSIVE  1 = try an exclusive fullscreen mode switch
+ *   XRT_COMPOSITOR_WINDOWED   1 = stay a normal window, no fullscreen
+ */
+static void
+comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
+{
+	const char *mon_env = getenv("XRT_COMPOSITOR_MONITOR");
+	const char *excl_env = getenv("XRT_COMPOSITOR_EXCLUSIVE");
+	const char *win_env = getenv("XRT_COMPOSITOR_WINDOWED");
+
+	struct mswin_monitor_pick pick;
+	U_ZERO(&pick);
+	pick.requested_index = -1;
+
+	if (mon_env != NULL && mon_env[0] != '\0') {
+		char *end = NULL;
+		long idx = strtol(mon_env, &end, 10);
+		if (end != NULL && *end == '\0' && idx >= 0) {
+			pick.requested_index = (int)idx;
+		} else {
+			pick.requested_name = mon_env;
+		}
+	}
+
+	EnumDisplayMonitors(NULL, NULL, mswin_monitor_enum_proc, (LPARAM)&pick);
+
+	if (pick.best != NULL) {
+		w->monitor = pick.best;
+		w->monitor_rect = pick.best_rect;
+		COMP_INFO(w->base.base.c, "compositor monitor: %ldx%ld at (%ld,%ld)",
+		          (long)(w->monitor_rect.right - w->monitor_rect.left),
+		          (long)(w->monitor_rect.bottom - w->monitor_rect.top), (long)w->monitor_rect.left,
+		          (long)w->monitor_rect.top);
+	} else {
+		w->monitor = NULL;
+		w->monitor_rect.left = 0;
+		w->monitor_rect.top = 0;
+		w->monitor_rect.right = 1280;
+		w->monitor_rect.bottom = 720;
+		COMP_INFO(w->base.base.c, "no monitor found, falling back to 1280x720");
+	}
+
+	w->want_exclusive = excl_env != NULL && excl_env[0] == '1';
+	w->want_windowed = win_env != NULL && win_env[0] == '1';
+}
+
+/*!
+ * Try to switch the monitor to an exclusive fullscreen mode.
+ */
+static bool
+comp_window_mswin_enter_exclusive(struct comp_window_mswin *w)
+{
+	if (w->monitor == NULL) {
+		return false;
+	}
+
+	MONITORINFOEXW mi;
+	U_ZERO(&mi);
+	mi.cbSize = sizeof(mi);
+	if (!GetMonitorInfoW(w->monitor, (MONITORINFO *)&mi)) {
+		return false;
+	}
+
+	DEVMODEW dm;
+	U_ZERO(&dm);
+	dm.dmSize = sizeof(dm);
+	if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+		return false;
+	}
+
+	dm.dmPelsWidth = (DWORD)(w->monitor_rect.right - w->monitor_rect.left);
+	dm.dmPelsHeight = (DWORD)(w->monitor_rect.bottom - w->monitor_rect.top);
+	dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+
+	LONG res = ChangeDisplaySettingsExW(mi.szDevice, &dm, NULL, CDS_FULLSCREEN, NULL);
+	if (res != DISP_CHANGE_SUCCESSFUL) {
+		COMP_INFO(w->base.base.c, "exclusive fullscreen failed (code %ld), using borderless", (long)res);
+		return false;
+	}
+
+	w->display_mode_changed = true;
+	COMP_INFO(w->base.base.c, "exclusive fullscreen engaged on %ls", mi.szDevice);
+	return true;
+}
+
+/*!
+ * Restore the display mode changed on entry, if any.
+ */
+static void
+comp_window_mswin_leave_exclusive(struct comp_window_mswin *w)
+{
+	if (!w->display_mode_changed || w->monitor == NULL) {
+		return;
+	}
+
+	MONITORINFOEXW mi;
+	U_ZERO(&mi);
+	mi.cbSize = sizeof(mi);
+	if (GetMonitorInfoW(w->monitor, (MONITORINFO *)&mi)) {
+		ChangeDisplaySettingsExW(mi.szDevice, NULL, NULL, 0, NULL);
+	}
+
+	w->display_mode_changed = false;
+	COMP_INFO(w->base.base.c, "exclusive fullscreen released");
+}
+
+/*!
+ * Borderless fullscreen: strip the frame and cover the monitor exactly.
+ */
+static void
+comp_window_mswin_fullscreen(struct comp_window_mswin *w)
+{
+	if (w->window == NULL) {
+		return;
+	}
+
+	SetWindowLongW(w->window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+	SetWindowPos(w->window, HWND_TOP, w->monitor_rect.left, w->monitor_rect.top,
+	             w->monitor_rect.right - w->monitor_rect.left, w->monitor_rect.bottom - w->monitor_rect.top,
+	             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+static VkResult
+comp_window_mswin_create_surface(struct comp_window_mswin *w, VkSurfaceKHR *out_surface)
+{
+	struct vk_bundle *vk = get_vk(w);
+	VkResult ret;
+
+	VkWin32SurfaceCreateInfoKHR surface_info = {
+	    .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+	    .hinstance = w->instance,
+	    .hwnd = w->window,
+	};
+
+#ifdef VK_EXT_full_screen_exclusive
+	// VK_EXT_full_screen_exclusive: VkWin32SurfaceCreateInfoKHR.pNext must stay NULL (current spec),
+	// so the surface is created plain and the FSE structs are chained on the swapchain create info.
+	// Record the monitor here for VkSurfaceFullScreenExclusiveWin32InfoEXT.
+	w->base.fse_hmonitor = NULL;
+	const bool want_fse = w->want_exclusive && !w->want_windowed && vk->has_EXT_full_screen_exclusive;
+	if (want_fse) {
+		w->base.fse_hmonitor = (void *)(w->monitor != NULL ? w->monitor
+		                                                   : MonitorFromWindow(w->window, MONITOR_DEFAULTTOPRIMARY));
+		COMP_INFO(w->base.base.c, "HWRX-FSE VK_EXT_full_screen_exclusive available, will request on swapchain (hmonitor=%p)",
+		          w->base.fse_hmonitor);
+	} else if (!vk->has_EXT_full_screen_exclusive) {
+		COMP_INFO(w->base.base.c, "HWRX-FSE VK_EXT_full_screen_exclusive not available, using borderless");
+	}
+#endif
+
+	VkSurfaceKHR surface = VK_NULL_HANDLE;
+	ret = vk->vkCreateWin32SurfaceKHR( //
+	    vk->instance,                  //
+	    &surface_info,                 //
+	    NULL,                          //
+	    &surface);                     //
+	if (ret != VK_SUCCESS) {
+		COMP_ERROR(w->base.base.c, "vkCreateWin32SurfaceKHR: %s", vk_str_result(ret));
+		return ret;
+	}
+
+	VK_NAME_SURFACE(vk, surface, "comp_window_mswin surface");
+	*out_surface = surface;
+
+	return VK_SUCCESS;
+}
+
+static bool
+comp_window_mswin_init_swapchain(struct comp_target *ct, uint32_t width, uint32_t height)
+{
+	struct comp_window_mswin *cwm = (struct comp_window_mswin *)ct;
+	VkResult ret;
+
+	ret = comp_window_mswin_create_surface(cwm, &cwm->base.surface.handle);
+	if (ret != VK_SUCCESS) {
+		COMP_ERROR(ct->c, "Failed to create surface '%s'!", vk_str_result(ret));
+		return false;
+	}
+
+	//! @todo
+
+	return true;
+}
+
+
+static void
+comp_window_mswin_flush(struct comp_target *ct)
+{
+	//! @todo
+}
+
+/*!
+ * Optional foreground guard (kept for debugging, OFF by default).
+ *
+ * It was added while the 30 Hz drop was blamed on background-window
+ * throttling. The real cause turned out to be the NVIDIA driver setting
+ * "Background Application Max Frame Rate = 30". Taking the foreground also
+ * steals keyboard focus from whatever the user is typing in, so it is now
+ * disabled unless HWRX_KEEP_FOREGROUND=1 is set explicitly.
+ *
+ * Mode: HWRX_KEEP_FOREGROUND = "1"/"on"/"always" force foreground every
+ * check; anything else or unset = off. "auto"/"session" = only while an
+ * OpenXR client is committing frames.
+ */
+static int
+hwrx_keep_fg_mode(void)
+{
+	const char *e = getenv("HWRX_KEEP_FOREGROUND");
+	if (e == NULL || e[0] == '\0' || e[0] == '0') {
+		return 0;
+	}
+	if (strcmp(e, "auto") == 0 || strcmp(e, "session") == 0) {
+		return 1;
+	}
+	return 2;
+}
+
+static void
+hwrx_fg_guard(HWND hWnd)
+{
+	if (hWnd == NULL) {
+		return;
+	}
+	HWND fg = GetForegroundWindow();
+	if (fg == hWnd) {
+		return;
+	}
+	DWORD cur = GetCurrentThreadId();
+	DWORD fg_tid = GetWindowThreadProcessId(fg, NULL);
+	BOOL attached = FALSE;
+	if (fg_tid != 0 && fg_tid != cur) {
+		attached = AttachThreadInput(cur, fg_tid, TRUE);
+	}
+	BringWindowToTop(hWnd);
+	BOOL ok = SetForegroundWindow(hWnd);
+	if (!ok) {
+		// Classic unlock: a synthetic Alt tap lets this thread set foreground.
+		keybd_event(VK_MENU, 0, 0, 0);
+		keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+		ok = SetForegroundWindow(hWnd);
+	}
+	if (attached) {
+		AttachThreadInput(cur, fg_tid, FALSE);
+	}
+	(void)ok;
+}
+
+static void
+comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
+{
+	struct comp_target *ct = &cwm->base.base;
+
+	// Borderless fullscreen by default during bring-up, a plain window
+	// when XRT_COMPOSITOR_WINDOWED=1 is set (the "extended" output mode).
+	const bool fullscreen = !cwm->want_windowed;
+
+	const LONG mon_w = cwm->monitor_rect.right - cwm->monitor_rect.left;
+	const LONG mon_h = cwm->monitor_rect.bottom - cwm->monitor_rect.top;
+	// Extended mode: a real, half size window in the middle of the panel.
+	// The swapchain keeps the full panel resolution (DWM scales it down),
+	// but the desktop around the window stays visible and usable, which is
+	// the whole point of that mode.
+	const LONG init_w = fullscreen ? mon_w : mon_w / 2;
+	const LONG init_h = fullscreen ? mon_h : mon_h / 2;
+	// Always place on the chosen monitor. In windowed mode this is a normal
+	// bordered window sitting on that monitor instead of the main display.
+	const int init_x = (int)(cwm->monitor_rect.left + (fullscreen ? 0 : mon_w / 4));
+	const int init_y = (int)(cwm->monitor_rect.top + (fullscreen ? 0 : mon_h / 4));
+	const DWORD style = fullscreen ? (WS_POPUP | WS_VISIBLE) : WS_OVERLAPPEDWINDOW;
+
+	COMP_INFO(ct->c, "Creating window, fullscreen=%d, %ldx%ld at (%d,%d)", (int)fullscreen, (long)init_w,
+	          (long)init_h, init_x, init_y);
+	// Topmost matters on Windows: a fullscreen window that other windows can
+	// cover is composed by DWM at a reduced rate, which shows up as present
+	// blocking for several vblanks. Keeping it topmost lets the flip reach the
+	// display directly.
+	const DWORD exstyle = fullscreen ? WS_EX_TOPMOST : 0;
+	cwm->window = CreateWindowExW(exstyle, szWindowClass, L"Monado", style, init_x, init_y, init_w, init_h, NULL, NULL,
+	                              cwm->instance, NULL);
+	if (cwm->window == NULL) {
+		COMP_ERROR_GETLASTERROR(ct->c, "Failed to create window: %s", "Failed to create window");
+		// parent thread will be notified (by caller) that we have exited.
+		return;
+	}
+
+	COMP_INFO(ct->c, "Setting window properties and showing window");
+	SetPropW(cwm->window, szWindowData, cwm);
+	SetWindowLongPtr(cwm->window, GWLP_USERDATA, (LONG_PTR)(cwm));
+	ShowWindow(cwm->window, SW_SHOW);
+	UpdateWindow(cwm->window);
+
+	if (fullscreen) {
+		// Pin it to the monitor after the fact, some drivers nudge the
+		// initial position around.
+		SetWindowPos(cwm->window, HWND_TOPMOST, init_x, init_y, init_w, init_h,
+		             SWP_NOACTIVATE | SWP_SHOWWINDOW);
+	}
+
+	COMP_INFO(ct->c, "Unblocking parent thread");
+	// Unblock the parent thread now that we're successfully running.
+	{
+		os_thread_helper_lock(&cwm->oth);
+		cwm->thread_started = true;
+		os_thread_helper_signal_locked(&cwm->oth);
+		os_thread_helper_unlock(&cwm->oth);
+	}
+	COMP_INFO(ct->c, "Starting the Windows window message loop");
+
+	const int fg_mode = hwrx_keep_fg_mode();
+	COMP_INFO(ct->c, "HWRX-FG keep-foreground mode=%d (0=off 1=session-only 2=always)", fg_mode);
+	ULONGLONG last_fg_check = 0;
+	ULONGLONG last_fg_log = 0;
+
+	while (os_thread_helper_is_running(&cwm->oth)) {
+		// force handling messages.
+		MSG msg;
+		while (PeekMessageW(&msg, cwm->window, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&msg);
+			DispatchMessageW(&msg);
+#ifdef ALLOW_CLOSING_WINDOW
+			/// @todo We need to bubble this up to multi-compositor
+			/// and the state tracker (as "instance lost")
+			if (msg.message == WM_QUIT) {
+				COMP_INFO(cwm->base.base.c, "Got WM_QUIT message");
+				return;
+			}
+			if (msg.message == WM_DESTROY) {
+				COMP_INFO(cwm->base.base.c, "Got WM_DESTROY message");
+				return;
+			}
+			if (cwm->should_exit) {
+				COMP_INFO(cwm->base.base.c, "Got 'should_exit' flag.");
+				return;
+			}
+#endif
+		}
+		if (fg_mode != 0) {
+			ULONGLONG now = GetTickCount64();
+			if (now - last_fg_check >= 400) {
+				last_fg_check = now;
+				bool want = (fg_mode == 2) || hwrx_ctrl_main_app_visible();
+				if (want && GetForegroundWindow() != cwm->window) {
+					hwrx_fg_guard(cwm->window);
+					if (GetForegroundWindow() == cwm->window && now - last_fg_log >= 5000) {
+						last_fg_log = now;
+						COMP_INFO(ct->c, "HWRX-FG took foreground (mode=%d client_active=%d)",
+						          fg_mode, (int)hwrx_ctrl_main_app_visible());
+					}
+				}
+			}
+		}
+	}
+	if (cwm->window != NULL) {
+		// Got shut down by app code, not by a window message, so we still need to clean up our window.
+		if (0 == DestroyWindow(cwm->window)) {
+			COMP_ERROR_GETLASTERROR(ct->c, "DestroyWindow failed: %s", "DestroyWindow failed");
+		}
+		cwm->window = NULL;
+	}
+}
+
+static void
+comp_window_mswin_mark_exited(struct comp_window_mswin *cwm)
+{
+	// Unblock the parent thread to advise of our exit
+	os_thread_helper_lock(&cwm->oth);
+	cwm->thread_exited = true;
+	os_thread_helper_signal_locked(&cwm->oth);
+	os_thread_helper_unlock(&cwm->oth);
+}
+
+static void
+comp_window_mswin_thread(struct comp_window_mswin *cwm)
+{
+	struct comp_target *ct = &cwm->base.base;
+
+	WNDCLASSEXW wcex;
+	U_ZERO(&wcex);
+	wcex.cbSize = sizeof(WNDCLASSEXW);
+	wcex.style = CS_HREDRAW | CS_VREDRAW;
+
+	wcex.lpfnWndProc = WndProc;
+	wcex.cbClsExtra = 0;
+	wcex.cbWndExtra = 0;
+	wcex.hInstance = cwm->instance;
+	wcex.lpszClassName = szWindowClass;
+	wcex.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+//! @todo icon
+#if 0
+	wcex.hIcon          = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_SAMPLEGUI));
+	wcex.lpszMenuName   = MAKEINTRESOURCEW(IDC_SAMPLEGUI);
+	wcex.hIconSm        = LoadIcon(wcex.hInstance, MAKEINTRESOURCE(IDI_SMALL));
+#endif
+	COMP_INFO(ct->c, "Registering window class");
+	if (0 == RegisterClassExW(&wcex)) {
+		COMP_ERROR_GETLASTERROR(ct->c, "Failed to register window class: %s",
+		                        "Failed to register window class");
+		comp_window_mswin_mark_exited(cwm);
+		return;
+	}
+
+	comp_window_mswin_window_loop(cwm);
+
+	COMP_INFO(ct->c, "Unregistering window class");
+	if (0 == UnregisterClassW(szWindowClass, NULL)) {
+		COMP_ERROR_GETLASTERROR(ct->c, "Failed to unregister window class: %s",
+		                        "Failed to unregister window class");
+	}
+
+	comp_window_mswin_mark_exited(cwm);
+}
+
+static void *
+comp_window_mswin_thread_func(void *ptr)
+{
+
+	struct comp_window_mswin *cwm = (struct comp_window_mswin *)ptr;
+	os_thread_name_self("Compositor Window Message Thread");
+
+	comp_window_mswin_thread(cwm);
+	os_thread_helper_signal_stop(&cwm->oth);
+	COMP_INFO(cwm->base.base.c, "Windows window message thread now exiting.");
+	return NULL;
+}
+
+static bool
+comp_window_mswin_init(struct comp_target *ct)
+{
+	struct comp_window_mswin *cwm = (struct comp_window_mswin *)ct;
+	// Ask for physical pixel monitor rectangles so the chosen rect matches
+	// the panel resolution. Prefer the per monitor v2 context, fall back to
+	// the legacy system wide call.
+	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+		SetProcessDPIAware();
+	}
+	cwm->instance = GetModuleHandle(NULL);
+
+	// Pull the panel size from the device, falling back to 1280x720.
+	uint32_t w = 1280;
+	uint32_t h = 720;
+	if (ct->c != NULL && ct->c->xdev != NULL && ct->c->xdev->hmd != NULL) {
+		const int pw = ct->c->xdev->hmd->screens[0].w_pixels;
+		const int ph = ct->c->xdev->hmd->screens[0].h_pixels;
+		if (pw > 0 && ph > 0) {
+			w = (uint32_t)pw;
+			h = (uint32_t)ph;
+		}
+	}
+	ct->width = w;
+	ct->height = h;
+	COMP_INFO(ct->c, "panel size from device: %ux%u", w, h);
+
+	comp_window_mswin_pick_monitor(cwm);
+
+	if (cwm->want_exclusive) {
+		comp_window_mswin_enter_exclusive(cwm);
+	}
+
+	if (os_thread_helper_start(&cwm->oth, comp_window_mswin_thread_func, cwm) != 0) {
+		COMP_ERROR(ct->c, "Failed to start Windows window message thread");
+		return false;
+	}
+
+	// Wait for thread to start, create window, etc.
+	os_thread_helper_lock(&cwm->oth);
+	while (!cwm->thread_started && !cwm->thread_exited) {
+		os_thread_helper_wait_locked(&cwm->oth);
+	}
+	bool ret = cwm->thread_started && !cwm->thread_exited;
+	os_thread_helper_unlock(&cwm->oth);
+	return ret;
+}
+
+XRT_MAYBE_UNUSED static void
+comp_window_mswin_configure(struct comp_window_mswin *w, int32_t width, int32_t height)
+{
+	if (w->base.base.c->settings.fullscreen && !w->fullscreen_requested) {
+		COMP_DEBUG(w->base.base.c, "Setting full screen");
+		comp_window_mswin_fullscreen(w);
+		w->fullscreen_requested = true;
+	}
+}
+
+#ifdef ALLOW_CLOSING_WINDOW
+/// @todo This is somehow triggering crashes in the multi-compositor, which is trying to run without things it needs,
+/// even though it didn't do this when we called the parent impl instead of inlining it.
+static bool
+comp_window_mswin_configure_check_ready(struct comp_target *ct)
+{
+	struct comp_window_mswin *cwm = (struct comp_window_mswin *)ct;
+	return os_thread_helper_is_running(&cwm->oth) && cwm->base.swapchain.handle != VK_NULL_HANDLE;
+}
+#endif
+
+struct comp_target *
+comp_window_mswin_create(struct comp_compositor *c)
+{
+	struct comp_window_mswin *w = U_TYPED_CALLOC(struct comp_window_mswin);
+	if (os_thread_helper_init(&w->oth) != 0) {
+		COMP_ERROR(c, "Failed to init Windows window message thread");
+		free(w);
+		return NULL;
+	}
+
+	// The display timing code hasn't been tested on Windows and may be broken.
+	comp_target_swapchain_init_and_set_fnptrs(&w->base, COMP_TARGET_FORCE_FAKE_DISPLAY_TIMING);
+
+	w->base.base.name = "MS Windows";
+	w->base.display = VK_NULL_HANDLE;
+	w->base.base.destroy = comp_window_mswin_destroy;
+	w->base.base.flush = comp_window_mswin_flush;
+	w->base.base.init_pre_vulkan = comp_window_mswin_init;
+	w->base.base.init_post_vulkan = comp_window_mswin_init_swapchain;
+	w->base.base.set_title = comp_window_mswin_update_window_title;
+#ifdef ALLOW_CLOSING_WINDOW
+	w->base.base.check_ready = comp_window_mswin_configure_check_ready;
+#endif
+	w->base.base.c = c;
+
+	return &w->base.base;
+}
+
+
+/*
+ *
+ * Factory
+ *
+ */
+
+static const char *instance_extensions[] = {
+    VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+};
+
+static bool
+detect(const struct comp_target_factory *ctf, struct comp_compositor *c)
+{
+	return false;
+}
+
+static bool
+create_target(const struct comp_target_factory *ctf, struct comp_compositor *c, struct comp_target **out_ct)
+{
+	struct comp_target *ct = comp_window_mswin_create(c);
+	if (ct == NULL) {
+		return false;
+	}
+
+	*out_ct = ct;
+
+	return true;
+}
+
+const struct comp_target_factory comp_target_factory_mswin = {
+    .name = "Microsoft Windows(TM)",
+    .identifier = "mswin",
+    .requires_vulkan_for_create = false,
+    .is_deferred = true,
+    .required_instance_version = 0,
+    .required_instance_extensions = instance_extensions,
+    .required_instance_extension_count = ARRAY_SIZE(instance_extensions),
+    .optional_device_extensions = NULL,
+    .optional_device_extension_count = 0,
+    .detect = detect,
+    .create_target = create_target,
+};

@@ -1,0 +1,34 @@
+# Third-party notices / 第三方许可说明
+
+本仓库源码及发布包中的运行时依赖来自以下开源项目。完整许可文本见 `monado/LICENSES/` 和 `third_party/licenses/`。
+
+## 源码仓库包含或派生自
+
+- **Monado** — Boost Software License 1.0（BSL-1.0）。见 `monado/LICENSE`、`monado/LICENSES/BSL-1.0.txt`。
+- **OpenXR SDK / Khronos headers** — Apache-2.0；部分 Khronos 文档/头文件使用 Khronos Free Use License。见 `monado/LICENSES/`。
+- **OpenVR headers** — BSD-3-Clause，Copyright (c) 2015, Valve Corporation。见 `fakehost/LICENSE-openvr.txt`。
+- **cJSON** — MIT License。见 `third_party/licenses/cJSON-LICENSE.txt`。
+- **nanopb** — zlib License。
+- **Catch2** — Boost Software License 1.0。
+- **stb、tinyceres、flexkalman、Tracy、Vulkan headers 及其他 Monado 内置组件** — 见 `monado/LICENSES/` 及各源文件头部许可声明。
+
+## Windows Release 包附带的运行时 DLL
+
+以下 DLL 不随源码仓库提交，但会或可能随自行编译的 Release 包分发；对应许可文本已放在 `third_party/licenses/` 和 `monado/LICENSES/`：
+
+| 运行时文件 | 项目 | 许可 |
+|---|---|---|
+| `SDL2.dll` | SDL2 | Zlib License，见 `third_party/licenses/SDL2-LICENSE.txt`、`Zlib.txt` |
+| `hidapi.dll` | hidapi | BSD-3-Clause（本发行选择 BSD 许可），见 `third_party/licenses/hidapi-LICENSE-bsd.txt` |
+| `libusb-1.0.dll` | libusb | LGPL-2.1-or-later，见 `third_party/licenses/libusb-COPYING-LGPL-2.1.txt`；动态链接可通过替换 DLL 使用修改版本 |
+| `pthreadVCE3.dll` | pthreads-win32 / pthreads4w | Apache-2.0，见 `third_party/licenses/pthreads-LICENSE.txt` |
+| `cjson.dll` | cJSON | MIT，见 `third_party/licenses/cJSON-LICENSE.txt` |
+| `vulkan-1.dll` | Vulkan Loader | Apache-2.0，见 `third_party/licenses/Apache-2.0.txt` |
+| `openxr_loader.dll` | OpenXR-SDK Loader | Apache-2.0，见 `third_party/licenses/Apache-2.0.txt` 和 `monado/LICENSES/LicenseRef-Khronos-Free-Use-License-for-Software-and-Documentation.txt` |
+| `monado-service.exe` / `openxr_monado.dll` | Monado 及其依赖 | BSL-1.0 及 Monado `LICENSES/` 中的其他许可 |
+
+如果你自行加入了其他 DLL（例如 OpenComposite / `vrclient_x64.dll`），请自行确认其许可证并在发布包中补充对应许可文本和源码获取方式；本项目的干净 Release 不包含这些文件。
+
+## 不包含的厂商内容
+
+本仓库和 Release 包不包含华为官方助手、官方驱动、`Hmd.dll`、`driver_huaweiVR.dll`、`VR6DOF.dll`、SteamVR 客户端二进制或厂商 SDK 二进制。用户需自行从官方渠道安装华为官方驱动；官方驱动及其接口的使用受华为许可协议约束。

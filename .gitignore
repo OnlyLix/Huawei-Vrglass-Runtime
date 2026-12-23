@@ -1,0 +1,38 @@
+# Build outputs
+*.exe
+*.dll
+*.obj
+*.lib
+*.exp
+*.ilk
+*.pdb
+*.sys
+*.mui
+build/
+dist/
+obj/
+tools/**/obj/
+fakehost/posehost_new.exe
+
+# Logs and local state
+*.log
+*.csv
+hwrx.config.json.bak*
+hwrx.*.state
+!packaging/hwrx.desktop.state
+hwrx.*.txt
+profiles/
+
+# Official / proprietary binaries must never be committed
+HwPCVRAssistant*
+Hmd.dll
+driver_huaweiVR*.dll
+VR6DOF.dll
+vrclient_x64.dll
+official/
+vendor_proxy/
+dist_probe/
+
+# Reverse-engineering artifacts
+*disasm*
+*dumpbin*

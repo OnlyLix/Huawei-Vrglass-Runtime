@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Read hwrx.config.json and turn it into environment variables.
+
+Both the runtime (monado-service / huawei driver) and our test client are
+configured through environment variables. This tool owns the mapping, so no
+script has to hard-code a value any more.
+
+Usage:
+  python hwrx_config.py                 # PowerShell: $env:NAME='value'
+  python hwrx_config.py --format cmd    # cmd.exe: set NAME=value
+  python hwrx_config.py --dump          # key / value / where the value came from
+  python hwrx_config.py --force         # let the config file win over the shell
+
+Rules that keep old scripts working:
+  * a variable already set in the shell wins, unless --force
+  * kinds:
+      num   - always emit the number
+      str   - always emit the text
+      bool  - emit 1 or 0 (the consumer parses the value, atoi style)
+      flag  - emit 1 only when true; stay silent when false, because the
+              consumer treats mere presence as "on"
+      flag_inv - the inverse: emit 1 only when the setting is false
+  * null in the config means "do not touch this variable"
+"""
+
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG = os.path.join(os.path.dirname(HERE), "hwrx.config.json")
+
+# (section, key, env name, kind)
+MAPPING = [
+    # ---- compositor / runtime ----
+    ("compositor", "gpu_index", "XRT_COMPOSITOR_FORCE_GPU_INDEX", "num"),
+    ("compositor", "client_gpu_index", "XRT_COMPOSITOR_FORCE_CLIENT_GPU_INDEX", "num"),
+    ("compositor", "desired_mode", "XRT_COMPOSITOR_DESIRED_MODE", "num"),
+    ("compositor", "present_mode", "XRT_COMPOSITOR_PRESENT_MODE", "str"),
+    ("compositor", "exclusive", "XRT_COMPOSITOR_EXCLUSIVE", "flag"),
+    ("compositor", "preferred_image_count", "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", "num"),
+    ("compositor", "use_display_timing", "XRT_COMPOSITOR_USE_DISPLAY_TIMING", "bool"),
+    ("compositor", "scale_percent", "XRT_COMPOSITOR_SCALE_PERCENTAGE", "num"),
+    ("compositor", "mesh_size", "XRT_MESH_SIZE", "num"),
+    # "bool", not "flag": false must reach Monado as 0. As a flag the key was
+    # dropped, Monado fell back to its compute default and the per-eye vertex
+    # rotation (the only place the glasses' 90 deg panel rotation is applied)
+    # never ran.
+    ("compositor", "compute", "XRT_COMPOSITOR_COMPUTE", "bool"),
+    ("compositor", "null_compositor", "XRT_COMPOSITOR_NULL", "flag"),
+    ("compositor", "log", "XRT_COMPOSITOR_LOG", "str"),
+    ("compositor", "print_modes", "XRT_COMPOSITOR_PRINT_MODES", "flag"),
+    # ---- runtime lifetime ----
+    # "bool": 0 must reach the service as a real value, otherwise the idle
+    # session silently stays on and the display is never released.
+    ("runtime", "idle_session", "HWRX_IDLE_SESSION", "bool"),
+    # ---- rendering policy / picture ----
+    ("render", "viewport_scale_percent", "OXR_VIEWPORT_SCALE_PERCENTAGE", "num"),
+    ("render", "ipd_mm", "OXR_DEBUG_IPD_MM", "num"),
+    ("render", "origin_offset_x", "XRT_TRACKING_ORIGIN_OFFSET_X", "num"),
+    ("render", "origin_offset_y", "XRT_TRACKING_ORIGIN_OFFSET_Y", "num"),
+    ("render", "origin_offset_z", "XRT_TRACKING_ORIGIN_OFFSET_Z", "num"),
+    ("render", "predict", "HUAWEI_PREDICT", "bool"),
+    ("render", "predict_gain", "HUAWEI_PRED_GAIN", "num"),
+    ("render", "predict_extra_ms", "HUAWEI_PRED_EXTRA_MS", "num"),
+    ("render", "distortion_off", "HUAWEI_DIST_OFF", "bool"),
+    ("render", "dist_gain", "HUAWEI_DIST_GAIN", "num"),
+    ("render", "dist_edge", "HUAWEI_DIST_EDGE", "num"),
+    ("render", "ca_left", "HUAWEI_CA_L", "bool"),
+    ("render", "ca_right", "HUAWEI_CA_R", "bool"),
+    ("render", "ca_sign", "HUAWEI_CA_SIGN", "num"),
+    ("render", "fov_left", "HUAWEI_FOV_L", "str"),
+    ("render", "fov_right", "HUAWEI_FOV_R", "str"),
+    # ---- driver ----
+    ("driver", "disable", "HUAWEI_DISABLE", "bool"),
+    ("driver", "log", "HUAWEI_LOG", "str"),
+    ("driver", "autorecenter", "HUAWEI_AUTORECENTER", "bool"),
+    ("driver", "vendor_frame", "HUAWEI_VENDOR_FRAME", "bool"),
+    ("driver", "origin_from_vendor", "HUAWEI_ORIGIN_FROM_VENDOR", "bool"),
+    ("driver", "pose_axis", "HUAWEI_POSE_AXIS", "str"),
+    ("driver", "pose_offset", "HUAWEI_POSE_OFFSET", "str"),
+    # ---- input ----
+    ("input", "hands", "HUAWEI_HANDS", "flag"),
+    ("input", "stick_deadzone_center", "HUAWEI_STICK_DZ", "num"),
+    ("input", "stick_deadzone_outer", "HUAWEI_STICK_DZ_OUT", "num"),
+    ("input", "trigger_threshold", "HUAWEI_TRIG_THRESHOLD", "num"),
+    ("input", "ray_start", "HUAWEI_RAY_START", "num"),
+    ("input", "ray_len", "HUAWEI_RAY_LEN", "num"),
+    ("input", "ray_width", "HUAWEI_RAY_WIDTH", "num"),
+    ("input", "ray_clip", "HUAWEI_RAY_CLIP", "bool"),
+    ("input", "hit_z", "HUAWEI_HIT_Z", "num"),
+    ("input", "cursor", "HUAWEI_NO_CURSOR", "flag_inv"),
+    ("input", "cursor_size", "HUAWEI_CURSOR_SIZE", "num"),
+    ("input", "aim_q", "HWRX_AIM_Q", "str"),
+    # ---- play area (chaperone / STAGE bounds) ----
+    ("play_area", "width", "HUAWEI_PLAY_W", "num"),
+    ("play_area", "depth", "HUAWEI_PLAY_H", "num"),
+    ("play_area", "radius", "HUAWEI_PLAY_RADIUS", "num"),
+    ("play_area", "warn", "HUAWEI_PLAY_WARN", "num"),
+    ("play_area", "center_x", "HUAWEI_PLAY_CX", "num"),
+    ("play_area", "center_z", "HUAWEI_PLAY_CZ", "num"),
+    ("play_area", "floor", "HUAWEI_PLAY_FLOOR", "num"),
+    ("play_area", "eye", "HUAWEI_PLAY_EYE", "num"),
+    # ---- desktop mode ----
+    # "enabled" only starts the desktop window; "compositor" would draw the
+    # desktop inside the compositor, where every layer gets lens pre-distortion.
+    # Keep that off: the desktop must stay a raw, undistorted 1:1 window.
+    ("desktop", "compositor", "HUAWEI_DESKTOP", "bool"),
+    ("desktop", "monitor", "HUAWEI_DESKTOP_MONITOR", "num"),
+    ("desktop", "texture_w", "HUAWEI_DESKTOP_TEX_W", "num"),
+    ("desktop", "texture_h", "HUAWEI_DESKTOP_TEX_H", "num"),
+    # ---- passthrough ----
+    ("passthrough", "camera", "HWRX_PT_CAM", "num"),
+    # ---- debug ----
+    ("debug", "hud", "HUAWEI_NO_HUD", "flag_inv"),
+    ("debug", "grid", "GRIDTEST", "flag"),
+    ("debug", "client_cheap", "CLIENT_CHEAP", "bool"),
+    ("debug", "debug_gui", "XRT_DEBUG_GUI", "flag"),
+    ("debug", "print_options", "XRT_PRINT_OPTIONS", "flag"),
+    ("debug", "debug_entrypoints", "OXR_DEBUG_ENTRYPOINTS", "flag"),
+    ("debug", "csv", "HWRX_CSV", "str"),
+]
+
+
+def load_config(path=CONFIG):
+    # utf-8-sig: tolerate a UTF-8 BOM (Windows editors add one); json.load with
+    # plain utf-8 fails on it and the whole config mapping is silently skipped.
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def fmt(value, kind):
+    if kind in ("flag", "flag_inv"):
+        return "1"
+    if kind == "bool":
+        return "1" if value else "0"
+    text = ("%.6f" % float(value)).rstrip("0").rstrip(".")
+    return text if text else "0"
+
+
+def enabled(value, kind):
+    """Should this row be emitted at all?"""
+    if value is None:
+        return False
+    if kind == "flag":
+        return bool(value)
+    if kind == "flag_inv":
+        return not bool(value)
+    return True
+
+
+def collect(cfg, force=False):
+    """Return [(env, value, source)] for every mapped key."""
+    out = []
+    for section, key, env, kind in MAPPING:
+        value = cfg.get(section, {}).get(key)
+        if not enabled(value, kind):
+            if env in os.environ:  # the shell set it, report it as such
+                out.append((env, os.environ[env], "shell"))
+            continue
+        text = fmt(value, kind) if kind not in ("num", "str") else (
+            str(value) if kind == "str" else fmt(value, kind))
+        if not force and env in os.environ:
+            out.append((env, os.environ[env], "shell"))
+            continue
+        out.append((env, text, "config"))
+
+    # ---- derived: 直连 / 扩展 (direct / extended output) -------------------
+    # One user facing choice, two environment variables: direct is exclusive
+    # fullscreen on the glasses panel, extended is a normal window on that
+    # monitor so the Windows desktop stays visible.
+    mode = str(cfg.get("compositor", {}).get("output_mode") or "").strip().lower()
+    if mode in ("direct", "extended"):
+        direct = mode == "direct"
+        for env, text in (("XRT_COMPOSITOR_EXCLUSIVE", "1" if direct else "0"),
+                          ("XRT_COMPOSITOR_WINDOWED", "0" if direct else "1")):
+            if not force and env in os.environ and os.environ[env].strip() != "":
+                out.append((env, os.environ[env], "shell"))
+            else:
+                out.append((env, text, "config"))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description="hwrx tunables to environment variables")
+    ap.add_argument("--format", choices=["ps1", "cmd"], default="ps1")
+    ap.add_argument("--dump", action="store_true")
+    ap.add_argument("--force", action="store_true", help="config wins over the shell")
+    ap.add_argument("--config", default=CONFIG)
+    args = ap.parse_args()
+
+    try:
+        cfg = load_config(args.config)
+    except Exception as exc:  # noqa: BLE001 - report and fail loudly
+        sys.stderr.write("config error: %s\n" % exc)
+        return 2
+
+    rows = collect(cfg, args.force)
+
+    if args.dump:
+        print("%-38s %-12s %s" % ("VARIABLE", "VALUE", "SOURCE"))
+        for env, value, source in rows:
+            print("%-38s %-12s %s" % (env, value, source))
+        return 0
+
+    for env, value, _source in rows:
+        if args.format == "cmd":
+            print("set %s=%s" % (env, value))
+        else:
+            print("$env:%s='%s'" % (env, value))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

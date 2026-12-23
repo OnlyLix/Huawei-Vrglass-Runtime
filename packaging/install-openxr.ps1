@@ -1,0 +1,64 @@
+# install-openxr.ps1 - make this copy the machine's OpenXR runtime.
+#
+#   .\install-openxr.ps1              (run as administrator)
+#   .\install-openxr.ps1 -Uninstall
+#
+# What it does:
+#   1. writes runtime\openxr_hwrx.json next to the dll (absolute path)
+#   2. sets HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime to that json
+#   3. saves the previous value to active-runtime-backup.txt so -Uninstall can
+#      put it back
+#
+# You do NOT need this just to play: every launch option route in README.txt
+# uses XR_RUNTIME_JSON, which wins over the registry. Install it only when you
+# want native OpenXR games started straight from Steam to find us by default.
+param(
+    [switch]$Uninstall
+)
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$rt = Join-Path $root 'runtime'
+$manifest = Join-Path $rt 'openxr_hwrx.json'
+$key = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'
+$backup = Join-Path $root 'active-runtime-backup.txt'
+
+if ($Uninstall) {
+    if (Test-Path $backup) {
+        $old = (Get-Content $backup -Raw).Trim()
+        if ($old) {
+            Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $old
+            Write-Host "[hwrx] ActiveRuntime restored to $old"
+        } else {
+            Remove-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue
+            Write-Host '[hwrx] ActiveRuntime removed'
+        }
+    } else {
+        Remove-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue
+        Write-Host '[hwrx] ActiveRuntime removed (no backup)'
+    }
+    exit 0
+}
+
+$dll = Join-Path $rt 'openxr_monado.dll'
+if (-not (Test-Path $dll)) { Write-Host "[hwrx] $dll missing"; exit 1 }
+
+$json = @"
+{
+    "file_format_version": "1.0.0",
+    "runtime": {
+        "name": "Huawei XR (Monado)",
+        "library_path": "$($dll -replace '\\', '\\')"
+    }
+}
+"@
+Set-Content -Path $manifest -Value $json -Encoding ascii
+Write-Host "[hwrx] manifest: $manifest"
+
+if (-not (Test-Path $key)) {
+    New-Item -Path $key -Force | Out-Null
+}
+$cur = (Get-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime
+Set-Content -Path $backup -Value ($cur ? $cur : '') -Encoding ascii
+Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $manifest
+Write-Host "[hwrx] ActiveRuntime = $manifest"
+Write-Host '[hwrx] done; start a game and it will use this runtime'

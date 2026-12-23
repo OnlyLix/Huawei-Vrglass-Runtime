@@ -1,0 +1,32 @@
+# 更新记录
+
+## 25.1.0 — 2026-12-23
+
+首个公开源码与便携包版本。
+
+### 运行时
+
+- 基于 Monado 25.1.0 的 Windows OpenXR 运行时，接入 HUAWEI VR Glass CV10 驱动。
+- 支持眼镜单体 3DoF 与 6DoF 套件；套件掉线自动回退 3DoF，回插后自动恢复 6DoF。
+- 默认 IPD 65 mm，支持多值 IPD；官方投影 / FOV / eye-to-head 光学参数对齐。
+- 站立 175 cm、坐姿 130 cm；支持手动重钉与地面参考。
+- 手柄支持 `Generic` / `Touch` 两种交互档；扳机五档可调；摇杆死区/曲线可调。
+- 运行时三进程 overlay：控制中心、菜单、校准；菜单模式手模与枪模缩放为 0.5。
+- 主菜单已清理废弃入口；桌面页按模式分组，非当前模式设置自动变暗不可调。
+- 移除不需要的模块，保留高速直通路径：固定广告 90 Hz，不启用刷新率切换、FFR、多屏、截图录屏。
+
+### 构建与发布
+
+- 新增 `build_env.cmd`：通过 `vswhere.exe` 自动定位 Visual Studio Build Tools，不再写死本机路径。
+- 新增 `build_tools.cmd`：一键构建 posehost 和全部独立工具。
+- 修正发布目录布局下的源码相对包含路径。
+- 新增 `third_party/openxr_loader/openxr_loader.def`，overlay 构建时现场生成导入库。
+- 补全第三方许可文本与 `THIRD_PARTY_NOTICES.txt`。
+- 新增中文用户说明 `使用说明.txt`（Release 中为 `README.txt`）。
+- 提供干净便携包 `HuaweiXR-Runtime-25.1.0.zip`：不包含华为官方助手/驱动、SteamVR 文件、日志、个人配置或旧备份。
+
+### 已知限制
+
+- 仅验证 HUAWEI VR Glass CV10 与官方 6DoF 套件。
+- 座位型游戏空间重钉行为仍在完善。
+- 完整 Monado 本体构建需要 CMake + vcpkg 环境，`build_tools.cmd` 只覆盖自研工具与 posehost。

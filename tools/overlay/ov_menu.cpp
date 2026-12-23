@@ -1,0 +1,1160 @@
+// Copyright 2026, Huawei XR Project.
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Runtime menu overlay role: the settings panel that used to live
+ *         inside the compositor (comp_sysui.c). Same geometry, same row
+ *         layout, same interaction (menu key toggles, ray from the right hand
+ *         by default, trigger clicks, trigger of the other hand hands the ray
+ *         over), but rendered with Direct2D / DirectWrite in its own
+ *         XR_EXTX_overlay session and talking to the runtime through
+ *         Local\HuaweiXR_Ctrl.
+ */
+#include "ov_roles.h"
+#include "ov_gun.h"
+#include "ov_eagle_mesh.h"
+#include "ov_hand_mesh.h"
+
+#include <d2d1.h>
+#include <d2d1helper.h>
+#include <dwrite.h>
+#include <wrl/client.h>
+
+using Microsoft::WRL::ComPtr;
+
+#define SU_W 640
+#define SU_H 670
+
+/* Geometry in the world. */
+#define SU_DIST 0.70f
+#define SU_W_M 0.62f
+#define SU_H_M (SU_W_M * (float)SU_H / (float)SU_W)
+
+/* Rows: pixel rectangle of each item inside the texture. */
+#define SU_ROW_X 24
+#define SU_ROW_W (SU_W - 2 * SU_ROW_X)
+#define SU_ROW_Y0 64
+#define SU_ROW_H 40
+#define SU_ROW_MAX 16
+#define SU_CALIB_ROW_COUNT 9
+
+/* Step buttons inside the value rows. */
+#define SU_BTN_W 44
+#define SU_BTN_MINUS_X 510
+#define SU_BTN_PLUS_X 564
+#define SU_VALUE_RIGHT 496
+
+enum
+{
+	SU_CLOSED = 0,
+	SU_MENU,
+};
+
+enum
+{
+	SU_K_HEADER = 0, /*!< section title row, not clickable */
+	SU_K_RECENTER,
+	SU_K_IPD,
+	SU_K_DIST,
+	SU_K_SIZE,
+	SU_K_PASSTHRU,
+	SU_K_GUNSOUND,
+	SU_K_GUNVIB,
+	SU_K_CALIB,
+	SU_K_CURV,
+	SU_K_HEIGHT,
+	SU_K_GUNYAW,
+	SU_K_GUNPITCH,
+	SU_K_DONE,
+	SU_K_CLOSE,
+};
+
+enum
+{
+	SU_PART_ROW = 0,
+	SU_PART_MINUS = 1,
+	SU_PART_PLUS = 2,
+};
+
+struct su_row
+{
+	int kind;
+	const wchar_t *label;
+	int arg = 0;
+};
+
+/* Calibration space page (kept identical; 瞳距 stays here, removed from the main menu). */
+static const su_row SU_CALIB_ROWS[SU_CALIB_ROW_COUNT] = {
+    {SU_K_IPD, L"瞳距"},          {SU_K_DIST, L"桌面距离"},   {SU_K_SIZE, L"桌面大小"},
+    {SU_K_CURV, L"曲率"},         {SU_K_HEIGHT, L"高度"},     {SU_K_GUNYAW, L"枪口偏航"},
+    {SU_K_GUNPITCH, L"枪口俯仰"}, {SU_K_DONE, L"校准完成"},   {SU_K_CLOSE, L"关闭"},
+};
+
+static bool
+kind_has_steps(int kind)
+{
+	return kind == SU_K_IPD || kind == SU_K_DIST || kind == SU_K_SIZE || kind == SU_K_CURV || kind == SU_K_HEIGHT ||
+	       kind == SU_K_GUNSOUND || kind == SU_K_GUNVIB || kind == SU_K_GUNYAW || kind == SU_K_GUNPITCH;
+}
+
+/* ------------------------------------------------------------------ D2D */
+
+struct MenuGfx
+{
+	ComPtr<ID2D1Factory> factory;
+	ComPtr<IDWriteFactory> dwrite;
+	ComPtr<IDWriteTextFormat> f_title;
+	ComPtr<IDWriteTextFormat> f_label;
+	ComPtr<IDWriteTextFormat> f_value_r;
+	ComPtr<IDWriteTextFormat> f_btn;
+	ComPtr<IDWriteTextFormat> f_hint;
+	ComPtr<IDWriteTextFormat> f_status;
+	ID2D1SolidColorBrush *bg = NULL, *bar = NULL, *title = NULL, *hover = NULL, *btn = NULL, *btn_hover = NULL,
+	                     *white = NULL, *value = NULL, *hint = NULL, *status = NULL, *cursor = NULL;
+	bool ready = false;
+
+	bool
+	init(void)
+	{
+		if (ready) {
+			return true;
+		}
+		HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL,
+		                               (void **)factory.GetAddressOf());
+		if (FAILED(hr) || factory.Get() == NULL) {
+			ov_log("menu: D2D1CreateFactory failed 0x%08lx", (unsigned long)hr);
+			return false;
+		}
+		hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)dwrite.GetAddressOf());
+		if (FAILED(hr) || dwrite.Get() == NULL) {
+			ov_log("menu: DWriteCreateFactory failed 0x%08lx", (unsigned long)hr);
+			return false;
+		}
+		auto mk = [&](float size, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT h, ComPtr<IDWriteTextFormat> &out) {
+			HRESULT r = dwrite->CreateTextFormat(L"Microsoft YaHei UI", NULL, w, DWRITE_FONT_STYLE_NORMAL,
+			                                     DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &out);
+			if (FAILED(r)) {
+				r = dwrite->CreateTextFormat(L"Microsoft YaHei", NULL, w, DWRITE_FONT_STYLE_NORMAL,
+				                             DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &out);
+			}
+			if (FAILED(r)) {
+				ov_log("menu: CreateTextFormat(%f) failed 0x%08lx", (double)size, (unsigned long)r);
+				return false;
+			}
+			out->SetTextAlignment(h);
+			out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+			return true;
+		};
+		if (!mk(30.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, f_title) ||
+		    !mk(24.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, f_label) ||
+		    !mk(22.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, f_value_r) ||
+		    !mk(26.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, f_btn) ||
+		    !mk(15.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, f_hint) ||
+		    !mk(15.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, f_status)) {
+			return false;
+		}
+		ready = true;
+		return true;
+	}
+
+	void
+	make_brushes(ID2D1RenderTarget *rt)
+	{
+		auto c = [&](float r, float g, float b, float a, ID2D1SolidColorBrush **out) {
+			rt->CreateSolidColorBrush(D2D1::ColorF(r, g, b, a), out);
+		};
+		c(0.05f, 0.06f, 0.08f, 0.92f, &bg);
+		c(0.20f, 0.55f, 1.00f, 1.0f, &bar);
+		c(0.85f, 0.92f, 1.00f, 1.0f, &title);
+		c(0.16f, 0.42f, 0.85f, 0.85f, &hover);
+		c(0.20f, 0.26f, 0.36f, 0.95f, &btn);
+		c(0.25f, 0.55f, 0.95f, 0.95f, &btn_hover);
+		c(1.0f, 1.0f, 1.0f, 1.0f, &white);
+		c(0.45f, 0.90f, 1.0f, 1.0f, &value);
+		c(0.75f, 0.80f, 0.90f, 0.9f, &hint);
+		c(0.55f, 0.95f, 0.65f, 1.0f, &status);
+		c(1.0f, 0.85f, 0.25f, 1.0f, &cursor);
+	}
+};
+
+/* ------------------------------------------------------------------ menu */
+
+struct Menu;
+struct MenuRt
+{
+	/* Owned typed BGRA texture that Direct2D renders into.  The runtime's
+	 * swapchain images are TYPELESS, which Direct2D refuses, so each image
+	 * gets a typed copy target and the result is CopyResource'd over. */
+	ID3D11Texture2D *own = NULL;
+	ID2D1RenderTarget *rt = NULL;
+	uint64_t ver = 0;
+};
+
+/* Aim pose = hand pose * yaw(local +Y) * pitch(local +X) (degrees).  The gun
+ * model, the laser beam and the menu hit test all use this pose, so the
+ * adjustable offsets in the calibration menu line up the muzzle with the ray. */
+static hwrx_shm_pose
+aim_pose_of(const hwrx_shm_pose &h, float yaw_deg, float pitch_deg)
+{
+	float hy = yaw_deg * (float)(M_PI / 180.0) * 0.5f;
+	float hp = pitch_deg * (float)(M_PI / 180.0) * 0.5f;
+	float cy = cosf(hy), sy = sinf(hy), cp = cosf(hp), sp = sinf(hp);
+	/* q_off = q_yaw * q_pitch (Hamilton, xyzw) */
+	float ox = cy * sp;
+	float oy = sy * cp;
+	float oz = -sy * sp;
+	float ow = cy * cp;
+	/* q = h * q_off */
+	float hx = h.qx, hyy = h.qy, hz = h.qz, hw = h.qw;
+	hwrx_shm_pose out = h;
+	out.qx = hw * ox + hx * ow + hyy * oz - hz * oy;
+	out.qy = hw * oy - hx * oz + hyy * ow + hz * ox;
+	out.qz = hw * oz + hx * oy - hyy * ox + hz * ow;
+	out.qw = hw * ow - hx * ox - hyy * oy - hz * oz;
+	return out;
+}
+
+struct Menu
+{
+	MenuGfx gfx;
+	std::vector<MenuRt> rts;
+
+	int state = SU_CLOSED;
+	int hover_item = -1;
+	int hover_part = SU_PART_ROW;
+	bool dirty = true;
+	uint64_t menu_ver = 0;
+
+	bool prev_menu = false;
+	/* menu key hold -> recenter (reset gaze) after 1.5 s */
+	bool menu_hold_active = false;
+	bool menu_long_done = false;
+	long long menu_hold_t0_ms = 0;
+	bool prev_trigger[2] = {false, false};
+	bool swallow[2] = {false, false};
+	int ray_hand = -1;
+	int click_hand = 1;
+	bool pending_click = false;
+	uint64_t last_seq = 0;
+	bool have_input = false;
+	hwrx_shm_input last_in;
+
+	bool have_head = false;
+	hwrx_shm_pose last_head;
+
+	bool ray_hit = false;
+	float ray_x = 0, ray_y = 0;
+
+	wchar_t status[96] = {0};
+	long long status_until_ms = 0;
+
+	bool calib_active = false;
+	bool last_calib = false;
+	bool pt_on = false;
+	/* Visible rows depend on state / calib, so the list is rebuilt whenever one
+	 * of those changes instead of being a fixed static table. */
+	std::vector<su_row> cur_rows;
+	float ipd_mm = 64.0f;
+	/* Last IPD we asked the runtime to apply; keeps the display from flickering
+	 * back for the frame(s) before the runtime publishes the new value. */
+	float ipd_sent = -1.0f;
+	long long ipd_sent_ms = 0;
+	HANDLE calib_proc = NULL;
+
+	/* cached values for external-change detection */
+	float c_dist = -1, c_size = -1, c_curv = -1, c_height = -1, c_ipd = -1;
+	float c_snd = -1, c_vib = -1;
+	long long last_cfg_ms = 0;
+
+	/* Grip aim offset (degrees) applied on top of the hand pose, for the gun
+	 * model, the laser and the menu ray.  Live setting: gun_yaw / gun_pitch. */
+	float gun_yaw = 0.0f, gun_pitch = 35.0f;
+	hwrx_shm_pose aim[2];
+	bool aim_valid[2] = {false, false};
+	long long last_aim_ms = 0;
+
+	/* menu pointer gun + laser (ov_gun.cpp) */
+	OvGun *gun = NULL;
+	float beam_len = OV_GUN_RAY_LEN;
+
+	void
+	mark_dirty(void)
+	{
+		dirty = true;
+	}
+
+	void
+	set_status(const wchar_t *text)
+	{
+		wcsncpy_s(status, 96, text, _TRUNCATE);
+		status_until_ms = (long long)GetTickCount64() + 2500;
+		mark_dirty();
+	}
+
+	void
+	rebuild_rows(void)
+	{
+		cur_rows.clear();
+		if (calib_active) {
+			for (int i = 0; i < SU_CALIB_ROW_COUNT; i++) {
+				cur_rows.push_back(SU_CALIB_ROWS[i]);
+			}
+			return;
+		}
+		/* Main page, grouped. 音量 and 瞳距 were removed (瞳距 lives in 校准空间);
+		 * 手柄模式 / 按键映射 / 开发者模式 live in the control centre (hwrx-panel)
+		 * only, so this menu carries just the in-headset quick settings. */
+		cur_rows.push_back(su_row{SU_K_HEADER, L"显示", 0});
+		cur_rows.push_back(su_row{SU_K_RECENTER, L"重置视角", 0});
+		cur_rows.push_back(su_row{SU_K_DIST, L"桌面距离", 0});
+		cur_rows.push_back(su_row{SU_K_SIZE, L"桌面大小", 0});
+		cur_rows.push_back(su_row{SU_K_PASSTHRU, L"相机透视", 0});
+		cur_rows.push_back(su_row{SU_K_HEADER, L"输入", 0});
+		cur_rows.push_back(su_row{SU_K_GUNSOUND, L"开枪声音", 0});
+		cur_rows.push_back(su_row{SU_K_GUNVIB, L"开枪震感", 0});
+		cur_rows.push_back(su_row{SU_K_CALIB, L"校准空间", 0});
+		cur_rows.push_back(su_row{SU_K_CLOSE, L"关闭", 0});
+	}
+
+	const su_row *
+	rows(void) const
+	{
+		return cur_rows.empty() ? NULL : cur_rows.data();
+	}
+
+	int
+	rows_count(void) const
+	{
+		return (int)cur_rows.size();
+	}
+
+	float
+	getf(const char *key, float def)
+	{
+		float v = def;
+		if (!hwrx_settings_get(key, &v)) {
+			return def;
+		}
+		return v;
+	}
+
+	float
+	value_of(int kind)
+	{
+		switch (kind) {
+		case SU_K_IPD: return ipd_mm;
+		case SU_K_DIST: return getf("distance", 1.30f);
+		case SU_K_SIZE: return getf("width", 1.80f);
+		case SU_K_CURV: return getf("curvature", 0.0f);
+		case SU_K_HEIGHT: return getf("height_pct", 50.0f);
+		case SU_K_GUNSOUND: return getf("gun_sound", 0.0f);
+		case SU_K_GUNVIB: return getf("gun_vib", 70.0f);
+		case SU_K_GUNYAW: return getf("gun_yaw", 0.0f);
+		case SU_K_GUNPITCH: return getf("gun_pitch", 35.0f);
+		default: return 0.0f;
+		}
+	}
+
+	void
+	format_value(int kind, float v, wchar_t *buf, size_t n)
+	{
+		switch (kind) {
+		case SU_K_IPD:
+			if (fabsf(v - roundf(v)) < 0.05f) {
+				swprintf(buf, n, L"%.0f mm", (double)v);
+			} else {
+				swprintf(buf, n, L"%.1f mm", (double)v);
+			}
+			break;
+		case SU_K_DIST:
+		case SU_K_SIZE: swprintf(buf, n, L"%.2f 米", (double)v); break;
+		case SU_K_CURV: swprintf(buf, n, L"%.0f", (double)v); break;
+		case SU_K_HEIGHT: swprintf(buf, n, L"%.0f%%", (double)v); break;
+		case SU_K_GUNYAW:
+		case SU_K_GUNPITCH: swprintf(buf, n, L"%.0f°", (double)v); break;
+		case SU_K_GUNSOUND:
+		case SU_K_GUNVIB:
+			if (v < 0.5f) {
+				swprintf(buf, n, L"关");
+			} else {
+				swprintf(buf, n, L"%.0f%%", (double)v);
+			}
+			break;
+		default: buf[0] = 0; break;
+		}
+	}
+};
+
+static void
+render_menu(Menu &m, ID2D1RenderTarget *rt)
+{
+	if (m.gfx.bg == NULL) {
+		m.gfx.make_brushes(rt);
+	}
+	rt->BeginDraw();
+	rt->SetTransform(D2D1::Matrix3x2F::Identity());
+	rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+	const su_row *rows = m.rows();
+	rt->FillRectangle(D2D1::RectF(0, 0, (float)SU_W, (float)SU_H), m.gfx.bg);
+	rt->FillRectangle(D2D1::RectF(0, 0, (float)SU_W, 4.0f), m.gfx.bar);
+
+	const wchar_t *title = m.calib_active ? L"清晰度校准" : L"运行时设置";
+	rt->DrawText(title, (UINT32)wcslen(title), m.gfx.f_title.Get(), D2D1::RectF(32, 8, 600, 62), m.gfx.title,
+	             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+	for (int i = 0; i < m.rows_count(); i++) {
+		float ry = (float)(SU_ROW_Y0 + SU_ROW_H * i);
+		int kind = rows[i].kind;
+		if (kind == SU_K_HEADER) {
+			/* Group title: small dim text, no hover highlight, not clickable. */
+			rt->DrawText(rows[i].label, (UINT32)wcslen(rows[i].label), m.gfx.f_hint.Get(),
+			             D2D1::RectF(44, ry + 2, 300, ry + SU_ROW_H - 2), m.gfx.hint, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			continue;
+		}
+		bool hovered = m.ray_hit && m.hover_item == i;
+		if (hovered) {
+			rt->FillRectangle(D2D1::RectF((float)SU_ROW_X, ry + 3, (float)(SU_ROW_X + SU_ROW_W), ry + SU_ROW_H - 5),
+			                  m.gfx.hover);
+		}
+		rt->DrawText(rows[i].label, (UINT32)wcslen(rows[i].label), m.gfx.f_label.Get(),
+		             D2D1::RectF(48, ry + 2, 310, ry + SU_ROW_H - 2), m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		if (kind == SU_K_PASSTHRU) {
+			const wchar_t *t = m.pt_on ? L"开" : L"关";
+			rt->DrawText(t, (UINT32)wcslen(t), m.gfx.f_value_r.Get(),
+			             D2D1::RectF(300, ry + 2, (float)SU_VALUE_RIGHT, ry + SU_ROW_H - 2), m.gfx.value,
+			             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		}
+		if (kind_has_steps(kind)) {
+			wchar_t buf[64];
+			m.format_value(kind, m.value_of(kind), buf, 64);
+			rt->DrawText(buf, (UINT32)wcslen(buf), m.gfx.f_value_r.Get(),
+			             D2D1::RectF(300, ry + 2, (float)SU_VALUE_RIGHT, ry + SU_ROW_H - 2), m.gfx.value,
+			             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			bool hov_minus = hovered && m.hover_part == SU_PART_MINUS;
+			bool hov_plus = hovered && m.hover_part == SU_PART_PLUS;
+			rt->FillRectangle(D2D1::RectF((float)SU_BTN_MINUS_X, ry + 6, (float)(SU_BTN_MINUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
+			                  hov_minus ? m.gfx.btn_hover : m.gfx.btn);
+			rt->FillRectangle(D2D1::RectF((float)SU_BTN_PLUS_X, ry + 6, (float)(SU_BTN_PLUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
+			                  hov_plus ? m.gfx.btn_hover : m.gfx.btn);
+			rt->DrawText(L"-", 1, m.gfx.f_btn.Get(),
+			             D2D1::RectF((float)SU_BTN_MINUS_X, ry + 6, (float)(SU_BTN_MINUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
+			             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			rt->DrawText(L"+", 1, m.gfx.f_btn.Get(),
+			             D2D1::RectF((float)SU_BTN_PLUS_X, ry + 6, (float)(SU_BTN_PLUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
+			             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		}
+	}
+
+	const wchar_t *hint = L"扳机点击  长按菜单键重置注视点";
+	rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, 380, SU_H - 8), m.gfx.hint,
+	             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+	if (m.status[0] != 0) {
+		rt->DrawText(m.status, (UINT32)wcslen(m.status), m.gfx.f_status.Get(),
+		             D2D1::RectF(360, SU_H - 40, SU_W - 32, SU_H - 8), m.gfx.status, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+	}
+	/* The pointer itself is drawn by the gun overlay (beam + end dot), so the
+	 * old square cursor inside the menu texture is gone. */
+	HRESULT hr = rt->EndDraw();
+	if (FAILED(hr)) {
+		ov_log("menu: EndDraw failed 0x%08lx", (unsigned long)hr);
+	}
+}
+
+/* -------------------------------------------------------------- actions */
+
+static void
+spawn_calib(Menu &m)
+{
+	if (m.calib_proc != NULL) {
+		if (WaitForSingleObject(m.calib_proc, 0) == WAIT_OBJECT_0) {
+			CloseHandle(m.calib_proc);
+			m.calib_proc = NULL;
+		} else {
+			return; /* already running */
+		}
+	}
+	std::wstring exe = ov_module_path();
+	std::wstring cmd = L"\"" + exe + L"\" calib";
+	std::vector<wchar_t> cmdline(cmd.begin(), cmd.end());
+	cmdline.push_back(0);
+	STARTUPINFOW si;
+	memset(&si, 0, sizeof(si));
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi;
+	memset(&pi, 0, sizeof(pi));
+	if (CreateProcessW(exe.c_str(), cmdline.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		m.calib_proc = pi.hProcess;
+		ov_log("menu: calibration overlay spawned pid=%lu", (unsigned long)pi.dwProcessId);
+	} else {
+		ov_log("menu: spawn calibration overlay failed err=%lu", (unsigned long)GetLastError());
+	}
+}
+
+static void
+kill_calib(Menu &m)
+{
+	if (m.calib_proc != NULL) {
+		TerminateProcess(m.calib_proc, 0);
+		WaitForSingleObject(m.calib_proc, 300);
+		CloseHandle(m.calib_proc);
+		m.calib_proc = NULL;
+	}
+}
+
+static void
+activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
+{
+	m.status[0] = 0;
+	switch (kind) {
+	case SU_K_RECENTER:
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_RECENTER, 0, 0, 0, 0);
+		ov_log("menu: recenter requested");
+		m.set_status(L"已回正");
+		break;
+	case SU_K_IPD: {
+		float mm = m.ipd_mm;
+		if (part == SU_PART_MINUS) {
+			mm -= 1.0f;
+		} else if (part == SU_PART_PLUS) {
+			mm += 1.0f;
+		} else {
+			break;
+		}
+		if (mm < 55.0f) mm = 55.0f;
+		if (mm > 71.0f) mm = 71.0f;
+		m.ipd_mm = mm;
+		m.c_ipd = mm;
+		m.ipd_sent = mm;
+		m.ipd_sent_ms = (long long)GetTickCount64();
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_SET_IPD, mm, 0, 0, 0);
+		ov_log("menu: ipd -> %.1f mm", (double)mm);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_DIST:
+	case SU_K_SIZE: {
+		const char *key = (kind == SU_K_DIST) ? "distance" : "width";
+		float v = m.getf(key, kind == SU_K_DIST ? 1.30f : 1.80f);
+		if (part == SU_PART_MINUS) {
+			v -= (kind == SU_K_DIST) ? 0.18f : 0.20f;
+		} else if (part == SU_PART_PLUS) {
+			v += (kind == SU_K_DIST) ? 0.18f : 0.20f;
+		} else {
+			break;
+		}
+		if (kind == SU_K_DIST) {
+			if (v < 0.6f) v = 0.6f;
+			if (v > 2.4f) v = 2.4f;
+			hwrx_settings_set("distance", v);
+			hwrx_settings_set("distance_pct", (v - 0.6f) / 0.018f);
+			m.c_dist = v;
+		} else {
+			if (v < 0.3f) v = 0.3f;
+			if (v > 8.0f) v = 8.0f;
+			hwrx_settings_set("width", v);
+			m.c_size = v;
+		}
+		ov_log("menu: %s=%.2f", key, (double)v);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_CURV: {
+		float v = m.getf("curvature", 0.0f);
+		if (part == SU_PART_MINUS) v -= 5.0f;
+		else if (part == SU_PART_PLUS) v += 5.0f;
+		else break;
+		if (v < 0.0f) v = 0.0f;
+		if (v > 160.0f) v = 160.0f;
+		hwrx_settings_set("curvature", v);
+		m.c_curv = v;
+		ov_log("menu: curvature=%.0f", (double)v);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_HEIGHT: {
+		float v = m.getf("height_pct", 50.0f);
+		if (part == SU_PART_MINUS) v -= 5.0f;
+		else if (part == SU_PART_PLUS) v += 5.0f;
+		else break;
+		if (v < 0.0f) v = 0.0f;
+		if (v > 100.0f) v = 100.0f;
+		hwrx_settings_set("height_pct", v);
+		m.c_height = v;
+		ov_log("menu: height_pct=%.0f", (double)v);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_PASSTHRU: {
+		bool on = !m.pt_on;
+		m.pt_on = on;
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_PASSTHROUGH, on ? 1.0f : 0.0f, 0, 0, 0);
+		ov_log("menu: passthrough -> %d", (int)on);
+		m.set_status(on ? L"相机透视 开" : L"相机透视 关");
+		break;
+	}
+	case SU_K_GUNSOUND:
+	case SU_K_GUNVIB: {
+		const char *key = (kind == SU_K_GUNSOUND) ? "gun_sound" : "gun_vib";
+		float v = m.getf(key, kind == SU_K_GUNSOUND ? 0.0f : 70.0f);
+		if (part == SU_PART_MINUS) v -= 10.0f;
+		else if (part == SU_PART_PLUS) v += 10.0f;
+		else break;
+		if (v < 0.0f) v = 0.0f;
+		if (v > 100.0f) v = 100.0f;
+		hwrx_settings_set(key, v);
+		if (kind == SU_K_GUNSOUND) m.c_snd = v;
+		else m.c_vib = v;
+		ov_log("menu: %s=%.0f", key, (double)v);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_GUNYAW:
+	case SU_K_GUNPITCH: {
+		const char *key = (kind == SU_K_GUNYAW) ? "gun_yaw" : "gun_pitch";
+		bool is_yaw = (kind == SU_K_GUNYAW);
+		float v = m.getf(key, is_yaw ? 0.0f : 35.0f);
+		if (part == SU_PART_MINUS) v -= 5.0f;
+		else if (part == SU_PART_PLUS) v += 5.0f;
+		else break;
+		if (is_yaw) {
+			if (v < -180.0f) v = -180.0f;
+			if (v > 180.0f) v = 180.0f;
+			m.gun_yaw = v;
+		} else {
+			if (v < -90.0f) v = -90.0f;
+			if (v > 90.0f) v = 90.0f;
+			m.gun_pitch = v;
+		}
+		hwrx_settings_set(key, v);
+		ov_log("menu: %s=%.0f", key, (double)v);
+		/* re-aim the guns right now so the user sees the change while clicking */
+		for (int i = 0; i < 2; i++) {
+			if (m.aim_valid[i]) {
+				m.aim[i] = aim_pose_of(m.last_in.hand[i], m.gun_yaw, m.gun_pitch);
+			}
+		}
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_CALIB:
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CALIB_OPEN, 0, 0, 0, 0);
+		spawn_calib(m);
+		ov_log("menu: calibration space on");
+		m.last_calib = true;
+		m.mark_dirty();
+		break;
+	case SU_K_DONE:
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CALIB_DONE, 0, 0, 0, 0);
+		kill_calib(m);
+		ov_log("menu: calibration finished, space closed");
+		m.state = SU_CLOSED;
+		m.mark_dirty();
+		break;
+	case SU_K_CLOSE:
+	default:
+		m.state = SU_CLOSED;
+		m.mark_dirty();
+		break;
+	}
+}
+
+/* ------------------------------------------------------------- per frame */
+
+static void
+menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block *inp_blk, const hwrx_shm_state *st)
+{
+	ov_gun_tick(m.gun, (uint64_t)GetTickCount64());
+
+	/* --- calibration state / live IPD from the runtime --- */
+	bool calib_now = st->calib_active != 0;
+	if (st->ipd_mm > 10.0f) {
+		bool take = m.ipd_sent < 0.0f || fabsf(st->ipd_mm - m.ipd_sent) < 0.05f ||
+		            (long long)GetTickCount64() - m.ipd_sent_ms > 500;
+		if (take) {
+			if (fabsf(m.ipd_mm - st->ipd_mm) > 0.05f) {
+				m.mark_dirty();
+			}
+			m.ipd_mm = st->ipd_mm;
+			m.ipd_sent = -1.0f;
+		}
+	}
+
+	if (calib_now != m.calib_active) {
+		m.calib_active = calib_now;
+		/* The calibration space takes over the visible list while it is open. */
+		if (m.state != SU_CLOSED) {
+			m.rebuild_rows();
+			m.mark_dirty();
+		}
+		ov_log("menu: calib_active -> %d", (int)calib_now);
+	}
+	m.last_calib = calib_now;
+
+	/* --- passthrough state from the runtime --- */
+	bool pt_now = st->passthrough != 0;
+	if (pt_now != m.pt_on) {
+		m.pt_on = pt_now;
+		m.mark_dirty();
+	}
+
+	/* Clean up a dead calibration process and make sure the runtime knows. */
+	if (m.calib_proc != NULL && WaitForSingleObject(m.calib_proc, 0) == WAIT_OBJECT_0) {
+		CloseHandle(m.calib_proc);
+		m.calib_proc = NULL;
+		if (calib_now) {
+			hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CALIB_DONE, 0, 0, 0, 0);
+			ov_log("menu: calibration process exited by itself, closing space");
+		}
+		calib_now = false;
+		m.calib_active = false;
+		m.last_calib = false;
+		if (m.state != SU_CLOSED) {
+			m.rebuild_rows();
+		}
+		m.mark_dirty();
+	}
+
+	/* --- external value changes (panel / settings file) --- */
+	if (ov_due(&m.last_cfg_ms, 600)) {
+		float d = m.getf("distance", 1.30f), s = m.getf("width", 1.80f), c = m.getf("curvature", 0.0f),
+		      h = m.getf("height_pct", 50.0f), sd = m.getf("gun_sound", 0.0f), vb = m.getf("gun_vib", 70.0f);
+		if (m.c_dist < 0) {
+			m.c_dist = d;
+			m.c_size = s;
+			m.c_curv = c;
+			m.c_height = h;
+		}
+		if (m.c_snd < 0) {
+			m.c_snd = sd;
+			m.c_vib = vb;
+		}
+		if (fabsf(d - m.c_dist) > 0.001f || fabsf(s - m.c_size) > 0.001f || fabsf(c - m.c_curv) > 0.001f ||
+		    fabsf(h - m.c_height) > 0.001f || fabsf(sd - m.c_snd) > 0.5f || fabsf(vb - m.c_vib) > 0.5f) {
+			m.c_dist = d;
+			m.c_size = s;
+			m.c_curv = c;
+			m.c_height = h;
+			m.c_snd = sd;
+			m.c_vib = vb;
+			m.mark_dirty();
+		}
+	}
+
+	/* --- input snapshot --- */
+	if (inp_blk == NULL) {
+		return;
+	}
+	hwrx_shm_input in;
+	if (!hwrx_shm_input_read(inp_blk, &in)) {
+		return;
+	}
+	m.last_in = in;
+	m.have_input = true;
+
+	if (in.head_valid) {
+		m.last_head = in.head;
+		m.have_head = true;
+	} else if (m.have_head) {
+		in.head = m.last_head;
+	} else {
+		/* No head pose yet: still let the menu open, straight ahead at 1.6 m. */
+		memset(&in.head, 0, sizeof(in.head));
+		in.head.qw = 1.0f;
+		in.head.py = 1.6f;
+		m.last_head = in.head;
+		m.have_head = true;
+	}
+
+	bool fresh = in.source_seq != m.last_seq;
+	m.last_seq = in.source_seq;
+
+	if (fresh) {
+		bool menu_edge = in.menu && !m.prev_menu;
+		m.prev_menu = in.menu;
+		if (ov_gun_test_mode() && m.state == SU_CLOSED) {
+			menu_edge = true;
+		}
+
+		if (menu_edge) {
+			if (m.state == SU_CLOSED) {
+				ov_log("menu: opened (ray hand %d, hand_valid L%d R%d)", m.ray_hand, (int)in.hand_valid[0],
+				       (int)in.hand_valid[1]);
+				m.state = SU_MENU;
+				m.status[0] = 0;
+				m.hover_item = -1;
+				m.rebuild_rows();
+				m.ray_hand = in.hand_valid[1] ? 1 : (in.hand_valid[0] ? 0 : -1);
+				if (ov_gun_test_mode() && m.ray_hand < 0) {
+					m.ray_hand = 1; /* self-test without controllers */
+				}
+				m.swallow[0] = in.trigger[0] != 0;
+				m.swallow[1] = in.trigger[1] != 0;
+				m.prev_trigger[0] = in.trigger[0] != 0;
+				m.prev_trigger[1] = in.trigger[1] != 0;
+				m.mark_dirty();
+			} else {
+				ov_log("menu: closed");
+				m.state = SU_CLOSED;
+				m.mark_dirty();
+			}
+		}
+
+		bool edge[2] = {in.trigger[0] && !m.prev_trigger[0], in.trigger[1] && !m.prev_trigger[1]};
+		for (int i = 0; i < 2; i++) {
+			if (!in.trigger[i]) {
+				m.swallow[i] = false;
+			}
+		}
+
+		if (m.state != SU_CLOSED) {
+			if (m.ray_hand < 0) {
+				m.ray_hand = in.hand_valid[1] ? 1 : (in.hand_valid[0] ? 0 : -1);
+			}
+			/* Each trigger fires its own hand's pistol and makes that hand the
+			 * pointer (right trigger = right gun, left trigger = left gun). */
+			m.pending_click = false;
+			for (int h = 0; h < 2; h++) {
+				if (edge[h] && in.hand_valid[h] && !m.swallow[h]) {
+					if (m.ray_hand != h) {
+						m.ray_hand = h;
+						m.mark_dirty();
+						ov_log("menu: pointer hand -> %d", h);
+					}
+					m.click_hand = h;
+					m.pending_click = true;
+					break;
+				}
+			}
+		}
+
+		m.prev_trigger[0] = in.trigger[0] != 0;
+		m.prev_trigger[1] = in.trigger[1] != 0;
+		if (m.pending_click) {
+			m.swallow[m.click_hand] = false;
+		}
+	} else if (m.state == SU_CLOSED) {
+		m.pending_click = false;
+	}
+
+	/* --- menu key held for 1.5 s: reset the gaze centre (recenter) --- */
+	{
+		long long now_ms = (long long)GetTickCount64();
+		if (in.menu) {
+			if (!m.menu_hold_active) {
+				m.menu_hold_active = true;
+				m.menu_long_done = false;
+				m.menu_hold_t0_ms = now_ms;
+			} else if (!m.menu_long_done && now_ms - m.menu_hold_t0_ms >= 1500) {
+				m.menu_long_done = true;
+				hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_RECENTER, 0, 0, 0, 0);
+				m.set_status(L"已重置注视点");
+				ov_log("menu: menu key held 1.5s -> recenter (gaze reset)");
+			}
+		} else {
+			m.menu_hold_active = false;
+			m.menu_long_done = false;
+		}
+	}
+
+	/* --- per-hand aim poses (grip + gun_yaw / gun_pitch), refreshed with the settings --- */
+	if (ov_due(&m.last_aim_ms, 150)) {
+		m.gun_yaw = m.getf("gun_yaw", 0.0f);
+		m.gun_pitch = m.getf("gun_pitch", 35.0f);
+	}
+	for (int i = 0; i < 2; i++) {
+		m.aim_valid[i] = in.hand_valid[i] != 0;
+		if (m.aim_valid[i]) {
+			m.aim[i] = aim_pose_of(in.hand[i], m.gun_yaw, m.gun_pitch);
+		}
+	}
+
+	if (m.state == SU_CLOSED) {
+		m.pending_click = false;
+		m.status[0] = 0;
+		m.ray_hit = false;
+		m.hover_item = -1;
+		return;
+	}
+
+	/* --- menu quad in front of the head, facing its yaw --- */
+	hwrx_shm_pose head = in.head;
+	float yaw = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
+	float yq_x, yq_y, yq_z, yq_w;
+	ov_quat_yaw_pitch(yaw, 0.0f, &yq_x, &yq_y, &yq_z, &yq_w);
+	float fwd_x, fwd_y, fwd_z;
+	ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 0.0f, 0.0f, -1.0f, &fwd_x, &fwd_y, &fwd_z);
+	float mpx = head.px + fwd_x * SU_DIST;
+	float mpy = head.py + fwd_y * SU_DIST;
+	float mpz = head.pz + fwd_z * SU_DIST;
+
+	float right_x, right_y, right_z, up_x, up_y, up_z;
+	ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 1.0f, 0.0f, 0.0f, &right_x, &right_y, &right_z);
+	ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 0.0f, 1.0f, 0.0f, &up_x, &up_y, &up_z);
+
+	int h = m.ray_hand;
+	bool hit = false;
+	float u = 0.0f, v = 0.0f;
+	float beam_len = OV_GUN_RAY_LEN;
+	if (h >= 0 && m.aim_valid[h]) {
+		const hwrx_shm_pose &hp = m.aim[h];
+		float dir_x, dir_y, dir_z;
+		ov_quat_rotate(hp.qx, hp.qy, hp.qz, hp.qw, 0.0f, 0.0f, -1.0f, &dir_x, &dir_y, &dir_z);
+		/* The pointer ray leaves the muzzle (right gun: ov_eagle_mesh.h) or the
+		 * index finger tip (left hand: ov_hand_mesh.h), along the aim forward. */
+		float off_x, off_y, off_z;
+		float mx = ((h == 1) ? OV_EAGLE_MUZZLE_X : OV_HAND_TIP_X) * OV_MENU_MODEL_SCALE;
+		float my = ((h == 1) ? OV_EAGLE_MUZZLE_Y : OV_HAND_TIP_Y) * OV_MENU_MODEL_SCALE;
+		float mz = ((h == 1) ? OV_EAGLE_MUZZLE_Z : OV_HAND_TIP_Z) * OV_MENU_MODEL_SCALE;
+		ov_quat_rotate(hp.qx, hp.qy, hp.qz, hp.qw, mx, my, mz, &off_x, &off_y, &off_z);
+		float ox = hp.px + off_x, oy = hp.py + off_y, oz = hp.pz + off_z;
+		float rel_x = mpx - ox, rel_y = mpy - oy, rel_z = mpz - oz;
+		float denom = ov_dot3(dir_x, dir_y, dir_z, fwd_x, fwd_y, fwd_z);
+		if (fabsf(denom) > 1e-4f) {
+			float t = ov_dot3(rel_x, rel_y, rel_z, fwd_x, fwd_y, fwd_z) / denom;
+			if (t > 0.02f && t < 4.0f) {
+				float hx = ox + dir_x * t, hy = oy + dir_y * t, hz = oz + dir_z * t;
+				float lx = hx - mpx, ly = hy - mpy, lz = hz - mpz;
+				float rx = ov_dot3(lx, ly, lz, right_x, right_y, right_z);
+				float ry = ov_dot3(lx, ly, lz, up_x, up_y, up_z);
+				u = 0.5f + rx / SU_W_M;
+				v = 0.5f - ry / SU_H_M;
+				if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+					hit = true;
+					beam_len = t;
+				}
+			}
+		}
+	}
+	m.beam_len = beam_len;
+
+	int prev_item = m.hover_item;
+	int prev_part = m.hover_part;
+	m.ray_hit = hit;
+	m.hover_item = -1;
+	m.hover_part = SU_PART_ROW;
+	if (hit) {
+		m.ray_x = u * SU_W;
+		m.ray_y = v * SU_H;
+		int row = (int)((m.ray_y - SU_ROW_Y0) / SU_ROW_H);
+		if (row >= 0 && row < m.rows_count() && m.ray_x >= SU_ROW_X && m.ray_x <= SU_ROW_X + SU_ROW_W) {
+			int rkind = m.rows()[row].kind;
+			if (rkind != SU_K_HEADER) {
+				m.hover_item = row;
+				if (kind_has_steps(rkind)) {
+					if (m.ray_x >= SU_BTN_MINUS_X && m.ray_x < SU_BTN_MINUS_X + SU_BTN_W) {
+						m.hover_part = SU_PART_MINUS;
+					} else if (m.ray_x >= SU_BTN_PLUS_X && m.ray_x < SU_BTN_PLUS_X + SU_BTN_W) {
+						m.hover_part = SU_PART_PLUS;
+					}
+				}
+			}
+		}
+	}
+	if (m.hover_item != prev_item || m.hover_part != prev_part) {
+		m.mark_dirty();
+	}
+
+	if (fresh && m.pending_click) {
+		m.pending_click = false;
+		if (hit && m.hover_item >= 0) {
+			int item = m.hover_item;
+			int part = m.hover_part;
+			int kind = m.rows()[item].kind;
+			int arg = m.rows()[item].arg;
+			bool simple = (kind == SU_K_RECENTER || kind == SU_K_CALIB || kind == SU_K_DONE || kind == SU_K_CLOSE ||
+			               kind == SU_K_PASSTHRU);
+			if (simple || part == SU_PART_MINUS || part == SU_PART_PLUS) {
+				activate(m, ctrl, kind, part, arg);
+			}
+		} else {
+			ov_log("menu: click with no item under the ray (hit=%d item=%d)", (int)hit, m.hover_item);
+		}
+		/* Every trigger press in the menu is a shot: press tick now, then the
+		 * bang (recoil + flash + sound + shot vibration). Fired after activate()
+		 * so a click on 开枪声音/开枪震感 previews the value just chosen. */
+		if (m.state != SU_CLOSED && m.gun != NULL) {
+			ov_gun_fire(m.gun, m.click_hand);
+		}
+	}
+
+	if (m.status[0] != 0 && (long long)GetTickCount64() > m.status_until_ms) {
+		m.status[0] = 0;
+		m.mark_dirty();
+	}
+}
+
+bool
+ov_run_menu(OvXr *x)
+{
+	Menu *m = new Menu();
+	if (!m->gfx.init()) {
+		delete m;
+		ov_xr_fini(x);
+		return false;
+	}
+
+	int64_t fmt = 0;
+	bool is_bgra = true, is_srgb = false;
+	if (!ov_xr_pick_format(x, false, true, &fmt, &is_bgra, &is_srgb)) {
+		delete m;
+		ov_xr_fini(x);
+		return false;
+	}
+	XrSwapchain sc = XR_NULL_HANDLE;
+	std::vector<XrSwapchainImageD3D11KHR> images;
+	if (!ov_xr_create_swapchain(x, SU_W, SU_H, fmt, &sc, &images)) {
+		delete m;
+		ov_xr_fini(x);
+		return false;
+	}
+	m->rts.resize(images.size());
+	m->rebuild_rows();
+	m->gun = ov_gun_create(x, fmt);
+	if (m->gun == NULL) {
+		ov_log("menu: gun renderer unavailable, menu runs without the pointer gun");
+	}
+
+	XrCompositionLayerQuad q_layer;
+	struct hwrx_shm_ctrl *ctrl = NULL;
+	const struct hwrx_shm_input_block *inp_blk = NULL;
+	hwrx_shm_state st;
+
+	ov_xr_run_frames(x, [&](const XrFrameState &fs, std::vector<const XrCompositionLayerBaseHeader *> &layers) {
+		ctrl = hwrx_shm_get_ctrl();
+		inp_blk = hwrx_shm_get_input();
+		memset(&st, 0, sizeof(st));
+		if (ctrl == NULL || !hwrx_shm_state_read(ctrl, &st)) {
+			/* No runtime control block yet: nothing sensible to do. */
+			Sleep(10);
+			return;
+		}
+
+		menu_tick(*m, ctrl, inp_blk, &st);
+		if (m->state == SU_CLOSED) {
+			return;
+		}
+
+		/* Recompute the pose for this frame (the tick uses the same head). */
+		const hwrx_shm_pose *headp = m->have_input ? &m->last_in.head : &m->last_head;
+		hwrx_shm_pose head = *headp;
+		float yaw = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
+		float yq_x, yq_y, yq_z, yq_w;
+		ov_quat_yaw_pitch(yaw, 0.0f, &yq_x, &yq_y, &yq_z, &yq_w);
+		float fwd_x, fwd_y, fwd_z;
+		ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 0.0f, 0.0f, -1.0f, &fwd_x, &fwd_y, &fwd_z);
+		float mpx = head.px + fwd_x * SU_DIST;
+		float mpy = head.py + fwd_y * SU_DIST;
+		float mpz = head.pz + fwd_z * SU_DIST;
+
+		uint32_t idx = 0;
+		XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+		XrResult r = xrAcquireSwapchainImage(sc, &ai, &idx);
+		if (r != XR_SUCCESS) {
+			return;
+		}
+		XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+		wi.timeout = XR_INFINITE_DURATION;
+		r = xrWaitSwapchainImage(sc, &wi);
+		if (r != XR_SUCCESS) {
+			XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+			xrReleaseSwapchainImage(sc, &ri);
+			return;
+		}
+
+		if (m->dirty) {
+			m->menu_ver++;
+			m->dirty = false;
+		}
+		if (idx < m->rts.size()) {
+			MenuRt &mr = m->rts[idx];
+			if (mr.rt == NULL) {
+				D3D11_TEXTURE2D_DESC od = {};
+				od.Width = SU_W;
+				od.Height = SU_H;
+				od.MipLevels = 1;
+				od.ArraySize = 1;
+				od.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+				od.SampleDesc.Count = 1;
+				od.Usage = D3D11_USAGE_DEFAULT;
+				od.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+				HRESULT hr = x->dev->CreateTexture2D(&od, NULL, &mr.own);
+				if (SUCCEEDED(hr) && mr.own != NULL) {
+					IDXGISurface *surf = NULL;
+					hr = mr.own->QueryInterface(__uuidof(IDXGISurface), (void **)&surf);
+					if (SUCCEEDED(hr) && surf != NULL) {
+						D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+						    D2D1_RENDER_TARGET_TYPE_DEFAULT,
+						    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 0.0f, 0.0f);
+						hr = m->gfx.factory->CreateDxgiSurfaceRenderTarget(surf, &props, &mr.rt);
+						surf->Release();
+					}
+					if (mr.rt == NULL) {
+						ov_log("menu: D2D target creation failed 0x%08lx", (unsigned long)hr);
+					}
+				} else {
+					ov_log("menu: CreateTexture2D(menu RT) failed 0x%08lx", (unsigned long)hr);
+				}
+			}
+			if (mr.rt != NULL && mr.ver != m->menu_ver) {
+				render_menu(*m, mr.rt);
+				mr.ver = m->menu_ver;
+			}
+			if (mr.rt != NULL && mr.own != NULL) {
+				x->ctx->CopyResource(images[idx].texture, mr.own);
+			}
+		}
+		x->ctx->Flush();
+		XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+		xrReleaseSwapchainImage(sc, &ri);
+
+		memset(&q_layer, 0, sizeof(q_layer));
+		q_layer.type = XR_TYPE_COMPOSITION_LAYER_QUAD;
+		q_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+		q_layer.space = x->stage_space;
+		q_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+		q_layer.subImage.swapchain = sc;
+		q_layer.subImage.imageRect.offset.x = 0;
+		q_layer.subImage.imageRect.offset.y = 0;
+		q_layer.subImage.imageRect.extent.width = SU_W;
+		q_layer.subImage.imageRect.extent.height = SU_H;
+		q_layer.subImage.imageArrayIndex = 0;
+		q_layer.pose.orientation = {yq_x, yq_y, yq_z, yq_w};
+		q_layer.pose.position = {mpx, mpy, mpz};
+		q_layer.size = {SU_W_M, SU_H_M};
+		layers.push_back((const XrCompositionLayerBaseHeader *)&q_layer);
+
+		/* Guns + SteamVR-like lasers (one gun per tracked hand), drawn on top of the menu. */
+		if (m->gun != NULL) {
+			const hwrx_shm_pose *gl = m->aim_valid[0] ? &m->aim[0] : NULL;
+			const hwrx_shm_pose *gr = m->aim_valid[1] ? &m->aim[1] : NULL;
+			if (gl != NULL || gr != NULL || ov_gun_test_mode()) {
+				static int test_frames = 0;
+				if (ov_gun_test_mode() && test_frames++ == 30) {
+					ov_gun_fire(m->gun, m->ray_hand);
+				}
+				float bl = (m->ray_hand == 0) ? m->beam_len : OV_GUN_RAY_LEN;
+				float br = (m->ray_hand == 1) ? m->beam_len : OV_GUN_RAY_LEN;
+				ov_gun_frame(m->gun, x, fs.predictedDisplayTime, gl, gr, bl, br, &m->last_in.head, m->ipd_mm * 0.001f, layers);
+			}
+		}
+	});
+
+	kill_calib(*m);
+	ov_gun_destroy(m->gun);
+	m->gun = NULL;
+	for (auto &mr : m->rts) {
+		if (mr.rt != NULL) {
+			mr.rt->Release();
+			mr.rt = NULL;
+		}
+		if (mr.own != NULL) {
+			mr.own->Release();
+			mr.own = NULL;
+		}
+	}
+	xrDestroySwapchain(sc);
+	delete m;
+	return true;
+}

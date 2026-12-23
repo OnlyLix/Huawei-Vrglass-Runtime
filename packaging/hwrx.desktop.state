@@ -1,0 +1,15 @@
+on=1
+auto=1
+distance=1.50
+width=2.00
+curvature=40
+opacity=1.00
+follow=1
+deadzone=6
+hold=2
+tau=0.60
+maxspeed=90
+pitch=0.60
+rot_left=270
+rot_right=90
+pixel1to1=1
