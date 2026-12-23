@@ -73,7 +73,7 @@ HuaweiXR-Runtime-V1.0/
    - 启动 `posehost.exe`（位姿服务）；
    - 启动 `monado-service.exe`（OpenXR 运行时）；
    - 启动控制中心、桌面 overlay、菜单 overlay；
-   - 如果检测到 6DoF 套件不可用，会自动回退到 3DoF 模式。
+   - 如果启动时检测到 6DoF 套件不可用，会回退到 3DoF 模式。
 4. 等待几秒，戴上眼镜应能看到运行时画面或控制中心。
 
 ### 方式 B：直接运行 PowerShell 脚本
@@ -134,7 +134,7 @@ powershell -ExecutionPolicy Bypass -File .\install-openxr.ps1 -Uninstall
   2. 固定在空间某个位置；
   3. 平移到眼前（默认隐藏，需要开发者模式开启）。
   切换模式后，非当前模式的设置会变暗且不可调。
-- **3DoF / 6DoF**：插上 6DoF 套件为 6DoF；套件掉线会自动回退到 3DoF；回插后自动恢复 6DoF，无需重开游戏。
+- **3DoF / 6DoF**：插着 6DoF 套件时为 6DoF，不接套件时为眼镜单体 3DoF。**不支持热插拔**：从 3DoF 换回 6DoF 需要重新连接官方助手才能恢复。
 
 ---
 
@@ -202,9 +202,11 @@ C:\Program Files (x86)\HwPCVR Assistant\steamVRDriver\huaweiVR\bin\win64\Hmd.dll
 - 仅支持 HUAWEI VR Glass CV10 与官方 6DoF 套件；不保证其他型号可用。
 - 当前运行时固定广告 90 Hz，不提供刷新率切换。
 - 未启用 FFR、多屏、截图录屏等扩展功能。
-- 座位型游戏的空间重钉行为仍在持续完善；遇到位置异常可用菜单重新校准。
+- 不支持 6DoF 套件热插拔：从 3DoF 换回 6DoF 需要重新连接官方助手恢复。
+- 面板点亮（`hwrx-light` / `hwrx-pcmode`）有一定概率失败，此时需要重新连接官方助手后重试。
+- 座位型应用（如 ETS2）转向后长按菜单重钉已通过真机验证；其他座位型游戏若位置异常可用菜单重新校准。
 - 本项目不包含官方驱动；官方驱动的安装、许可和使用限制由用户自行确认。
-- 开发阶段已执行的 Khronos OpenXR CTS 子集结果、真机与游戏验证摘要见同目录 `验证记录.txt`（便携包中为 `VERIFICATION.txt`）；这些结果不等同于 Khronos OpenXR 合规认证，最终发布构建的 CTS 回归尚未完成。
+- 开发阶段已执行的 Khronos OpenXR CTS 结果、真机与游戏验证摘要见同目录 `验证记录.txt`（便携包中为 `VERIFICATION.txt`）：D3D11 自动组 0 失败，但未取得含人工交互的全量 CTS 通过，不等同于 Khronos OpenXR 合规认证。
 
 ## 九、免责声明
 

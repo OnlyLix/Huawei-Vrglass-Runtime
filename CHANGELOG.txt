@@ -7,7 +7,7 @@
 ### 运行时
 
 - 基于 Monado 25.1.0 的 Windows OpenXR 运行时，接入 HUAWEI VR Glass CV10 驱动。
-- 支持眼镜单体 3DoF 与 6DoF 套件；套件掉线自动回退 3DoF，回插后自动恢复 6DoF。
+- 支持眼镜单体 3DoF 与 6DoF 套件（不支持热插拔：从 3DoF 换回 6DoF 需重新连接官方助手恢复）。
 - 默认 IPD 65 mm，支持多值 IPD；官方投影 / FOV / eye-to-head 光学参数对齐（eye-to-head 偏置并入 head/view 位姿质心，CTS `xrLocateSpace_xrLocateViews` 一致性检查通过）。
 - 站立 175 cm、坐姿 130 cm；支持手动重钉与地面参考。
 - 手柄支持 `Generic` / `Touch` 两种交互档；扳机五档可调；摇杆死区/曲线可调。
