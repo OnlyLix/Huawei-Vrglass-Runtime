@@ -5,7 +5,7 @@
 # Copyright 2022, Collabora, Ltd.
 # SPDX-License-Identifier: MIT
 
-Based on https://gitlab.freedesktop.org/mesa/mesa/-/blob/8396df5ad90aeb6ab2267811aba2187954562f81/.gitlab-ci/windows/README.txt
+Based on https://gitlab.freedesktop.org/mesa/mesa/-/blob/8396df5ad90aeb6ab2267811aba2187954562f81/.gitlab-ci/windows/README.md
 -->
 
 We are using the same basic approach to Windows CI building as Mesa, just as we

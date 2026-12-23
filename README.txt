@@ -13,7 +13,7 @@
 
 本仓库只包含源代码和构建脚本，不包含编译产物和厂商专有文件：
 
-- `monado/`：Monado 25.1.0 源码及 `huawei` 驱动改动
+- `monado/`：Monado 25.1.0 源码、`huawei` 驱动改动及上游设计与构建文档（`monado/doc/`，Markdown 文档统一为 `.txt`）
 - `fakehost/`：用于加载用户本机官方驱动的 `posehost` 源码
 - `tools/panel/`：运行时控制中心/菜单源码
 - `tools/overlay/`：菜单/桌面/校准 overlay 与手模、沙漠之鹰模型源码

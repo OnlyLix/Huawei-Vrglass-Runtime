@@ -246,7 +246,7 @@ The CI "style" job currently runs on Debian Bullseye, so it has clang-format-11.
 
 ## Contributing, Code of Conduct
 
-See `CONTRIBUTING.md` for details of contribution guidelines. GitLab Issues and
+See `CONTRIBUTING.txt` for details of contribution guidelines. GitLab Issues and
 Merge Requests are the preferred way to discuss problems, suggest enhancements,
 or submit changes for review. **In case of a security issue**, you should choose
 the "confidential" option when using the GitLab issues page. For highest
