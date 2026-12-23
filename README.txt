@@ -5,8 +5,8 @@
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-Setup-V1.0.exe，
-    按向导安装即可（详见下文 六、组装 Release）
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.0-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.0.exe，按向导安装即可（详见下文 六、组装 Release）
   · 版本变更                           → 请读  【CHANGELOG.txt】
 
 ──────────────────────────────────────────────────────────────────────────────
@@ -314,11 +314,10 @@
   侧栏附带 OpenXR 切换按钮）。另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.0）：
-    · HWvrglass-Runtime-Setup-V1.0.exe    单文件安装向导（推荐）
-    · README.txt                          安装说明（与 installer/README.txt 相同）
-    · HWvrglass-Runtime-V1.0.zip          原始压缩包（手动解压方式）
-    · SHA256SUMS.txt
+  当前 Release 附件（GitHub Releases 页面 V1.0）只有一个压缩包：
+    · HWvrglass-Runtime-V1.0-Setup.zip
+      内含 HWvrglass-Runtime-Setup-V1.0.exe（单文件安装向导）和 README.txt（安装说明）
+      校验和：D9E7C776F779A7791DC7785442CCCE14CE37202967AA94AFEBBA7E5DB123E2E4
 
 ══════════════════════════════════════════════════════════════════════════════
   七、许可
