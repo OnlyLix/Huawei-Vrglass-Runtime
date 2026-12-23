@@ -109,6 +109,19 @@ huawei_read_display(struct huawei_hmd *hx)
  * harness applies the requested IPD as the eye separation; there is no extra
  * software yaw/relief model layered on top.
  */
+
+bool
+huawei_eye_centroid(const struct huawei_hmd *hx, struct xrt_vec3 *out)
+{
+	if (!hx->eye_to_head_valid) {
+		return false;
+	}
+	out->x = 0.5f * (hx->eye_to_head_l[3] + hx->eye_to_head_r[3]);
+	out->y = 0.5f * (hx->eye_to_head_l[7] + hx->eye_to_head_r[7]);
+	out->z = 0.5f * (hx->eye_to_head_l[11] + hx->eye_to_head_r[11]);
+	return true;
+}
+
 xrt_result_t
 huawei_hmd_get_view_poses(struct xrt_device *xdev,
                           const struct xrt_vec3 *default_eye_relation,
@@ -129,18 +142,24 @@ huawei_hmd_get_view_poses(struct xrt_device *xdev,
 		return xret;
 	}
 	const float *p[2] = {hx->proj_l, hx->proj_r};
+	struct xrt_vec3 c;
+	bool have_c = huawei_eye_centroid(hx, &c);
 	for (uint32_t i = 0; i < 2 && i < view_count; i++) {
 		out_fovs[i].angle_left = atanf(p[i][0]);
 		out_fovs[i].angle_right = atanf(p[i][1]);
 		out_fovs[i].angle_up = atanf(fabsf(p[i][2]));
 		out_fovs[i].angle_down = -atanf(fabsf(p[i][3]));
-		if (hx->eye_to_head_valid) {
+		if (have_c) {
 			// Row-major 3x4: [1][3] is eye height, [2][3] forward/back.
 			// Keep out_poses[i].position.x as set by the runtime eye relation
 			// so the IPD setting (65 mm default, multi-value) still applies.
+			// Y/Z are relative to the view origin (centroid of the eyes): the
+			// head pose handed out by huawei_hmd_get_tracked_pose is shifted by
+			// the same centroid, so the world eye position keeps the official
+			// eye placement while VIEW space stays at the centroid (OpenXR spec).
 			const float *m = (i == 0) ? hx->eye_to_head_l : hx->eye_to_head_r;
-			out_poses[i].position.y = m[7];
-			out_poses[i].position.z = m[11];
+			out_poses[i].position.y = m[7] - c.y;
+			out_poses[i].position.z = m[11] - c.z;
 		}
 	}
 	return xret;

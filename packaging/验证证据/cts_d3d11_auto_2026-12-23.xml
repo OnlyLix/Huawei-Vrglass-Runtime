@@ -1,0 +1,1015 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites xmlns:cts="https://github.com/KhronosGroup/OpenXR-CTS">
+  <testsuite errors="0" failures="0" skipped="33" tests="49473" hostname="tbd" time="143.512" timestamp="2026-12-23T12:45:13Z">
+    <properties>
+      <property name="random-seed" value="13387193"/>
+      <property name="filters" value="exclude:[interactive]"/>
+    </properties>
+    <cts:ctsTestEnvironment>
+      <cts:revisionData gitDescribeSucceeded="false" revision="refspec:GITDIR-NOTFOUND hash:GITDIR-NOTFOUND"/>
+      <cts:runtimeInstanceProperties>
+        <cts:apiVersion major="1" minor="0" patch="65">
+          0x0001000000000041
+        </cts:apiVersion>
+        <cts:runtimeVersion major="25" minor="1" patch="0">
+          0x0019000100000000
+        </cts:runtimeVersion>
+        <cts:runtimeName>
+          Monado(XRT) by Collabora et al 'c01b327'
+        </cts:runtimeName>
+      </cts:runtimeInstanceProperties>
+      <cts:runtimeInstanceProperties>
+        <cts:apiVersion major="1" minor="1" patch="65">
+          0x0001000100000041
+        </cts:apiVersion>
+        <cts:runtimeVersion major="25" minor="1" patch="0">
+          0x0019000100000000
+        </cts:runtimeVersion>
+        <cts:runtimeName>
+          Monado(XRT) by Collabora et al 'c01b327'
+        </cts:runtimeName>
+      </cts:runtimeInstanceProperties>
+      <cts:testOptions>
+        <cts:graphicsPlugin value="d3d11"/>
+        <cts:minApiVersion string="1.0" value="0x0001000000000041"/>
+        <cts:formFactor string="Hmd" value="XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY"/>
+        <cts:enabledHands string="both" leftHandEnabled="true" rightHandEnabled="true"/>
+        <cts:viewConfiguration string="Stereo" value="XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO"/>
+        <cts:enabledAPILayers/>
+        <cts:enabledInstanceExtensions/>
+        <cts:enabledInteractionProfiles>
+          <cts:interactionProfile path="khr/simple_controller"/>
+        </cts:enabledInteractionProfiles>
+        <cts:invalidHandleValidation value="false"/>
+        <cts:invalidTypeValidation value="false"/>
+        <cts:nonDisconnectableDevices value="false"/>
+        <cts:fileLineLoggingEnabled value="true"/>
+        <cts:pollGetSystem value="false"/>
+        <cts:debugMode value="false"/>
+      </cts:testOptions>
+      <cts:availableApiLayers>
+        <cts:apiLayerProperties layerName="XR_APILAYER_KHRONOS_conformance_test_layer" layerVersion="1" specVersionMajor="1" specVersionMinor="0" specVersionPatch="0"/>
+        <cts:apiLayerProperties layerName="XR_APILAYER_KHRONOS_runtime_conformance" layerVersion="1" specVersionMajor="1" specVersionMinor="0" specVersionPatch="0"/>
+      </cts:availableApiLayers>
+      <cts:availableInstanceExtensions>
+        <cts:extensionProperties extensionName="XR_KHR_binding_modification" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_color_scale_bias" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_cylinder" extensionVersion="4"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_depth" extensionVersion="6"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_equirect2" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_D3D11_enable" extensionVersion="11"/>
+        <cts:extensionProperties extensionName="XR_KHR_D3D12_enable" extensionVersion="11"/>
+        <cts:extensionProperties extensionName="XR_KHR_extended_struct_name_lengths" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_KHR_generic_controller" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_locate_spaces" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_maintenance1" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_visibility_mask" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_enable" extensionVersion="10"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_enable2" extensionVersion="4"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_swapchain_format_list" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_KHR_win32_convert_performance_counter_time" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_active_action_set_priority" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_enumerate_swapchain_formats2" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_local_floor" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_user_presence" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_view_configuration_views_change" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXTX_overlay" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_MNDX_system_buttons" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_debug_utils" extensionVersion="5"/>
+      </cts:availableInstanceExtensions>
+      <cts:availableFormFactors>
+        <cts:formFactor value="XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY">
+          <cts:availableViewConfigurations>
+            <cts:viewConfiguration value="XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO">
+              <cts:availableEnvironmentBlendModes>
+                <cts:environmentBlendMode value="XR_ENVIRONMENT_BLEND_MODE_OPAQUE"/>
+              </cts:availableEnvironmentBlendModes>
+            </cts:viewConfiguration>
+          </cts:availableViewConfigurations>
+        </cts:formFactor>
+      </cts:availableFormFactors>
+      <cts:graphicsPluginDescription>
+D3D11      </cts:graphicsPluginDescription>
+    </cts:ctsTestEnvironment>
+    <cts:activeAPILayersAndExtensions>
+      <cts:activeAPILayers>
+        <cts:layer name="XR_APILAYER_KHRONOS_runtime_conformance"/>
+      </cts:activeAPILayers>
+      <cts:activeInstanceExtensions>
+        <cts:extension name="XR_KHR_D3D11_enable"/>
+        <cts:extension name="XR_KHR_composition_layer_cylinder"/>
+        <cts:extension name="XR_EXT_debug_utils"/>
+      </cts:activeInstanceExtensions>
+    </cts:activeAPILayersAndExtensions>
+    <cts:ctsConformanceReport>
+      <cts:minApiVersion major="1" minor="0" patch="65">
+        0x0001000000000041
+      </cts:minApiVersion>
+      <cts:results testSuccessCount="74" testFailureCount="0"/>
+      <cts:timedSubmission>
+        <cts:averageWaitTime ms="1.32877"/>
+        <cts:averageAppFrameTime ms="11.3766"/>
+        <cts:averageDisplayPeriod ms="11.1111"/>
+        <cts:averageBeginWaitTime ms="0.060823"/>
+        <cts:overhead percent="2.3892"/>
+      </cts:timedSubmission>
+      <cts:swapchainFormats>
+        <cts:format name="DXGI_FORMAT_R16G16B16A16_UNORM" value="11"/>
+        <cts:format name="DXGI_FORMAT_R16G16B16A16_FLOAT" value="10"/>
+        <cts:format name="DXGI_FORMAT_R8G8B8A8_UNORM_SRGB" value="29"/>
+        <cts:format name="DXGI_FORMAT_B8G8R8A8_UNORM_SRGB" value="91"/>
+        <cts:format name="DXGI_FORMAT_R8G8B8A8_UNORM" value="28"/>
+        <cts:format name="DXGI_FORMAT_B8G8R8A8_UNORM" value="87"/>
+        <cts:format name="DXGI_FORMAT_R32_FLOAT" value="41"/>
+        <cts:format name="DXGI_FORMAT_D32_FLOAT" value="40"/>
+        <cts:format name="DXGI_FORMAT_D16_UNORM" value="55"/>
+        <cts:format name="DXGI_FORMAT_D24_UNORM_S8_UINT" value="45"/>
+        <cts:format name="DXGI_FORMAT_D32_FLOAT_S8X24_UINT" value="20"/>
+      </cts:swapchainFormats>
+    </cts:ctsConformanceReport>
+    <testcase classname="global" name="DescribeGraphicsPlugin" time="0.443" status="run"/>
+    <testcase classname="global" name="SourceCodeRevision" time="0.000" status="run">
+      <cts:warning type="WARN">
+WARNING:
+Build system could not use git to describe the source tree with respect to a release tag. Please be sure to build the conformance package in a full git clone with tags.
+kGitRevisionSucceeded := false
+kGitRevisionString := "refspec:GITDIR-NOTFOUND hash:GITDIR-NOTFOUND"
+kGitRevisionLocalChanges := false
+kGitRevisionExactTag := false
+at [cts-src]\src\conformance\conformance_test\conformance_test.cpp(194)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ValidateExpectedFeatures" time="0.110" status="run"/>
+    <testcase classname="global" name="ValidateExpectedFeatures/OpenXR 1.1" time="0.110" status="run"/>
+    <testcase classname="global" name="ValidateEnvironment" time="0.001" status="run"/>
+    <testcase classname="global" name="ValidateEnvironment/Conformance layer" time="0.000" status="run"/>
+    <testcase classname="global" name="ValidateEnvironment/Validate Test Case Names" time="0.000" status="run"/>
+    <testcase classname="global" name="ValidateEnvironment/Validate Test Case Tags" time="0.001" status="run"/>
+    <testcase classname="global" name="FeatureSet" time="0.000" status="run"/>
+    <testcase classname="global" name="FeatureSetAvailability" time="0.000" status="run"/>
+    <testcase classname="global" name="FrameSubmission" time="0.335" status="run"/>
+    <testcase classname="global" name="FrameSubmission/Before_xrBeginSession" time="0.325" status="run"/>
+    <testcase classname="global" name="FrameSubmission/CallOrder" time="0.382" status="run"/>
+    <testcase classname="global" name="FrameSubmission/EndFrameInfo" time="0.456" status="run"/>
+    <testcase classname="global" name="FrameSubmission/After_xrEndSession" time="0.335" status="run"/>
+    <testcase classname="global" name="Timed_Pipelined_Frame_Submission" time="4.784" status="run"/>
+    <testcase classname="global" name="MaxLayers-noninteractive" time="0.377" status="run"/>
+    <testcase classname="global" name="MaxLayers-noninteractive/Too many projection layers submitted" time="0.024" status="run"/>
+    <testcase classname="global" name="MaxLayers-noninteractive/Too many quad layers submitted" time="0.006" status="run"/>
+    <testcase classname="global" name="MaxLayers-noninteractive/Too many quad layers after projection layers submitted" time="0.006" status="run"/>
+    <testcase classname="global" name="SessionState" time="1.348" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states" time="2.273" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Normal operation" time="1.009" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn" time="2.015" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame before polling session state IDLE" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame after polling session state IDLE" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame in READY" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/Second call to xrBeginSession in READY" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in SYNCHRONIZED" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in VISIBLE" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in FOCUSED" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrEndSession in FOCUSED" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in FOCUSED due to xrRequestExitSession" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in VISIBLE due to xrRequestExitSession" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in SYNCHRONIZED due to xrRequestExitSession" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrBeginSession in STOPPING due to xrRequestExitSession" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame after xrEndSession but before IDLE" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame in IDLE while shutting down" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/Cycle through all states/Try calls out of turn/xrWaitFrame in EXITING while shutting down" time="0.000" status="run"/>
+    <testcase classname="global" name="SessionState/xrRequestExitSession Session Not Running" time="0.287" status="run"/>
+    <testcase classname="global" name="SessionState/xrRequestExitSession Session Not Running/Session not running before starting" time="0.256" status="run"/>
+    <testcase classname="global" name="SessionState/xrRequestExitSession Session Not Running/Session not running after ending" time="0.287" status="run"/>
+    <testcase classname="global" name="SessionState/Advance without frame submission" time="1.282" status="run"/>
+    <testcase classname="global" name="Swapchains" time="0.355" status="run"/>
+    <testcase classname="global" name="Swapchains/Exercise XR_ERROR_SIZE_INSUFFICIENT" time="0.000" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters" time="0.049" status="run">
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Unsupported config found: XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT
+at [cts-src]\src\conformance\conformance_test\test_Swapchains.cpp(518)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_R16G16B16A16_UNORM" time="0.093" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_R16G16B16A16_FLOAT" time="0.098" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_R8G8B8A8_UNORM_SRGB" time="0.053" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_B8G8R8A8_UNORM_SRGB" time="0.058" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_R8G8B8A8_UNORM" time="0.075" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_B8G8R8A8_UNORM" time="0.085" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_R32_FLOAT" time="0.086" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_D32_FLOAT" time="0.037" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_D16_UNORM" time="0.033" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_D24_UNORM_S8_UINT" time="0.050" status="run"/>
+    <testcase classname="global" name="Swapchains/Swapchain creation test parameters/DXGI_FORMAT_D32_FLOAT_S8X24_UINT" time="0.049" status="run"/>
+    <testcase classname="global" name="SwapchainsRender" time="0.424" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_R16G16B16A16_UNORM" time="0.108" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_R16G16B16A16_FLOAT" time="0.110" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_R8G8B8A8_UNORM_SRGB" time="0.067" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_B8G8R8A8_UNORM_SRGB" time="0.071" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_R8G8B8A8_UNORM" time="0.113" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_B8G8R8A8_UNORM" time="0.106" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_R32_FLOAT" time="0.115" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_D32_FLOAT" time="0.084" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_D16_UNORM" time="0.087" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_D24_UNORM_S8_UINT" time="0.087" status="run"/>
+    <testcase classname="global" name="SwapchainsRender/DXGI_FORMAT_D32_FLOAT_S8X24_UINT" time="0.103" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess" time="0.313" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess/DXGI_FORMAT_R16G16B16A16_UNORM" time="0.029" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess/DXGI_FORMAT_R16G16B16A16_FLOAT" time="0.026" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess/DXGI_FORMAT_R8G8B8A8_UNORM" time="0.024" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess/DXGI_FORMAT_B8G8R8A8_UNORM" time="0.024" status="run"/>
+    <testcase classname="global" name="SwapchainsUnorderedAccess/DXGI_FORMAT_R32_FLOAT" time="0.024" status="run"/>
+    <testcase classname="global" name="SwapchainsAcquire" time="0.417" status="run"/>
+    <testcase classname="global" name="ViewConfigurations" time="0.303" status="run"/>
+    <testcase classname="global" name="ViewConfigurations/Unrecognized extension" time="0.000" status="run"/>
+    <testcase classname="global" name="ViewConfigurations/Exercise XR_ERROR_SIZE_INSUFFICIENT" time="0.000" status="run"/>
+    <testcase classname="global" name="ViewConfigurations/Normal call" time="0.000" status="run"/>
+    <testcase classname="global" name="ViewConfigurations/Unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils" time="0.288" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/xrCreateInstance debug utils not enabled" time="0.048" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Create/Destroy with xrCreateInstance/xrDestroyInstance" time="0.049" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Create/Destroy with explicit call (xrCreateDebugUtilsMessengerEXT/xrDestroyDebugUtilsMessengerEXT)" time="0.051" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Make sure appropriate messages only received when registered" time="0.050" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Make sure appropriate messages only received when registered/Create the debug utils messenger, but only to receive general error messages" time="0.000" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Make sure appropriate messages only received when registered/Create the debug utils messenger, but only to receive validation warning messages" time="0.000" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Make sure appropriate messages only received when registered/Create the debug utils messenger, but only to receive performance verbose messages" time="0.000" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Make sure appropriate messages only received when registered/Create the debug utils messenger, but only to info validation messages" time="0.000" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Test Objects" time="0.311" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Test object names" time="0.343" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Object naming" time="0.300" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Invalid parameters" time="0.319" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Examples" time="0.287" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_debug_utils/Examples/Example 3: Label workload" time="0.287" cts:tags="[XR_EXT_debug_utils]" status="run"/>
+    <testcase classname="global" name="XR_EXT_dpad_binding" time="0.000" cts:tags="[XR_EXT_dpad_binding]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_dpad_binding or XR_KHR_binding_modification not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_dpad_binding.cpp(756)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_eye_gaze_interaction-system_support_optional" time="0.000" cts:tags="[XR_EXT_eye_gaze_interaction]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_eye_gaze_interaction not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_eye_gaze_interaction.cpp(56)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_frame_synthesis" time="0.000" cts:tags="[XR_EXT_frame_synthesis]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_frame_synthesis not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_frame_synthesis.cpp(40)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_hand_tracking-create-destroy" time="0.000" cts:tags="[XR_EXT_hand_tracking]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_hand_tracking not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_hand_tracking.cpp(54)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_hand_tracking-simple-queries" time="0.000" cts:tags="[XR_EXT_hand_tracking]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_hand_tracking not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_hand_tracking.cpp(110)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_interaction_profile_battery_state_display" time="0.000" cts:tags="[XR_EXT_interaction_profile_battery_state_display]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_interaction_profile_battery_state_display not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_interaction_profile_battery_state_display.cpp(35)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_interaction_render_model-auto" time="0.000" cts:tags="[XR_EXT_interaction_render_model][XR_EXT_render_model]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_interaction_render_model not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_interaction_render_model.cpp(121)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_local_floor" time="0.347" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor/Requirements not enabled" time="0.323" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor/Validate creation" time="0.383" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor/Validate correctness" time="0.347" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor/Validate correctness/Match LOCAL_FLOOR and LOCAL orientation" time="0.000" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor/Validate correctness/Match LOCAL_FLOOR and STAGE Y origin" time="0.003" cts:tags="[XR_EXT_local_floor]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1" time="0.345" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1/Requirements not enabled" time="0.313" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1/Validate creation" time="0.311" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1/Validate correctness" time="0.345" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1/Validate correctness/Match LOCAL_FLOOR and LOCAL orientation" time="0.000" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_local_floor_1_1/Validate correctness/Match LOCAL_FLOOR and STAGE Y origin" time="0.002" cts:tags="[XR_EXT_local_floor][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor" time="0.348" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor/Requirements not enabled" time="0.313" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor/Validate creation" time="0.309" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor/Validate correctness" time="0.348" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor/Validate correctness/Match LOCAL_FLOOR and LOCAL orientation" time="0.000" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_VERSION_1_1-local_floor/Validate correctness/Match LOCAL_FLOOR and STAGE Y origin" time="0.002" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_EXT_plane_detection" time="0.000" cts:tags="[XR_EXT_plane_detection]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_plane_detection not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_plane_detection.cpp(86)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_plane_detection-invalid-arguments" time="0.000" cts:tags="[XR_EXT_plane_detection]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_plane_detection not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_plane_detection.cpp(489)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_render_model-simple" time="0.000" cts:tags="[XR_EXT_render_model]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_render_model not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_render_model.cpp(34)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_spatial_persistence" time="0.000" cts:tags="[XR_EXT_spatial_entity][XR_EXT_spatial_persistence]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_spatial_persistence not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_spatial_persistence.cpp(55)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_thermal_query" time="0.000" cts:tags="[XR_EXT_thermal_query]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_thermal_query not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_thermal_query.cpp(34)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_user_presence" time="0.307" cts:tags="[XR_EXT_user_presence]" status="run"/>
+    <testcase classname="global" name="XR_FB_hand_tracking_mesh" time="0.000" cts:tags="[XR_FB_hand_tracking_mesh]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_FB_hand_tracking_mesh not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_FB_hand_tracking_mesh.cpp(108)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_FB_space_warp" time="0.000" cts:tags="[XR_FB_space_warp]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_FB_space_warp not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_FB_space_warp.cpp(36)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_D3D11_enable" time="0.391" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D11_enable/No graphics binding" time="0.209" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D11_enable/NULL D3D11 device" time="0.199" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D11_enable/Valid session after bad session" time="0.482" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D11_enable/Singlethreaded D3D11 device" time="0.247" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D11_enable/Multiple session with same device" time="0.335" cts:tags="[XR_KHR_D3D11_enable]" status="run"/>
+    <testcase classname="global" name="XR_KHR_D3D12_enable" time="0.000" cts:tags="[XR_KHR_D3D12_enable]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_D3D12_enable not enabled
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_D3D12_enable.cpp(42)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_opengl_enable" time="0.000" cts:tags="[XR_KHR_opengl_enable]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_opengl_enable not enabled
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_OpenGL_enable.cpp(40)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_cube" time="0.000" cts:tags="[XR_KHR_composition_layer_cube]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_composition_layer_cube not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_composition_layer_cube.cpp(40)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_cylinder" time="2.772" cts:tags="[XR_KHR_composition_layer_cylinder]" status="run"/>
+    <testcase classname="global" name="XR_KHR_composition_layer_depth" time="0.980" cts:tags="[XR_KHR_composition_layer_depth]" status="run"/>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect" time="0.000" cts:tags="[XR_KHR_composition_layer_equirect]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_composition_layer_equirect not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_composition_layer_equirect.cpp(45)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_convert_timespec_time" time="0.000" cts:tags="[XR_KHR_convert_timespec_time]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_convert_timespec_time not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_convert_timespec_time.cpp(39)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_extended_result_name_lengths" time="0.000" cts:tags="[XR_KHR_extended_result_name_lengths]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_extended_result_name_lengths not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_extended_result_name_lengths.cpp(41)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_extended_struct_name_lengths" time="0.026" cts:tags="[XR_KHR_extended_struct_name_lengths]" status="run"/>
+    <testcase classname="global" name="XR_KHR_extended_struct_name_lengths/Non-null-terminated output buffer" time="0.000" cts:tags="[XR_KHR_extended_struct_name_lengths]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces" time="0.335" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/valid inputs" time="0.002" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/valid inputs/baseSpace not in spaces" time="0.002" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/valid inputs/baseSpace in spaces" time="0.002" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/wrong inputs" time="0.003" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/space location math" time="0.015" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/locate all spaces" time="0.000" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/space velocities valid inputs" time="0.003" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrLocateSpaces/space velocities invalid inputs" time="0.003" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces" time="0.352" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/valid inputs" time="0.002" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/valid inputs/baseSpace not in spaces" time="0.002" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/valid inputs/baseSpace in spaces" time="0.002" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/wrong inputs" time="0.003" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/space location math" time="0.018" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/locate all spaces" time="0.000" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/space velocities valid inputs" time="0.003" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces/space velocities invalid inputs" time="0.003" cts:tags="[XR_KHR_locate_spaces]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1" time="0.352" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/valid inputs" time="0.002" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/valid inputs/baseSpace not in spaces" time="0.003" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/valid inputs/baseSpace in spaces" time="0.002" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/wrong inputs" time="0.002" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/space location math" time="0.015" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/locate all spaces" time="0.000" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/space velocities valid inputs" time="0.003" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_locate_spaces_1_1/space velocities invalid inputs" time="0.003" cts:tags="[XR_KHR_locate_spaces][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="XR_KHR_visibility_mask" time="0.311" cts:tags="[XR_KHR_visibility_mask]" status="run"/>
+    <testcase classname="global" name="XR_KHR_visibility_mask/Retrieve the full mask" time="0.000" cts:tags="[XR_KHR_visibility_mask]" status="run"/>
+    <testcase classname="global" name="XR_KHR_vulkan_enable" time="0.000" cts:tags="[XR_KHR_vulkan_enable]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_vulkan_enable not enabled
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_vulkan_enable.cpp(40)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_vulkan_enable2" time="0.000" cts:tags="[XR_KHR_vulkan_enable2]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_vulkan_enable2 not enabled
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_vulkan_enable2.cpp(40)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_win32_convert_performance_counter_time" time="0.365" cts:tags="[XR_KHR_win32_convert_performance_counter_time]" status="run"/>
+    <testcase classname="global" name="XR_KHR_win32_convert_performance_counter_time/Roundtrip" time="0.000" cts:tags="[XR_KHR_win32_convert_performance_counter_time]" status="run"/>
+    <testcase classname="global" name="XR_KHR_win32_convert_performance_counter_time/Invalid times" time="0.000" cts:tags="[XR_KHR_win32_convert_performance_counter_time]" status="run"/>
+    <testcase classname="global" name="XR_KHR_win32_convert_performance_counter_time/Invalid performance counter" time="0.000" cts:tags="[XR_KHR_win32_convert_performance_counter_time]" status="run"/>
+    <testcase classname="global" name="XR_KHR_win32_convert_performance_counter_time/Matches frame timing" time="0.315" cts:tags="[XR_KHR_win32_convert_performance_counter_time]" status="run"/>
+    <testcase classname="global" name="XR_META_headset_id" time="0.000" cts:tags="[XR_META_headset_id]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_META_headset_id not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_META_headset_id.cpp(37)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_META_performance_metrics" time="0.000" cts:tags="[XR_META_performance_metrics]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_META_performance_metrics not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_META_performance_metrics.cpp(34)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_META_tile_properties_hint" time="0.000" cts:tags="[XR_META_tile_properties_hint]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_META_tile_properties_hint is not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_META_tile_properties_hint.cpp(30)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_MND_headless" time="0.000" cts:tags="[XR_MND_headless]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_MND_headless not enabled
+at [cts-src]\src\conformance\conformance_test\test_XR_MND_headless.cpp(38)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_MSFT_controller_model-simple" time="0.000" cts:tags="[XR_MSFT_controller_model]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_MSFT_controller_model not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_MSFT_controller_model.cpp(69)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_MSFT_controller_model" time="0.000" cts:tags="[XR_MSFT_controller_model]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_MSFT_controller_model not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_MSFT_controller_model.cpp(83)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_VARJO_quad_views" time="0.000" cts:tags="[XR_VARJO_quad_views]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+Stereo with foveated inset/quad views not supported via XR_VERSION_1_0+XR_VARJO_quad_views
+at [cts-src]\src\conformance\conformance_test\..\framework\availability_helper.h(25)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_VARJO_quad_views_1_1" time="0.000" cts:tags="[XR_VARJO_quad_views][XR_VERSION_1_1]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+Stereo with foveated inset/quad views not supported via XR_VERSION_1_0+XR_VERSION_1_1+XR_VARJO_quad_views
+at [cts-src]\src\conformance\conformance_test\..\framework\availability_helper.h(25)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="StereoWithFoveatedInset" time="0.000" cts:tags="[XR_VERSION_1_1]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO_WITH_FOVEATED_INSET not enumerated as supported.
+at [cts-src]\src\conformance\conformance_test\test_XR_VARJO_quad_views.cpp(64)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="StereoWithFoveatedInset_not_enabled" time="0.311" status="run"/>
+    <testcase classname="global" name="StereoWithFoveatedInset_not_enabled/Requirements not enabled" time="0.311" status="run"/>
+    <testcase classname="global" name="XR_VARJO_quad_views-fov" time="0.000" cts:tags="[XR_VARJO_quad_views]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+Stereo with foveated inset/quad views not supported via XR_VERSION_1_0+XR_VARJO_quad_views
+at [cts-src]\src\conformance\conformance_test\..\framework\availability_helper.h(25)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="StereoWithFoveatedInset-fov" time="0.000" cts:tags="[XR_VERSION_1_1]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+View type not supported by runtime
+at [cts-src]\src\conformance\framework\composition_utils.cpp(278)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XrCompositionLayerProjection" time="0.643" status="run"/>
+    <testcase classname="global" name="XrCompositionLayerQuad" time="0.589" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet" time="0.051" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Basic action creation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Naming rules" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Naming rules/Empty names" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Naming rules/Invalid names" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Naming rules/Name duplication" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateActionSet/Naming rules/Localized name duplication" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrDestroyActionSet" time="0.050" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrDestroyActionSet/Child handle destruction" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction" time="0.050" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Basic action creation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Parameter validation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Parameter validation/Duplicate subaction paths" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Parameter validation/Invalid subaction paths" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Naming rules" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Naming rules/Empty names" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Naming rules/Invalid names" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Naming rules/Name duplication" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrCreateAction/Naming rules/Localized name duplication" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrDestroyAction" time="0.051" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrDestroyAction/Parameter validation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings" time="0.336" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Parameter validation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Parameter validation/Basic usage" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Parameter validation/Called twice" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Parameter validation/countSuggestedBindings must be > 0" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Path formats and known profiles" time="0.001" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Path formats and known profiles/Unknown interaction profile" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Path formats and known profiles/Unknown binding path" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Path formats and known profiles/Supports all specified interaction profiles" time="0.001" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Duplicate bindings" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings/Attachment rules" time="0.285" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1" time="0.310" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Parameter validation" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Parameter validation/Basic usage" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Parameter validation/Called twice" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Parameter validation/countSuggestedBindings must be > 0" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Path formats and known profiles" time="0.001" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Path formats and known profiles/Unknown interaction profile" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Path formats and known profiles/Unknown binding path" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Path formats and known profiles/Supports all specified interaction profiles" time="0.001" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Duplicate bindings" time="0.000" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_maintenance1/Attachment rules" time="0.259" cts:tags="[actions][XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1" time="0.301" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Parameter validation" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Parameter validation/Basic usage" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Parameter validation/Called twice" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Parameter validation/countSuggestedBindings must be > 0" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Path formats and known profiles" time="0.003" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Path formats and known profiles/Unknown interaction profile" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Path formats and known profiles/Unknown binding path" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Path formats and known profiles/Supports all specified interaction profiles" time="0.003" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Duplicate bindings" time="0.000" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_1_1/Attachment rules" time="0.251" cts:tags="[actions][XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/khr/simple_controller Expect Available" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/google/daydream_controller Expect Available" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_controller Expect Available" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_pro Expect Available" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/microsoft/motion_controller Expect Available" time="0.052" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/microsoft/xbox_controller Expect Available" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/oculus/go_controller Expect Available" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/oculus/touch_controller Expect Available" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/valve/index_controller Expect Available" time="0.052" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/ml/ml2_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/bytedance/pico_neo3_controller Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/bytedance/pico4_controller Expect Unavailable" time="0.048" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/bytedance/pico_g3_controller Expect Unavailable" time="0.052" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_cosmos_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_focus3_controller Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/samsung/odyssey_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/hp/mixed_reality_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_pro_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_plus_controller Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_controller_rift_cv1 Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_controller_quest_1_rift_s Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_controller_quest_2 Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/khr/generic_controller Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/ext/eye_gaze_interaction Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/microsoft/hand_interaction Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/huawei/controller Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_tracker_htcx Expect Unavailable" time="0.053" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/hand_interaction Expect Unavailable" time="0.047" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/htc/vive_wrist_tracker Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/varjo/xr-4_controller Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/facebook/touch_controller_pro Expect Unavailable" time="0.052" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/meta/touch_controller_plus Expect Unavailable" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/ext/hand_interaction_ext Expect Unavailable" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/bytedance/pico_ultra_controller_bd Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/oppo/mr_controller_oppo Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/yvr/touch_controller_yvr Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/android/mouse_interaction_android Expect Unavailable" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/logitech/mx_ink_stylus_logitech Expect Unavailable" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/No specific extensions/bytedance/motion_tracker_bd Expect Unavailable" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/khr/simple_controller" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/google/daydream_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/htc/vive_controller" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/microsoft/motion_controller" time="0.048" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/oculus/go_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/oculus/touch_controller" time="0.048" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/valve/index_controller" time="0.052" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/ml/ml2_controller" time="0.048" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/bytedance/pico_neo3_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/bytedance/pico4_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/bytedance/pico_g3_controller" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/htc/vive_cosmos_controller" time="0.048" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/htc/vive_focus3_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/samsung/odyssey_controller" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/hp/mixed_reality_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/meta/touch_pro_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/meta/touch_plus_controller" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/meta/touch_controller_rift_cv1" time="0.051" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/meta/touch_controller_quest_1_rift_s" time="0.049" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/meta/touch_controller_quest_2" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail/With non-default extensions/khr/generic_controller" time="0.050" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/khr/simple_controller Expect Available" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/google/daydream_controller Expect Available" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_controller Expect Available" time="0.052" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_pro Expect Available" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/microsoft/motion_controller Expect Available" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/microsoft/xbox_controller Expect Available" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/oculus/go_controller Expect Available" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/oculus/touch_controller Expect Available" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/valve/index_controller Expect Available" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/ml/ml2_controller Expect Unavailable" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/bytedance/pico_neo3_controller Expect Unavailable" time="0.052" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/bytedance/pico4_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/bytedance/pico_g3_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_cosmos_controller Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_focus3_controller Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/samsung/odyssey_controller Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/hp/mixed_reality_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_pro_controller Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_plus_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_controller_rift_cv1 Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_controller_quest_1_rift_s Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_controller_quest_2 Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/khr/generic_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/ext/eye_gaze_interaction Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/microsoft/hand_interaction Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/huawei/controller Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_tracker_htcx Expect Unavailable" time="0.053" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/hand_interaction Expect Unavailable" time="0.047" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/htc/vive_wrist_tracker Expect Unavailable" time="0.052" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/varjo/xr-4_controller Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/facebook/touch_controller_pro Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/meta/touch_controller_plus Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/ext/hand_interaction_ext Expect Unavailable" time="0.052" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/bytedance/pico_ultra_controller_bd Expect Unavailable" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/oppo/mr_controller_oppo Expect Unavailable" time="0.051" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/yvr/touch_controller_yvr Expect Unavailable" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/android/mouse_interaction_android Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/logitech/mx_ink_stylus_logitech Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/No specific extensions/bytedance/motion_tracker_bd Expect Unavailable" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/oculus/touch_controller" time="0.046" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/ml/ml2_controller" time="0.048" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/bytedance/pico_neo3_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/bytedance/pico4_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/bytedance/pico_g3_controller" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/htc/vive_cosmos_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/htc/vive_focus3_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/samsung/odyssey_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/hp/mixed_reality_controller" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/meta/touch_pro_controller" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/meta/touch_plus_controller" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/meta/touch_controller_rift_cv1" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/meta/touch_controller_quest_1_rift_s" time="0.049" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/meta/touch_controller_quest_2" time="0.050" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_maintenance1/With non-default extensions/khr/generic_controller" time="0.048" cts:tags="[XR_KHR_maintenance1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1" time="0.035" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/khr/simple_controller Expect Available" time="0.052" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/google/daydream_controller Expect Available" time="0.049" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_controller Expect Available" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_pro Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/microsoft/motion_controller Expect Available" time="0.052" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/microsoft/xbox_controller Expect Available" time="0.049" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/oculus/go_controller Expect Available" time="0.052" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/oculus/touch_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/valve/index_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/ml/ml2_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/bytedance/pico_neo3_controller Expect Available" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/bytedance/pico4_controller Expect Available" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/bytedance/pico_g3_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_cosmos_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_focus3_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/samsung/odyssey_controller Expect Available" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/hp/mixed_reality_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_pro_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_plus_controller Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_controller_rift_cv1 Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_controller_quest_1_rift_s Expect Available" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_controller_quest_2 Expect Available" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/khr/generic_controller Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/ext/eye_gaze_interaction Expect Unavailable" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/microsoft/hand_interaction Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/huawei/controller Expect Unavailable" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_tracker_htcx Expect Unavailable" time="0.052" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/hand_interaction Expect Unavailable" time="0.048" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/htc/vive_wrist_tracker Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/varjo/xr-4_controller Expect Unavailable" time="0.054" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/facebook/touch_controller_pro Expect Unavailable" time="0.048" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/meta/touch_controller_plus Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/ext/hand_interaction_ext Expect Unavailable" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/bytedance/pico_ultra_controller_bd Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/oppo/mr_controller_oppo Expect Unavailable" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/yvr/touch_controller_yvr Expect Unavailable" time="0.051" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/android/mouse_interaction_android Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/logitech/mx_ink_stylus_logitech Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/No specific extensions/bytedance/motion_tracker_bd Expect Unavailable" time="0.050" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/With non-default extensions" time="0.035" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrSuggestInteractionProfileBindings_avail_1_1/With non-default extensions/khr/generic_controller" time="0.034" cts:tags="[XR_VERSION_1_1]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets" time="0.327" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Parameter validation" time="0.273" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Parameter validation/Basic usage" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Parameter validation/countActionSets must be > 0" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Parameter validation/Can attach to multiple sessions" time="0.273" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Action sets and actions immutability" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions/xrAttachSessionActionSets" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions/xrSyncActions" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions/Action state querying" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions/Current interaction profile" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Dependent functions/Enumerate sources" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="xrAttachSessionActionSets/Unattached action sets" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics" time="0.301" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions/Parameter validation" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions/Parameter validation/Basic usage" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions/Parameter validation/Invalid subaction path" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions/Parameter validation/Unspecified subaction path" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="StateQueryFunctionsAndHaptics/State query functions/Parameter validation/Type mismatch" time="0.000" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="action_space_creation-noninteractive" time="0.307" cts:tags="[actions]" status="run"/>
+    <testcase classname="global" name="validApiLayer" time="0.086" status="run"/>
+    <testcase classname="global" name="validApiLayer/XR_SUCCESS, only platform-required extensions enabled" time="0.085" status="run"/>
+    <testcase classname="global" name="graphicsBindings" time="0.314" status="run"/>
+    <testcase classname="global" name="multithreading_swapchain_validator" time="0.345" status="run"/>
+    <testcase classname="global" name="multithreading" time="21.321" status="run"/>
+    <testcase classname="global" name="xrCreateInstance" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/XR_SUCCESS, only platform-required extensions enabled" time="0.023" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/XR_SUCCESS" time="0.047" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/xrCreateInstance unrecognized struct in chain" time="0.050" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/XR_ERROR_EXTENSION_NOT_PRESENT, due to name case difference" time="0.008" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/XR_ERROR_EXTENSION_NOT_PRESENT, due to bogus name" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/XR_ERROR_API_LAYER_NOT_PRESENT, due to name case difference" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/XR_ERROR_API_LAYER_NOT_PRESENT, due to bogus name" time="0.008" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Supply extreme but valid additional data in applicationInfo" time="0.018" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/API version with different major version than the runtime version" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/API version with different major version than the runtime version/Application requesting too high of API" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/API version with different major version than the runtime version/Application requesting too low of API" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/API version with different major version than the runtime version/Application requesting version 0" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/No createInfo" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/No instance" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Invalid createInfo.type" time="0.008" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Invalid createInfo.createFlags" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Empty application name" time="0.007" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Empty engine name" time="0.062" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Too long application name" time="0.008" status="run"/>
+    <testcase classname="global" name="xrCreateInstance/all configured extensions enabled/Invalid createInfo/Too long engine name" time="0.007" status="run"/>
+    <testcase classname="global" name="xrDestroyInstance" time="0.086" status="run"/>
+    <testcase classname="global" name="xrDestroyInstance/null handle" time="0.000" status="run"/>
+    <testcase classname="global" name="xrDestroyInstance/destroy on a different thread to create" time="0.086" status="run"/>
+    <testcase classname="global" name="xrCreateReferenceSpace" time="0.316" status="run"/>
+    <testcase classname="global" name="xrCreateReferenceSpace/Calling CreateReferenceSpace with nonexistent reference space type" time="0.001" status="run">
+      <cts:warning type="WARN">
+WARNING:
+Runtime responded to use of 0, XR_REFERENCE_SPACE_TYPE_MAX_ENUM (which is an invalid value) with XR_ERROR_REFERENCE_SPACE_UNSUPPORTED, which make it harder for apps to reason about the error.
+XrReferenceSpaceType: 0
+at [cts-src]\src\conformance\conformance_test\test_xrCreateReferenceSpace.cpp(120)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+Runtime responded to use of 0, XR_REFERENCE_SPACE_TYPE_MAX_ENUM (which is an invalid value) with XR_ERROR_REFERENCE_SPACE_UNSUPPORTED, which make it harder for apps to reason about the error.
+XrReferenceSpaceType: 2147483647
+at [cts-src]\src\conformance\conformance_test\test_xrCreateReferenceSpace.cpp(120)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="xrCreateReferenceSpace/Enumerated reference spaces are creatable and vice versa" time="0.005" status="run"/>
+    <testcase classname="global" name="xrCreateSession" time="0.301" status="run"/>
+    <testcase classname="global" name="xrCreateSession/Missing graphics binding implies XR_ERROR_GRAPHICS_DEVICE_INVALID" time="0.227" status="run"/>
+    <testcase classname="global" name="xrCreateSession/XR_ERROR_VALIDATION_FAILURE if we skip the graphics requirements call" time="0.217" status="run"/>
+    <testcase classname="global" name="xrCreateSession/XR_ERROR_SYSTEM_INVALID on XR_NULL_SYSTEM_ID" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateSession/XR_ERROR_SYSTEM_INVALID on an arbitrary, presumably invalid system ID" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateSession/Unknown struct before graphics binding in next chain" time="0.262" status="run"/>
+    <testcase classname="global" name="xrDestroySession" time="0.572" status="run"/>
+    <testcase classname="global" name="xrDestroySession/null handle" time="0.000" status="run"/>
+    <testcase classname="global" name="xrDestroySession/destroy on a different thread to create" time="0.627" status="run"/>
+    <testcase classname="global" name="xrDestroySession/not calling xrDestroySession" time="0.572" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain" time="0.334" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/A non-headless session should provide at least one swapchain format" time="0.000" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2" time="0.004" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 11" time="0.004" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 10" time="0.004" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 29" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 91" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 28" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 87" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 41" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 40" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 55" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 45" time="0.003" status="run"/>
+    <testcase classname="global" name="xrCreateSwapchain/Using enumerated view config 2/using enumerated swapchain format 20" time="0.004" status="run"/>
+    <testcase classname="global" name="xrEnumerateApiLayerProperties" time="0.007" status="run"/>
+    <testcase classname="global" name="xrEnumerateApiLayerProperties/xrEnumerateApiLayerProperties unrecognized struct in chain" time="0.001" status="run"/>
+    <testcase classname="global" name="xrEnumerateEnvironmentBlendModes" time="0.061" status="run"/>
+    <testcase classname="global" name="xrEnumerateInstanceExtensionProperties" time="0.002" status="run"/>
+    <testcase classname="global" name="xrEnumerateInstanceExtensionProperties/xrEnumerateInstanceExtensionProperties unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="xrEnumerateInstanceExtensionProperties/xrEnumerateInstanceExtensionProperties unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="xrEnumerateReferenceSpaces" time="0.305" status="run"/>
+    <testcase classname="global" name="xrEnumerateReferenceSpaces/Normal reference space enumeration" time="0.001" status="run"/>
+    <testcase classname="global" name="xrEnumerateReferenceSpaces/Normal reference space enumeration/Then: Each reference space type should be recognized" time="0.000" status="run"/>
+    <testcase classname="global" name="xrEnumerateReferenceSpaces/Normal reference space enumeration/Then: Local and view spaces are required to be provided" time="0.000" status="run"/>
+    <testcase classname="global" name="xrEnumerateReferenceSpaces/wrong input to xrEnumerateReferenceSpaces" time="0.001" status="run"/>
+    <testcase classname="global" name="xrEnumerateSwapchainFormats" time="0.308" status="run"/>
+    <testcase classname="global" name="xrGetInstanceProcAddr" time="0.095" status="run"/>
+    <testcase classname="global" name="xrGetInstanceProperties" time="0.051" status="run"/>
+    <testcase classname="global" name="xrGetInstanceProperties/xrGetInstanceProperties valid usage" time="0.000" status="run"/>
+    <testcase classname="global" name="xrGetInstanceProperties/xrGetInstanceProperties unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="xrGetReferenceSpaceBoundsRect" time="0.326" status="run"/>
+    <testcase classname="global" name="xrGetReferenceSpaceBoundsRect/Invalid reference space types" time="0.000" status="run"/>
+    <testcase classname="global" name="xrGetSystem" time="0.050" status="run"/>
+    <testcase classname="global" name="xrGetSystem/XR_ERROR_FORM_FACTOR_UNSUPPORTED" time="0.000" status="run"/>
+    <testcase classname="global" name="xrGetSystem/xrGetSystem unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="xrGetSystemProperties" time="0.051" status="run"/>
+    <testcase classname="global" name="xrGetSystemProperties/InvalidSystemId" time="0.050" status="run"/>
+    <testcase classname="global" name="xrGetSystemProperties/ValidSystemId" time="0.051" status="run"/>
+    <testcase classname="global" name="xrLinear" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLinear/XrPosef" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLinear/XrPosef/Identity" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLinear/XrPosef/Transforms match" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateSpace" time="0.317" status="run"/>
+    <testcase classname="global" name="xrLocateSpace/valid inputs" time="0.002" status="run"/>
+    <testcase classname="global" name="xrLocateSpace/wrong inputs" time="0.002" status="run"/>
+    <testcase classname="global" name="xrLocateSpace/space location math" time="0.016" status="run"/>
+    <testcase classname="global" name="xrLocateSpace/locate all spaces" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateSpace_xrLocateViews" time="0.343" status="run"/>
+    <testcase classname="global" name="xrLocateSpace_xrLocateViews/view ref space matches view or centroid of views" time="0.343" status="run"/>
+    <testcase classname="global" name="xrLocateViews" time="0.365" status="run"/>
+    <testcase classname="global" name="xrLocateViews/Selected view config" time="0.024" status="run"/>
+    <testcase classname="global" name="xrLocateViews/Selected view config/valid inputs" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateViews/Selected view config/invalid inputs" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateViews/Selected view config/invalid inputs/Exercise 0 as an invalid time" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateViews/Selected view config/invalid inputs/Exercise negative values as an invalid time" time="0.000" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types" time="0.027" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types/View type XR_VIEW_CONFIGURATION_TYPE_PRIMARY_MONO" time="0.029" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types/View type XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO" time="0.035" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types/View type XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO_WITH_FOVEATED_INSET" time="0.028" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types/View type XR_VIEW_CONFIGURATION_TYPE_SECONDARY_MONO_FIRST_PERSON_OBSERVER_MSFT" time="0.030" status="run"/>
+    <testcase classname="global" name="xrLocateViews/all known view types/View type XR_VIEW_CONFIGURATION_TYPE_MAX_ENUM" time="0.027" status="run"/>
+    <testcase classname="global" name="xrPathToString" time="0.044" status="run"/>
+    <testcase classname="global" name="xrPollEvent" time="0.819" status="run"/>
+    <testcase classname="global" name="xrPollEvent/Unrecognized struct in chain" time="0.000" status="run"/>
+    <testcase classname="global" name="xrResultToString" time="0.039" status="run"/>
+    <testcase classname="global" name="xrResultToString/Non-null-terminated output buffer" time="0.000" status="run"/>
+    <testcase classname="global" name="xrStringToPath" time="0.052" status="run"/>
+    <testcase classname="global" name="xrStringToPath/Checking expected results" time="0.000" status="run"/>
+    <testcase classname="global" name="xrStringToPath/Non-null-terminated output buffer" time="0.000" status="run"/>
+    <testcase classname="global" name="xrStringToPath/Try exceeding path count" time="0.002" status="run"/>
+    <testcase classname="global" name="xrStructureTypeToString" time="0.050" status="run"/>
+    <testcase classname="global" name="xrStructureTypeToString/Non-null-terminated output buffer" time="0.000" status="run"/>
+    <system-out/>
+    <system-err/>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,27 @@
+advertised_count=24
+OK XR_KHR_binding_modification v1
+OK XR_KHR_composition_layer_color_scale_bias v5
+OK XR_KHR_composition_layer_cylinder v4
+OK XR_KHR_composition_layer_depth v6
+OK XR_KHR_composition_layer_equirect2 v1
+OK XR_KHR_D3D11_enable v11
+OK XR_KHR_D3D12_enable v11
+OK XR_KHR_extended_struct_name_lengths v2
+OK XR_KHR_generic_controller v1
+OK XR_KHR_locate_spaces v1
+OK XR_KHR_maintenance1 v1
+OK XR_KHR_visibility_mask v2
+OK XR_KHR_vulkan_enable v10
+OK XR_KHR_vulkan_enable2 v4
+OK XR_KHR_vulkan_swapchain_format_list v5
+OK XR_KHR_win32_convert_performance_counter_time v1
+OK XR_EXT_active_action_set_priority v1
+OK XR_EXT_enumerate_swapchain_formats2 v1
+OK XR_EXT_local_floor v1
+OK XR_EXT_user_presence v1
+OK XR_EXT_view_configuration_views_change v1
+OK XR_EXTX_overlay v5
+OK XR_MNDX_system_buttons v1
+OK XR_EXT_debug_utils v5
+ALL_ENABLED OK
+summary ok=24 fail=0 total=24

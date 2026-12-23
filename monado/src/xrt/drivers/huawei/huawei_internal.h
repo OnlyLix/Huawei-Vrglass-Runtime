@@ -224,3 +224,8 @@ huawei_hmd_get_view_poses(struct xrt_device *xdev,
                           struct xrt_space_relation *out_head_relation,
                           struct xrt_fov *out_fovs,
                           struct xrt_pose *out_poses);
+/*! Centroid of the two vendor eye origins in head space. The OpenXR VIEW space
+ * (and the head pose) is this point, so the eye poses are expressed relative to it.
+ * Returns false when no vendor eye-to-head data has been read yet. */
+bool
+huawei_eye_centroid(const struct huawei_hmd *hx, struct xrt_vec3 *out);

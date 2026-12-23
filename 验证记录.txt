@@ -3,9 +3,9 @@
 本文记录开发过程中实际执行过的 OpenXR 官方一致性测试（Khronos OpenXR CTS）和真机验证摘要，便于使用者了解当前版本的验证范围。
 
 > **重要说明**
-> 1. 以下 CTS 结果均为**开发过程中的阶段性结果**，覆盖的是当时的构建版本；最终发布构建的 CTS 回归尚未完成，结果出来后应补充或替换本文件。
-> 2. 当前尚未跑完并取得一次全量通过的 CTS，因此**不能宣称已通过 Khronos OpenXR 合规认证**。
-> 3. CTS 原始结果 XML 已在 `验证证据/` 中提供（便携包中同类目录名为 `VERIFICATION_EVIDENCE/`），原始文件不含个人路径、设备序列号或机器名。
+> 1. 以下 CTS 结果均为**开发过程中的阶段性结果**，覆盖的是当时的构建版本；其中 2026-12-23 的行为最终 25.1.0 发布构建（含 eye-to-head 眼位质心修正）的 D3D11 自动组回归（`exclude:[interactive]`）。
+> 2. 交互类（需要人工操作）用例只做过可选的部分试跑，未取得全量（含交互）一次通过的 CTS 报告，因此**不能宣称已通过 Khronos OpenXR 合规认证**。
+> 3. CTS 原始结果 XML 已在 `验证证据/` 中提供（便携包中同类目录名为 `VERIFICATION_EVIDENCE/`），原始文件经脱敏处理，不含个人路径、设备序列号或机器名。
 
 ## 一、测试环境
 
@@ -14,19 +14,31 @@
 - 头显：HUAWEI VR Glass CV10，输出 3200×1600@90 Hz，双目渲染单眼 1600×1600
 - 6DoF：官方 6DoF 套件
 - OpenXR 运行时：自研 Monado 25.1.0 运行时（API 版本 1.0.65）
-- 测试工具：Khronos OpenXR-CTS（`devel` 分支源码构建的 `conformance_cli.exe`）
+- 测试工具：Khronos OpenXR-CTS（`devel` 分支源码构建的 `conformance_cli.exe`，v1.1.65）
 
 ## 二、OpenXR 官方 CTS 结果
 
 | 日期 | 图形 API / 过滤范围 | 结果 | 说明 |
 |---|---|---|---|
+| 2026-12-23 | D3D11，`exclude:[interactive]`（自动组，最终发布构建） | tests=49473，failures=0，errors=0，skipped=33，退出码 0，time=143.512 s；testcase 517 passed / 33 skipped | 33 条 skipped 均为运行时未广告的扩展，符合预期；原始 XML 见 `验证证据/cts_d3d11_auto_2026-12-23.xml`（便携包中为 `VERIFICATION_EVIDENCE/cts_d3d11_auto_2026-12-23.xml`） |
+| 2026-12-23 | 已广告实例扩展启用审计（最终发布构建） | 24/24 可启用，`ALL_ENABLED OK` | 与 12-22 裁剪后的扩展白名单一致；见 `验证证据/ext_audit_2026-12-23.txt` |
 | 2026-12-22 | D3D11，`[composition] [interactive]` | tests=2465，failures=0，errors=0，skipped=8，退出码 0，time=406.222 s | 8 条 skipped 均为运行时未广告的扩展，符合预期；原始 XML 见 `验证证据/cts_d3d11_composition_interactive_2026-12-22.xml`（便携包中为 `VERIFICATION_EVIDENCE/cts_d3d11_composition_interactive_2026-12-22.xml`） |
 | 2026-12-22 | D3D11，composition 交互组（VRAM 监控） | svcVRAM before 228 / peak 460 / after 228 MB | 测试期间无持续显存增长 |
-| 2026-12-22 | D3D12，交互组真值复跑（64996 条断言） | tests=64996，passed=64984，failures=8，errors=4，skipped=0，退出码 1 | 12 条问题经分诊：多数受阻于当时手柄 SLAM 未进 tracking（环境/设备态），其余为需要人工交互或可选段用例；仍需在最终版本复测 |
+| 2026-12-22 | D3D12，交互组真值复跑（64996 条断言） | tests=64996，passed=64984，failures=8，errors=4，skipped=0，退出码 1 | 12 条问题经分诊：多数受阻于当时手柄 SLAM 未进 tracking（环境/设备态），其余为需要人工交互或可选段用例；属阶段性结果 |
 | 2026-12-22 | D3D12，`xrSyncActions*` + 虚拟手 + `--nonDisconnectableDevices` | tests=815，failures=0，errors=0，skipped=0，退出码 0，time=5.669 s | 配合虚拟手输入后该组通过 |
 | 2026-12-22 | 已广告实例扩展启用审计 | 24/24 可启用，`ALL_ENABLED OK` | 裁剪后的扩展白名单全部可正常启用 |
 
 ### 代表性 CTS 原始 XML 摘要
+
+`验证证据/cts_d3d11_auto_2026-12-23.xml`（便携包：`VERIFICATION_EVIDENCE/cts_d3d11_auto_2026-12-23.xml`）：
+
+```text
+testsuite tests="49473" failures="0" errors="0" skipped="33" time="143.512"
+timestamp="2026-12-23T12:45:13Z"
+filters="exclude:[interactive]"
+runtimeName="Monado(XRT) by Collabora et al 'c01b327'"
+runtimeVersion="25.1.0"
+```
 
 `验证证据/cts_d3d11_composition_interactive_2026-12-22.xml`（便携包：`VERIFICATION_EVIDENCE/cts_d3d11_composition_interactive_2026-12-22.xml`）：
 
@@ -45,13 +57,15 @@ runtimeVersion="25.1.0"
 - 套装掉线后回插可自动重启位姿服务并恢复画面跟随。
 - IPD 多值（含默认 65 mm）与离轴视角、站立/坐姿高度、手动重钉、校准空间、桌面模式、运行时菜单均已在真机操作验证。
 - 真实游戏运行记录（阶段性构建）：SUPERHOT VR present 约 90~91.7 fps；ETS2 约 90.3 fps。
-- 满分辨率画面清晰、流畅；与 OpenVR 的对比尚未完成，列入后续测试。
+- 满分辨率画面清晰、流畅；与 OpenVR 的数值对比已核（同面板 / 眼位 / FOV / 90 Hz，SteamVR 额外启用 1.5× GPU 超采样）。
+- 座位型应用（ETS2）中转向约 90° 后长按菜单重钉，画面回正、视角正常（per-app LOCAL 快照刷新）。
+- 手柄唤醒后的 HID 报告为键位布局（扳机 / 按键 / 握把位定义与驱动一致）。
 - 动作/输入曲线、扳机档位、手柄丢失状态机等按设计落地并经过相应的探针或真机检查。
+- eye-to-head 官方值（y=0.0111 m）已并入头部/视图位姿质心：修复后 `xrLocateSpace_xrLocateViews` 检查通过（VIEW 空间与视图质心一致）。
 
 ## 四、尚未完成/不作宣称
 
-- 最终 25.1.0 发布构建的 OpenXR CTS 回归与扩展广告核对；
+- OpenXR 全量（含人工交互）CTS 一次通过的完整报告及 Khronos 合规认证；
 - 上述 D3D12 交互组 12 条问题的最终版本复测；
-- OpenXR 全量 CTS 一次通过的完整报告及 Khronos 合规认证；
-- 满分辨率与 OpenVR 的对比测试；
+- 与 OpenVR 的主观对比（清晰度 / 舒适度 / 跟手）；
 - 其他未列出的第三方应用兼容性保证。

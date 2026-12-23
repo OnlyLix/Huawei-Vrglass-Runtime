@@ -316,6 +316,22 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 		}
 	}
 
+	// OpenXR VIEW space (and the head pose) is the centroid of the two eye
+	// origins. The vendor eye-to-head puts the eyes 11.1 mm above the vendor
+	// head origin, so the head pose is shifted by the same centroid;
+	// huawei_hmd_get_view_poses subtracts it again from the eye offsets, which
+	// keeps the world eye position and makes CENTROID(views) == VIEW space.
+	{
+		struct xrt_vec3 c;
+		if (huawei_eye_centroid(hx, &c)) {
+			struct xrt_vec3 w;
+			math_quat_rotate_vec3(&out_pose_local.orientation, &c, &w);
+			out_pose_local.position.x += w.x;
+			out_pose_local.position.y += w.y;
+			out_pose_local.position.z += w.z;
+		}
+	}
+
 	{
 		// Diagnostic: what we hand to the runtime, plus how much lead was applied.
 		static uint64_t diag_ms;
