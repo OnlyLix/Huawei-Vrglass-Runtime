@@ -2,7 +2,8 @@
 // Placed in the install root by the installer. What it does:
 //   1. stops the runtime processes (monado-service, posehost, panel, overlay, ...)
 //   2. restores HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime from
-//      active-runtime-backup.txt (or removes the value if there was none / it is ours)
+//      active-runtime-backup.txt (falling back to SteamVR's manifest from
+//      env_paths.txt; removes the value if neither exists or they are ours)
 //   3. removes the HwrxSetOpenXR scheduled task
 //   4. removes <root>\tools from the user PATH
 //   5. deletes the "VRGlass 助手" shortcuts (desktop + start menu)
@@ -85,6 +86,29 @@ namespace HWvrglassUninstall
             System.Threading.Thread.Sleep(600);
         }
 
+        // No backup file (e.g. reinstalled over our own runtime, or the backup was
+        // lost with an old copy): fall back to SteamVR's manifest recorded in
+        // env_paths.txt so uninstall never leaves OpenXR without a runtime.
+        static string SteamVrFromEnvPaths(string root)
+        {
+            try
+            {
+                string ep = Path.Combine(root, "env_paths.txt");
+                if (!File.Exists(ep)) return null;
+                foreach (string raw in File.ReadAllLines(ep))
+                {
+                    string line = (raw ?? "").Trim();
+                    if (!line.StartsWith("steamvr=", StringComparison.OrdinalIgnoreCase)) continue;
+                    string dir = line.Substring("steamvr=".Length).Trim().Trim('"');
+                    if (dir.Length == 0) continue;
+                    string m = Path.Combine(dir, "steamxr_win64.json");
+                    if (File.Exists(m)) return m;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         static void RestoreActiveRuntime(string root)
         {
             try
@@ -100,6 +124,7 @@ namespace HWvrglassUninstall
                         && !b.EndsWith("openxr_hwrx.json", StringComparison.OrdinalIgnoreCase))
                         restore = b;
                 }
+                if (restore == null) restore = SteamVrFromEnvPaths(root);
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(keyPath, true))
                 {
                     if (k == null) return;
@@ -170,6 +195,9 @@ namespace HWvrglassUninstall
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
+                // Never inherit the install root as working directory: Windows
+                // refuses to delete the current directory of a process.
+                psi.WorkingDirectory = Path.GetTempPath();
                 Process.Start(psi);
             }
             catch { }
@@ -177,6 +205,9 @@ namespace HWvrglassUninstall
 
         static int CleanupMode(string root, string self)
         {
+            // Defensive: even if launched by hand from the install root, get out
+            // of it before trying to delete it.
+            try { Directory.SetCurrentDirectory(Path.GetTempPath()); } catch { }
             System.Threading.Thread.Sleep(1200);
             bool ok = DeleteTree(root);
             try

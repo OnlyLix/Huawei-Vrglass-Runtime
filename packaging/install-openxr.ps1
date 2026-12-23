@@ -65,8 +65,27 @@ if (-not (Test-Path $key)) {
 }
 $cur = (Get-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime
 $curOurs = ($cur -and ($cur -match 'openxr_hwrx\.json$|openxr_monado-dev\.json$'))
-if (-not $curOurs -and -not (Test-Path $backup)) {
-    Set-Content -Path $backup -Value ([string]$cur) -Encoding ascii
+if (-not (Test-Path $backup)) {
+    if (-not $curOurs) {
+        Set-Content -Path $backup -Value ([string]$cur) -Encoding ascii
+    } else {
+        # Already pointing at our runtime (reinstall over an old copy, or a
+        # stale path from one): remember SteamVR from env_paths.txt instead so
+        # uninstall has a real runtime to restore.
+        $ep = Join-Path $root 'env_paths.txt'
+        if (Test-Path $ep) {
+            foreach ($line in (Get-Content -LiteralPath $ep -Encoding UTF8)) {
+                if ($line -match '^\s*steamvr\s*=\s*(.+?)\s*$') {
+                    $sv = Join-Path $Matches[1] 'steamxr_win64.json'
+                    if (Test-Path -LiteralPath $sv) {
+                        Set-Content -Path $backup -Value $sv -Encoding ascii
+                        Write-Host "[hwrx] backup: $sv"
+                        break
+                    }
+                }
+            }
+        }
+    }
 }
 Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $manifest
 Write-Host "[hwrx] ActiveRuntime = $manifest"
