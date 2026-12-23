@@ -1274,11 +1274,19 @@ stop_our_runtime(void)
 	 * to the assistant page is exactly the "two interfaces at once" we promised
 	 * never to show. */
 	run_blocking(L"taskkill.exe", L"/im hwrx-panel.exe", 4000);
+	/* These two outlive the compositor: hwrx-3dof keeps publishing the glasses'
+	 * pose and never exits by itself, and the overlay sessions only vanish after
+	 * the runtime does. Left alive they keep the install folder locked, so the
+	 * runtime cannot be removed or upgraded. */
+	run_blocking(L"taskkill.exe", L"/im hwrx-overlay.exe", 4000);
+	run_blocking(L"taskkill.exe", L"/im hwrx-3dof.exe", 3000);
 
 	kill_by_name(L"posehost.exe");
 	kill_by_name(L"monado-service.exe");
 	kill_by_name(L"hwrx-desktop.exe");
 	kill_by_name(L"hwrx-panel.exe");
+	kill_by_name(L"hwrx-overlay.exe");
+	kill_by_name(L"hwrx-3dof.exe");
 
 	/* Losing the compositor is exactly when the panel can go phantom; the reset
 	 * script is the only thing that both waits and recovers it. */

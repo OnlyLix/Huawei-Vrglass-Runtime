@@ -419,9 +419,16 @@ if ($svcProc) {
 	$sup = Join-Path $PSScriptRoot 'supervise_runtime.ps1'
 	$extra = @($poseProc, $dof3Proc, $ovlDeskProc, $ovlMenuProc, $panelProc) | Where-Object { $_ } | ForEach-Object { $_.Id }
 	if (Test-Path $sup) {
+		# 守护进程必须用「当前这个 PowerShell 宿主」启动：机器上不一定装了
+		# PowerShell 7（pwsh 不在系统 PATH 里），写死 pwsh 会启动失败，留下
+		# hwrx-3dof 等后台进程、安装目录删不掉。这里取当前进程的 exe 路径，
+		# 是 powershell.exe 就用 powershell.exe，是 pwsh 就用 pwsh。
+		$psHost = $null
+		try { $psHost = (Get-Process -Id $PID).Path } catch { }
+		if (-not $psHost) { $psHost = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
 		# 必须重定向：否则守护进程会继承本脚本的标准输出管道，调用方（切换器
 		# 是阻塞调用 run_runtime.ps1 的）会一直等到守护进程退出，VR->XR 就拖成 200 s。
-		Start-Process pwsh -ArgumentList @(
+		Start-Process $psHost -ArgumentList @(
 			'-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$sup,
 			'-ServiceId', $svcProc.Id, '-ExtraPids', ($extra -join ',')
 		) -WindowStyle Hidden `
