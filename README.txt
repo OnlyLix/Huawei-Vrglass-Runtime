@@ -84,7 +84,7 @@ overlay 的 OpenXR 导入库会在 `tools\overlay\obj\openxr_loader.lib` 现场�
 仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 `packaging/` 组合成如下目录，且**不得放入任何华为官方文件、SteamVR 文件、日志或个人配置**：
 
 ```text
-HuaweiXR-Runtime-25.1.0/
+HuaweiXR-Runtime-V1.0/
   start.ps1
   stop.ps1
   run_runtime.ps1

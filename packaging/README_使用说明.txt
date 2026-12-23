@@ -27,7 +27,7 @@
 把发布压缩包解压到任意目录（路径尽量不要包含中文或特殊符号），不要解压进官方助手目录。目录结构如下：
 
 ```text
-HuaweiXR-Runtime-25.1.0/
+HuaweiXR-Runtime-V1.0/
   start.ps1                    启动运行时（推荐入口）
   stop.ps1                     停止运行时并切回官方助手
   run_runtime.ps1              实际启动脚本（由 start.ps1 / hwrx-switch.exe 调用）
