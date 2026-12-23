@@ -275,7 +275,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HuaweiXR-Runtime-V1.0/
+    HWvrglass-Runtime-V1.0/
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
       hwrx.config.json / hwrx.desktop.state / README.txt / LICENSE
@@ -302,7 +302,7 @@
   VERIFICATION_EVIDENCE/ ← 验证证据/，CHANGELOG.txt 同名。
 
   当前 Release 附件（GitHub Releases 页面 V1.0）：
-    · HuaweiXR-Runtime-V1.0.zip
+    · HWvrglass-Runtime-V1.0.zip
     · SHA256SUMS.txt
 
 ══════════════════════════════════════════════════════════════════════════════

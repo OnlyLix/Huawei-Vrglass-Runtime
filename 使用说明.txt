@@ -16,7 +16,7 @@
 把压缩包解压到任意目录（路径尽量不含中文或特殊符号），不要解压进官方助手目录。
 
 ```text
-HuaweiXR-Runtime-V1.0/
+HWvrglass-Runtime-V1.0/
   start.ps1 / stop.ps1        启动 / 停止（停止时会切回官方助手）
   run_runtime.ps1             实际启动脚本
   install-openxr.ps1          注册 / 注销系统默认 OpenXR 运行时（管理员）
