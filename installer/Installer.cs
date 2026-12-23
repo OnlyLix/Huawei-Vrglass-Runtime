@@ -47,6 +47,68 @@ namespace HWvrglassSetup
         public string DofNote;
     }
 
+    public static class PathCheck
+    {
+        public const int Assistant = 0;
+        public const int Steam = 1;
+        public const int SteamVr = 2;
+        public const int SixDof = 3;
+
+        public static readonly string[] RowNames = new string[] {
+            "华为官方助手（HwPCVR Assistant）",
+            "Steam",
+            "SteamVR",
+            "HUAWEI VR Glass 6DoF Driver"
+        };
+
+        public static string Normalize(string s)
+        {
+            if (s == null) return "";
+            s = s.Trim().Trim('"').Trim();
+            if (s.Length == 0) return "";
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string d = Path.GetDirectoryName(s);
+                    if (!string.IsNullOrEmpty(d)) s = d;
+                }
+                catch { }
+            }
+            s = s.Replace('/', '\\');
+            while (s.Length > 3 && s.EndsWith("\\")) s = s.Substring(0, s.Length - 1);
+            return s;
+        }
+
+        // 返回 null 表示有效，否则返回错误说明
+        public static string Validate(int idx, string path)
+        {
+            string p = Normalize(path);
+            if (p.Length == 0) return "请填写或浏览选择目录";
+            if (!Directory.Exists(p)) return "目录不存在";
+            switch (idx)
+            {
+                case Assistant:
+                    if (!File.Exists(Path.Combine(p, "HwPCVRAssistant.exe"))) return "目录中未找到 HwPCVRAssistant.exe";
+                    if (!File.Exists(Path.Combine(p, @"pcCastScreen\Hmd.dll")) &&
+                        !File.Exists(Path.Combine(p, @"steamVRDriver\huaweiVR\bin\win64\Hmd.dll")))
+                        return "目录中未找到 Hmd.dll（请选择官方助手安装目录）";
+                    return null;
+                case Steam:
+                    if (!File.Exists(Path.Combine(p, "steam.exe"))) return "目录中未找到 steam.exe";
+                    return null;
+                case SteamVr:
+                    if (!File.Exists(Path.Combine(p, @"bin\win64\vrserver.exe"))) return "目录中未找到 bin\\win64\\vrserver.exe";
+                    return null;
+                case SixDof:
+                    if (!File.Exists(Path.Combine(p, @"bin\win64\VR6DOF.dll"))) return "目录中未找到 bin\\win64\\VR6DOF.dll";
+                    if (!File.Exists(Path.Combine(p, "driver.vrdrivermanifest"))) return "目录中未找到 driver.vrdrivermanifest";
+                    return null;
+            }
+            return null;
+        }
+    }
+
     public static class EnvCheck
     {
         static readonly string[] UninstallPaths = new string[] {
@@ -343,7 +405,7 @@ namespace HWvrglassSetup
                 }
             }
             env.DofOk = false;
-            env.DofNote = "未检测到 HUAWEI VR Glass 6DoF Driver（Steam \u5e93\u4e2d\u7684 6DoF \u9a71\u52a8）";
+            env.DofNote = "未检测到 HUAWEI VR Glass 6DoF Driver（Steam \u5e93\u4e2d\u7684 6DoF \u9a71\u52a8\uff09";
         }
 
         public static List<CheckResult> Run(EnvInfo env)
@@ -355,11 +417,11 @@ namespace HWvrglassSetup
             DetectSixDof(env, env);
 
             List<CheckResult> list = new List<CheckResult>();
-            list.Add(Make("华为官方助手（HwPCVR Assistant）", env.AssistantOk,
+            list.Add(Make(PathCheck.RowNames[0], env.AssistantOk,
                 env.AssistantOk ? env.AssistantDir : env.AssistantNote));
-            list.Add(Make("Steam", env.SteamOk, env.SteamOk ? env.SteamDir : env.SteamNote));
-            list.Add(Make("SteamVR", env.SteamVrOk, env.SteamVrOk ? env.SteamVrDir : env.SteamVrNote));
-            list.Add(Make("HUAWEI VR Glass 6DoF Driver", env.DofOk, env.DofOk ? env.DofDir : env.DofNote));
+            list.Add(Make(PathCheck.RowNames[1], env.SteamOk, env.SteamOk ? env.SteamDir : env.SteamNote));
+            list.Add(Make(PathCheck.RowNames[2], env.SteamVrOk, env.SteamVrOk ? env.SteamVrDir : env.SteamVrNote));
+            list.Add(Make(PathCheck.RowNames[3], env.DofOk, env.DofOk ? env.DofDir : env.DofNote));
             return list;
         }
 
@@ -401,14 +463,17 @@ namespace HWvrglassSetup
 
         static void Set(Type st, object sc, string name, string value)
         {
-            st.InvokeMember(name, BindingFlags.SetProperty, null, sc, new object[] { value });
+            st.InvokeMember(name, SetPropertyFlag, null, sc, new object[] { value });
         }
+
+        const BindingFlags SetPropertyFlag = BindingFlags.SetProperty;
     }
 
     public class InstallerForm : Form
     {
         const string Product = "HWvrglass Runtime";
         const string Version = "V1.0";
+        const string GitHubUrl = "https://github.com/OnlyLix/HWvrglass-Runtime";
 
         Panel header;
         Label lblTitle, lblSub;
@@ -416,14 +481,17 @@ namespace HWvrglassSetup
         Button btnBack, btnNext, btnCancel;
         int step = 0;
 
-        // page 1: check
-        Label lblChecking;
-        ListView lv;
+        // page 1 (index 1): detect + component paths
+        Label lblCheckIntro;
+        Label[] rowLbl = new Label[4];
+        TextBox[] rowTxt = new TextBox[4];
+        Button[] rowBtn = new Button[4];
+        Button btnRedetect;
         Label lblCheckResult;
-        bool checkOk = false;
-        EnvInfo env = new EnvInfo();
+        bool[] detected = new bool[4];
+        bool pathsInited = false;
 
-        // page 2: path
+        // page 2: runtime install path
         TextBox txtPath;
         Button btnBrowse;
 
@@ -437,6 +505,7 @@ namespace HWvrglassSetup
         Label lblDone;
 
         string installRoot = null;
+        EnvInfo env = new EnvInfo();
 
         public InstallerForm()
         {
@@ -500,8 +569,8 @@ namespace HWvrglassSetup
             Controls.Add(btnNext);
 
             BuildWelcome();
-            BuildCheck();
-            BuildPath();
+            BuildPaths();
+            BuildInstallPath();
             BuildInstall();
             BuildDone();
 
@@ -523,55 +592,76 @@ namespace HWvrglassSetup
         {
             Panel p = pages[0];
             Label l = new Label();
-            l.Bounds = new Rectangle(28, 14, 612, 370);
+            l.Bounds = new Rectangle(28, 10, 612, 376);
             l.Text =
                 "欢迎使用 " + Product + " " + Version + " 安装向导。\r\n\r\n" +
-                "本程序把 HUAWEI VR Glass（CV10）的非官方 OpenXR 运行时安装到本机：\r\n" +
-                "  · 运行时本体（monado-service / openxr_monado / posehost）\r\n" +
-                "  · 控制中心、菜单 / 桌面 overlay、OpenXR 切换器等工具\r\n" +
-                "  · 桌面和开始菜单的「VRGlass 助手」快捷方式（先启动官方助手，侧栏附带 OpenXR 切换按钮）\r\n\r\n" +
-                "安装前会自动检查以下组件，缺任意一项都会报错并中止：\r\n" +
-                "  1. 华为官方助手（HwPCVR Assistant）    2. Steam\r\n" +
-                "  3. SteamVR                                        4. HUAWEI VR Glass 6DoF Driver\r\n\r\n" +
-                "本项目为社区非官方项目，不包含华为官方驱动与官方助手。\r\n" +
-                "安装完成后本安装包可直接删除。点击「下一步」开始检查环境。";
-                        l.ForeColor = Color.FromArgb(0x1F, 0x29, 0x37);
+                "【声明】\r\n" +
+                "  · 本项目是非盈利的开源项目，完全免费，不用于任何商业用途。\r\n" +
+                "  · 本项目是社区非官方项目，与华为技术有限公司无关，不包含华为官方驱动、官方助手及任何官方二进制文件；\r\n" +
+                "    相关商标与接口权利归其所有者，如有侵权请联系作者删除。\r\n" +
+                "  · 作者：OnlyLix\r\n" +
+                "  · GitHub：" + GitHubUrl + "\r\n\r\n" +
+                "【安装内容】\r\n" +
+                "  · 运行时本体（monado-service / openxr_monado / posehost）及控制中心、overlay、切换器等工具\r\n" +
+                "  · 桌面和开始菜单的「VRGlass 助手」快捷方式\r\n\r\n" +
+                "下一步会检测华为官方助手、Steam、SteamVR、6DoF 驱动的安装情况：已检测到的自动填好路径，\r\n" +
+                "未检测到的请手动浏览指定。全部填好后才能继续。安装完成后本安装包可直接删除。";
+            l.ForeColor = Color.FromArgb(0x1F, 0x29, 0x37);
             p.Controls.Add(l);
         }
 
-        void BuildCheck()
+        void BuildPaths()
         {
             Panel p = pages[1];
-            lblChecking = new Label();
-            lblChecking.Location = new Point(24, 12);
-            lblChecking.Size = new Size(612, 22);
-            lblChecking.Text = "正在检查运行环境...";
-            p.Controls.Add(lblChecking);
+            lblCheckIntro = new Label();
+            lblCheckIntro.Location = new Point(24, 8);
+            lblCheckIntro.Size = new Size(612, 20);
+            lblCheckIntro.ForeColor = Color.FromArgb(0x37, 0x41, 0x51);
+            lblCheckIntro.Text = "正在检测已安装的组件...";
+            p.Controls.Add(lblCheckIntro);
 
-            lv = new ListView();
-            lv.Bounds = new Rectangle(24, 40, 612, 200);
-            lv.View = View.Details;
-            lv.FullRowSelect = true;
-            lv.GridLines = true;
-            lv.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-            lv.Columns.Add("组件", 236);
-            lv.Columns.Add("状态", 64);
-            lv.Columns.Add("位置 / 说明", 300);
-            p.Controls.Add(lv);
+            for (int i = 0; i < 4; i++)
+            {
+                int idx = i;
+                rowLbl[i] = new Label();
+                rowLbl[i].Bounds = new Rectangle(24, 34 + i * 74, 612, 18);
+                rowLbl[i].Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+                rowLbl[i].ForeColor = Color.FromArgb(0x1F, 0x29, 0x37);
+                rowLbl[i].Text = (i + 1) + ". " + PathCheck.RowNames[i];
+                p.Controls.Add(rowLbl[i]);
+
+                rowTxt[i] = new TextBox();
+                rowTxt[i].Bounds = new Rectangle(24, 55 + i * 74, 506, 24);
+                rowTxt[i].TextChanged += delegate { OnPathEdited(idx); };
+                p.Controls.Add(rowTxt[i]);
+
+                rowBtn[i] = new Button();
+                rowBtn[i].Bounds = new Rectangle(540, 53 + i * 74, 96, 28);
+                rowBtn[i].Text = "浏览...";
+                rowBtn[i].Click += delegate { BrowseRow(idx); };
+                p.Controls.Add(rowBtn[i]);
+            }
+
+            btnRedetect = new Button();
+            btnRedetect.Bounds = new Rectangle(24, 334, 96, 28);
+            btnRedetect.Text = "重新检测";
+            btnRedetect.Click += delegate { DetectAndFill(true); };
+            p.Controls.Add(btnRedetect);
 
             lblCheckResult = new Label();
-            lblCheckResult.Bounds = new Rectangle(24, 250, 612, 90);
+            lblCheckResult.Bounds = new Rectangle(128, 332, 484, 54);
+            lblCheckResult.ForeColor = Color.FromArgb(0xB4, 0x23, 0x18);
             lblCheckResult.Text = "";
             p.Controls.Add(lblCheckResult);
         }
 
-        void BuildPath()
+        void BuildInstallPath()
         {
             Panel p = pages[2];
             Label l = new Label();
             l.Location = new Point(24, 12);
             l.Size = new Size(612, 22);
-            l.Text = "安装位置（向导已指定默认位置，可点击「浏览」更改）：";
+            l.Text = "运行时安装位置（已指定默认位置，可点击「浏览」更改）：";
             p.Controls.Add(l);
 
             txtPath = new TextBox();
@@ -652,9 +742,9 @@ namespace HWvrglassSetup
             step = n;
             for (int i = 0; i < pages.Length; i++) pages[i].Visible = (i == n);
             string[] subs = new string[] {
-                "第 1 步 / 4：欢迎",
-                "第 2 步 / 4：检查运行环境",
-                "第 3 步 / 4：选择安装位置",
+                "第 1 步 / 4：欢迎与声明",
+                "第 2 步 / 4：检测并确认组件路径",
+                "第 3 步 / 4：选择运行时安装位置",
                 "第 4 步 / 4：安装",
                 "安装完成"
             };
@@ -667,7 +757,8 @@ namespace HWvrglassSetup
             {
                 btnNext.Text = "下一步 >";
                 btnBack.Text = "< 上一步";
-                RunCheck();
+                if (!pathsInited) DetectAndFill(true);
+                UpdatePathState();
             }
             if (n == 2)
             {
@@ -689,11 +780,7 @@ namespace HWvrglassSetup
 
         void OnBack(object sender, EventArgs e)
         {
-            if (step == 1)
-            {
-                if (checkOk) SetStep(0);
-                else RunCheck();
-            }
+            if (step == 1) SetStep(0);
             else if (step == 2) SetStep(1);
         }
 
@@ -701,7 +788,7 @@ namespace HWvrglassSetup
         {
             if (Environment.GetEnvironmentVariable("HWRX_SETUP_TRACE") == "1")
             {
-                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-trace.txt"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n"); } catch { }
+                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-trace.txt"), DateTime.Now.ToString("HHmmss.fff") + " " + s + "\r\n"); } catch { }
             }
         }
 
@@ -715,62 +802,130 @@ namespace HWvrglassSetup
         {
             Trace("next click step=" + step);
             if (step == 0) SetStep(1);
-            else if (step == 1) { if (checkOk) SetStep(2); }
+            else if (step == 1)
+            {
+                UpdatePathState();
+                if (AllPathsValid()) SetStep(2);
+            }
             else if (step == 2) StartInstallFlow();
             else if (step == 4) Close();
         }
 
-        // ------------------------------------------------------------ check
-        void RunCheck()
+        // ------------------------------------------------------------ paths page
+        void DetectAndFill(bool overwrite)
         {
-            lv.Items.Clear();
-            lblChecking.Text = "正在检查运行环境...";
-            lblCheckResult.Text = "";
-            btnNext.Enabled = false;
-            btnBack.Text = "< 上一步";
+            lblCheckIntro.Text = "正在检测已安装的组件...";
             Application.DoEvents();
-
             env = new EnvInfo();
-            List<CheckResult> res;
-            try { res = EnvCheck.Run(env); }
-            catch (Exception ex)
+            try { EnvCheck.Run(env); }
+            catch { }
+            string[] dirs = new string[] { env.AssistantDir, env.SteamDir, env.SteamVrDir, env.DofDir };
+            bool[] ok = new bool[] { env.AssistantOk, env.SteamOk, env.SteamVrOk, env.DofOk };
+            for (int i = 0; i < 4; i++)
             {
-                MessageBox.Show(this, "环境检查出错：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                detected[i] = ok[i];
+                if (ok[i] && (overwrite || rowTxt[i].Text.Trim().Length == 0))
+                    rowTxt[i].Text = dirs[i] ?? "";
             }
+            pathsInited = true;
+            int n = 0;
+            for (int i = 0; i < 4; i++) if (detected[i]) n++;
+            lblCheckIntro.Text = "已自动检测到 " + n + " / 4 项。已安装的已填好路径，未检测到的请点「浏览」手动选择：";
+            UpdatePathState();
+        }
 
-            checkOk = true;
-            List<string> missing = new List<string>();
-            foreach (CheckResult r in res)
+        void OnPathEdited(int idx)
+        {
+            if (!pathsInited) return;
+            UpdatePathState();
+        }
+
+        void BrowseRow(int idx)
+        {
+            using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                ListViewItem it = new ListViewItem(r.Name);
-                it.SubItems.Add(r.Ok ? "已安装" : "未安装");
-                it.SubItems.Add(r.Detail);
-                it.ForeColor = r.Ok ? Color.FromArgb(0x16, 0x6A, 0x45) : Color.FromArgb(0xB4, 0x23, 0x18);
-                lv.Items.Add(it);
-                if (!r.Ok) { checkOk = false; missing.Add(r.Name); }
+                d.Description = "选择「" + PathCheck.RowNames[idx] + "」的安装目录（允许在资源管理器中浏览）";
+                d.ShowNewFolderButton = false;
+                try { d.SelectedPath = rowTxt[idx].Text.Trim(); } catch { }
+                if (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    rowTxt[idx].Text = d.SelectedPath;
+                    UpdatePathState();
+                }
             }
-            lblChecking.Text = checkOk ? "环境检查通过，可以继续安装。" : "环境检查未通过。";
-            if (checkOk)
+        }
+
+        bool AllPathsValid()
+        {
+            for (int i = 0; i < 4; i++)
+                if (PathCheck.Validate(i, rowTxt[i].Text) != null) return false;
+            return true;
+        }
+
+        void UpdatePathState()
+        {
+            bool all = true;
+            string firstErr = "";
+            for (int i = 0; i < 4; i++)
+            {
+                string err = PathCheck.Validate(i, rowTxt[i].Text);
+                string suffix;
+                Color c;
+                if (err == null && detected[i] && PathCheck.Normalize(rowTxt[i].Text).Equals(PathCheck.Normalize(DetectedDir(i)), StringComparison.OrdinalIgnoreCase))
+                {
+                    suffix = "（已自动检测到）"; c = Color.FromArgb(0x16, 0x6A, 0x45);
+                }
+                else if (err == null)
+                {
+                    suffix = "（已确认）"; c = Color.FromArgb(0x16, 0x6A, 0x45);
+                }
+                else
+                {
+                    all = false;
+                    suffix = (rowTxt[i].Text.Trim().Length == 0) ? "（未检测到，请手动填写路径）" : "（" + err + "）";
+                    c = Color.FromArgb(0xB4, 0x23, 0x18);
+                    if (firstErr.Length == 0) firstErr = (i + 1) + ". " + PathCheck.RowNames[i] + "：" + err;
+                }
+                rowLbl[i].Text = (i + 1) + ". " + PathCheck.RowNames[i] + suffix;
+                rowLbl[i].ForeColor = c;
+            }
+            if (all)
             {
                 lblCheckResult.ForeColor = Color.FromArgb(0x16, 0x6A, 0x45);
-                lblCheckResult.Text = "4 项组件均已检测到。点击「下一步」选择安装位置。";
-                btnNext.Enabled = true;
+                lblCheckResult.Text = "四项路径均已确认，可以点击「下一步」选择运行时安装位置。";
             }
             else
             {
                 lblCheckResult.ForeColor = Color.FromArgb(0xB4, 0x23, 0x18);
-                lblCheckResult.Text = "缺少以下组件：" + string.Join("、", missing.ToArray()) +
-                    "。\r\n请先安装（官方助手安装后建议启动一次），然后点「重新检测」；否则请退出安装。";
-                btnNext.Enabled = false;
-                btnBack.Text = "重新检测";
+                lblCheckResult.Text = "请补全或修正路径后才能继续：\r\n" + firstErr;
             }
-            FocusPrimary();
+            btnNext.Enabled = all;
+            if (step == 1 && !all) FocusPrimary();
+        }
+
+        string DetectedDir(int i)
+        {
+            switch (i)
+            {
+                case 0: return env.AssistantDir ?? "";
+                case 1: return env.SteamDir ?? "";
+                case 2: return env.SteamVrDir ?? "";
+                default: return env.DofDir ?? "";
+            }
         }
 
         // ------------------------------------------------------------ install
         void StartInstallFlow()
         {
+            for (int i = 0; i < 4; i++)
+            {
+                string err = PathCheck.Validate(i, rowTxt[i].Text);
+                if (err != null)
+                {
+                    MessageBox.Show(this, "第 " + (i + 1) + " 项「" + PathCheck.RowNames[i] + "」路径无效：" + err, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
             string p = txtPath.Text.Trim().Trim('"');
             if (p.Length == 0)
             {
@@ -879,19 +1034,30 @@ namespace HWvrglassSetup
                     }
                 }
 
-                // 让运行时在本机任意位置都能找到官方 Hmd.dll
+                // 写入用户确认的组件路径：run_runtime.ps1 读取 assistant_dir.txt 找 Hmd.dll
+                string assistantDir = PathCheck.Normalize(rowTxt[0].Text);
+                string steamDir = PathCheck.Normalize(rowTxt[1].Text);
+                string steamVrDir = PathCheck.Normalize(rowTxt[2].Text);
+                string dofDir = PathCheck.Normalize(rowTxt[3].Text);
                 lblStatus.Text = "正在写入环境配置...";
                 Application.DoEvents();
-                File.WriteAllText(Path.Combine(target, "assistant_dir.txt"), env.AssistantDir ?? "", new UTF8Encoding(false));
+                UTF8Encoding utf8 = new UTF8Encoding(false);
+                File.WriteAllText(Path.Combine(target, "assistant_dir.txt"), assistantDir, utf8);
+                File.WriteAllText(Path.Combine(target, "env_paths.txt"),
+                    "assistant=" + assistantDir + "\r\n" +
+                    "steam=" + steamDir + "\r\n" +
+                    "steamvr=" + steamVrDir + "\r\n" +
+                    "6dof=" + dofDir + "\r\n", utf8);
 
                 // 桌面 / 开始菜单快捷方式：VRGlass 助手
                 lblStatus.Text = "正在创建快捷方式...";
                 Application.DoEvents();
+                string assistantExe = Path.Combine(assistantDir, "HwPCVRAssistant.exe");
                 string switchExe = Path.Combine(target, @"tools\hwrx-switch.exe");
                 string workDir = Path.Combine(target, "tools");
-                string args = "--launch --target HwPCVRAssistant.exe --assistant \"" + (env.AssistantExe ?? "") +
+                string args = "--launch --target HwPCVRAssistant.exe --assistant \"" + assistantExe +
                     "\" --anchor sidebar --btn-x 16 --btn-y 397 --btn-w 193 --btn-h 34 --bg 090908 --fg E6E7EA --hot 141A2E";
-                string icon = (env.AssistantExe ?? "") + ",0";
+                string icon = assistantExe + ",0";
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
                 string errors = "";
@@ -903,9 +1069,9 @@ namespace HWvrglassSetup
                 pb.Value = 100;
                 lblDone.Text =
                     "安装位置：\r\n  " + target + "\r\n\r\n" +
-                    "已创建快捷方式「VRGlass 助手」：\r\n  · 桌面\r\n  · 开始菜单\r\n" +
-                    "（打开后先启动华为官方助手，并在侧栏附带 OpenXR 切换按钮）\r\n\r\n" +
-                    "使用说明见安装目录下的 README.txt；验证记录见 VERIFICATION.txt。\r\n\r\n" +
+                    "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n" +
+                    "  · 桌面\r\n  · 开始菜单\r\n\r\n" +
+                    "使用说明见安装目录 README.txt；验证记录见 VERIFICATION.txt。\r\n" +
                     "安装包里的文件已全部释放到安装目录，setup.exe 和同目录 README.txt 不再需要，可以手动删除。" +
                     (errors.Length > 0 ? "\r\n\r\n注意：\r\n" + errors : "");
                 SetStep(4);
@@ -920,6 +1086,19 @@ namespace HWvrglassSetup
 
     static class Program
     {
+        static string WriteEnvFiles(string target, EnvInfo env)
+        {
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            string ad = env.AssistantDir ?? "";
+            File.WriteAllText(Path.Combine(target, "assistant_dir.txt"), ad, utf8);
+            File.WriteAllText(Path.Combine(target, "env_paths.txt"),
+                "assistant=" + ad + "\r\n" +
+                "steam=" + (env.SteamDir ?? "") + "\r\n" +
+                "steamvr=" + (env.SteamVrDir ?? "") + "\r\n" +
+                "6dof=" + (env.DofDir ?? "") + "\r\n", utf8);
+            return Path.Combine(ad, "HwPCVRAssistant.exe");
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -971,14 +1150,14 @@ namespace HWvrglassSetup
                             }
                         }
                     }
-                    File.WriteAllText(Path.Combine(target, "assistant_dir.txt"), env.AssistantDir ?? "", new UTF8Encoding(false));
+                    string assistantExe = WriteEnvFiles(target, env);
                     if (shortcuts)
                     {
                         string switchExe = Path.Combine(target, @"tools\hwrx-switch.exe");
                         string workDir = Path.Combine(target, "tools");
-                        string sargs = "--launch --target HwPCVRAssistant.exe --assistant \"" + (env.AssistantExe ?? "") +
+                        string sargs = "--launch --target HwPCVRAssistant.exe --assistant \"" + assistantExe +
                             "\" --anchor sidebar --btn-x 16 --btn-y 397 --btn-w 193 --btn-h 34 --bg 090908 --fg E6E7EA --hot 141A2E";
-                        string icon = (env.AssistantExe ?? "") + ",0";
+                        string icon = assistantExe + ",0";
                         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                         string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
                         Shortcuts.Create(Path.Combine(desktop, "VRGlass 助手.lnk"), switchExe, sargs, workDir, icon, "VRGlass 助手");

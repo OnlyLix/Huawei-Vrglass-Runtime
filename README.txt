@@ -310,12 +310,14 @@
       例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.0 D:\VRGLASS_Release\HWvrglass-Runtime-V1.0-Setup\HWvrglass-Runtime-Setup-V1.0.exe
 
   脚本把 Release 目录打成 zip 嵌入 exe 作为资源，并带上 installer\README.txt。
-  安装向导行为：中文四步向导；自动检测华为官方助手 / Steam / SteamVR /
-  HUAWEI VR Glass 6DoF Driver，缺任一项报错并阻止继续；默认安装到
-  %LOCALAPPDATA%\Programs\HWvrglass-Runtime（可浏览更改，免管理员）；释放
-  全部文件、写入 assistant_dir.txt，并在桌面和开始菜单创建「VRGlass 助手」
-  快捷方式（hwrx-switch --launch，先启动官方助手，侧栏附带 OpenXR 切换按钮）。
-  另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] 用于自动测试。
+  安装向导行为：中文四步向导；首屏为声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
+  第 2 步自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动并把路径从上到下排列，
+  已检测到的自动填好，未检测到的由用户浏览资源管理器手动指定，逐项校验通过才能下一步
+  （缺项不再直接报错退出）；第 3 步默认安装到 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
+  （可浏览更改，免管理员）；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，
+  并在桌面和开始菜单创建「VRGlass 助手」快捷方式（hwrx-switch --launch，先启动官方助手，
+  侧栏附带 OpenXR 切换按钮）。另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts]
+  用于自动测试（静默模式仍要求四项均已自动检测到）。
 
   当前 Release 附件（GitHub Releases 页面 V1.0）：
     · HWvrglass-Runtime-Setup-V1.0.exe    单文件安装向导（推荐）

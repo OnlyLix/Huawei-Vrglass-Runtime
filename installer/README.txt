@@ -5,36 +5,30 @@ HWvrglass Runtime V1.0 安装说明
   HWvrglass-Runtime-Setup-V1.0.exe   安装程序（自带全部运行时文件）
   README.txt                         本说明
 
-一、安装前请先装好以下组件
-  1. 华为官方助手（HwPCVR Assistant）
-  2. Steam
-  3. SteamVR
-  4. HUAWEI VR Glass 6DoF Driver（6DoF 驱动，装在 Steam 库中）
-  安装向导会自动搜索这四项（注册表 + 标准路径 + Steam 库目录），
-  缺任意一项都会报错并阻止继续，请补装后再运行。
+一、安装向导流程（中文，四步）
+  1. 欢迎与声明页：说明项目为非盈利开源项目、与华为无关、不包含官方文件，并给出作者与 GitHub 地址。
+  2. 检测并确认组件路径页：自动检测以下四项，从上到下依次排列；
+     已检测到的自动填好路径，未检测到的需要手动填写（点「浏览」在资源管理器中选目录）：
+       1) 华为官方助手（目录需含 HwPCVRAssistant.exe 与 Hmd.dll）
+       2) Steam（目录需含 steam.exe）
+       3) SteamVR（目录需含 bin\win64\vrserver.exe）
+       4) HUAWEI VR Glass 6DoF Driver（目录需含 bin\win64\VR6DOF.dll 与 driver.vrdrivermanifest）
+     路径会逐项校验，四项全部有效后「下一步」才可用；也可点「重新检测」重跑自动检测。
+  3. 运行时安装位置页：默认 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
+     （即 C:\Users\<用户名>\AppData\Local\Programs\HWvrglass-Runtime），可点「浏览」更改；
+     默认位置不需要管理员权限。
+  4. 点「安装」释放全部文件并创建快捷方式，完成后点「完成」。
+     桌面和开始菜单都会生成「VRGlass 助手」快捷方式：打开后先启动华为官方助手，并在侧栏附带 OpenXR 切换按钮。
 
-二、安装步骤
-  1. 双击 HWvrglass-Runtime-Setup-V1.0.exe。
-  2. 欢迎页点「下一步」，向导自动检查四项组件：
-       - 全部通过 → 可点「下一步」；
-       - 有缺项   → 列出缺什么，「下一步」不可用，补装后点「重新检测」。
-  3. 选择安装位置：默认 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
-     （即 C:\Users\<用户名>\AppData\Local\Programs\HWvrglass-Runtime），
-     可点「浏览」更改。默认位置不需要管理员权限。
-  4. 点「安装」，自动释放全部文件并创建快捷方式，几秒完成。
-  5. 完成后点「完成」。向导会在以下位置创建「VRGlass 助手」快捷方式：
-       - 桌面
-       - 开始菜单
-     双击「VRGlass 助手」会先启动华为官方助手，并在侧栏附带 OpenXR 切换按钮。
-
-三、安装完成后
-  · 安装包里的文件已全部释放到安装目录，本目录（setup.exe 和 README.txt）
-    不再需要，可以直接删除。
+二、安装之后
+  · 安装目录会写入 assistant_dir.txt 与 env_paths.txt（记录的正是你在第 2 步确认的路径）。
+  · 安装包里的文件已全部释放到安装目录，本目录（setup.exe 和 README.txt）不再需要，可以直接删除。
   · 运行时使用说明见安装目录下的 README.txt，验证记录见 VERIFICATION.txt。
   · 如需卸载：删除安装目录，再删除桌面和开始菜单的「VRGlass 助手」快捷方式即可。
 
-四、注意事项
-  · 本项目是社区非官方项目，不包含华为官方驱动和官方助手。
+三、注意事项
+  · 本项目是社区非官方非盈利项目，不包含华为官方驱动和官方助手。
+  · 如果之后移动了官方助手的位置，重新运行一遍安装向导覆盖安装即可更新快捷方式。
   · 6DoF 套件热插拔暂不支持：从 3DoF 换回 6DoF 需要重连官方助手。
   · 面板点亮（hwrx-light / hwrx-pcmode）有概率失败，失败时重连官方助手恢复。
   · 系统 OpenXR 运行时注册请使用安装目录下的 install-openxr.ps1（需管理员）。

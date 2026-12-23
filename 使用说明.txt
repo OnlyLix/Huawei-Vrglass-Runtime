@@ -15,10 +15,12 @@
 
 **方式 A：安装向导（推荐）**
 
-1. 先装好：华为官方助手、Steam、SteamVR、HUAWEI VR Glass 6DoF Driver（缺一项向导会报错退出）。
-2. 双击 `HWvrglass-Runtime-Setup-V1.0.exe`，按向导走：下一步 → 自动检查 → 选安装位置
-   （默认 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`，可浏览更改）→ 安装 → 完成。
-3. 桌面和开始菜单会生成「VRGlass 助手」快捷方式：打开后先启动官方助手，侧栏附带 OpenXR 切换按钮。
+1. 准备好：华为官方助手、Steam、SteamVR、HUAWEI VR Glass 6DoF Driver（未装的也可稍后在向导里手动指定目录）。
+2. 双击 `HWvrglass-Runtime-Setup-V1.0.exe`，按向导走：
+   欢迎与声明 → 检测并确认组件路径（四项从上到下排列，已装好的自动填好，未检测到的点「浏览」手动选目录，
+   全部有效才能下一步）→ 运行时安装位置（默认 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`，可改）
+   → 安装 → 完成。
+3. 桌面和开始菜单都会生成「VRGlass 助手」快捷方式：打开后先启动官方助手，侧栏附带 OpenXR 切换按钮。
 4. 安装包（setup.exe 和同目录 README.txt）用完后可直接删除。
 
 **方式 B：手动解压**
@@ -26,7 +28,7 @@
 把 `HWvrglass-Runtime-V1.0.zip` 解压到任意目录（路径尽量不含中文或特殊符号），不要解压进官方助手目录。
 此时启动脚本会按系统标准路径 / 注册表信息自动定位官方助手。
 
-两种方式的目录结构相同（安装方式 A 额外多一个 `assistant_dir.txt`，记录官方助手目录）：
+两种方式的目录结构相同（安装方式 A 额外多 `assistant_dir.txt` 和 `env_paths.txt`，记录向导中确认的组件路径）：
 
 ```text
 HWvrglass-Runtime-V1.0/

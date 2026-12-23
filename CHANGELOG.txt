@@ -20,7 +20,7 @@
 - 补全第三方许可文本与 `THIRD_PARTY_NOTICES.txt`。
 - 发布包不含官方助手/驱动、SteamVR 文件、日志、个人配置或旧备份。
 - 公开中文文档：`README.txt`（项目主页）、`使用说明.txt`、`验证记录.txt` + `验证证据/`、`CHANGELOG.txt`。
-- 单文件安装向导 `HWvrglass-Runtime-Setup-V1.0.exe`：中文四步向导；自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动，缺项报错中止；默认装到 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`（可改）；桌面与开始菜单创建「VRGlass 助手」快捷方式（hwrx-switch --launch + 侧栏 OpenXR 按钮）；`run_runtime.ps1` 读取 `assistant_dir.txt` 定位本机任意位置的官方助手。
+- 单文件安装向导 `HWvrglass-Runtime-Setup-V1.0.exe`：中文四步向导；首页含非盈利/非官方声明、作者与 GitHub 地址；自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动，四项路径从上到下排列（已检测自动填好，未检测到的手动浏览选择，全部有效才能继续）；默认装到 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`（可改）；桌面与开始菜单创建「VRGlass 助手」快捷方式（hwrx-switch --launch + 侧栏 OpenXR 按钮）；写入 `assistant_dir.txt` 与 `env_paths.txt`，`run_runtime.ps1` 据此定位官方助手 `Hmd.dll`。
 
 ### 说明
 
