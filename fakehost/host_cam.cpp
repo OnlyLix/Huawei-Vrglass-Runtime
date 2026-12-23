@@ -14,6 +14,20 @@
 
 #include "host_cam.h"
 
+// Path of a probe artefact next to this exe (runtime folder), never the dev tree.
+static void
+cam_out_path(const char *leaf, char *out, size_t cap)
+{
+	char exe[MAX_PATH] = {0};
+	char *slash;
+	if (GetModuleFileNameA(NULL, exe, MAX_PATH) != 0 && (slash = strrchr(exe, '\\')) != NULL) {
+		slash[1] = 0;
+		snprintf(out, cap, "%s%s", exe, leaf);
+	} else {
+		snprintf(out, cap, "%s", leaf);
+	}
+}
+
 static void
 camlog(const char *fmt, ...)
 {
@@ -23,7 +37,9 @@ camlog(const char *fmt, ...)
 	vsnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
 	host_cam_logf("%s", buf);
-	FILE *f = fopen("D:\\huawei\\monado\\fakehost\\cam_probe.log", "a");
+	char lp[MAX_PATH + 32];
+	cam_out_path("cam_probe.log", lp, sizeof(lp));
+	FILE *f = fopen(lp, "a");
 	if (f) {
 		fprintf(f, "%s\n", buf);
 		fclose(f);
@@ -175,8 +191,11 @@ host_cam_probe(const std::vector<HostCamDev> &devs)
 			if (got == 10 && fr->m_pImageData) {
 				int w = (int)fr->m_nWidth, h = (int)fr->m_nHeight;
 				const unsigned char *p = (const unsigned char *)(uintptr_t)fr->m_pImageData;
-				cam_write_bmp("D:\\huawei\\monado\\fakehost\\cam_frame.bmp", p, w, h);
-				FILE *rf = fopen("D:\\huawei\\monado\\fakehost\\cam_frame.raw", "wb");
+				char bmpPath[MAX_PATH + 32], rawPath[MAX_PATH + 32];
+				cam_out_path("cam_frame.bmp", bmpPath, sizeof(bmpPath));
+				cam_out_path("cam_frame.raw", rawPath, sizeof(rawPath));
+				cam_write_bmp(bmpPath, p, w, h);
+				FILE *rf = fopen(rawPath, "wb");
 				if (rf) {
 					fwrite(p, 1, fr->m_nImageDataSize ? fr->m_nImageDataSize : (size_t)w * h * 3,
 					       rf);

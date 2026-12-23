@@ -177,6 +177,28 @@ if (-not $panel.Present -or $panel.Tech -ne 10) {
 	}
 }
 
+# Component locations written by the installer (env_paths.txt at the runtime
+# root): assistant=<官方助手目录> 6dof=<6DoF 驱动目录> steamvr=<SteamVR 目录>.
+# The dev tree does not have this file; every lookup below still falls back to
+# the official folder bundled in the package when it is absent.
+$envPaths = @{}
+$epFile = Join-Path $M 'env_paths.txt'
+if (Test-Path -LiteralPath $epFile) {
+	foreach ($line in (Get-Content -LiteralPath $epFile -Encoding UTF8)) {
+		$i = $line.IndexOf('=')
+		if ($i -gt 0) {
+			$k = $line.Substring(0, $i).Trim()
+			$v = $line.Substring($i + 1).Trim()
+			if ($k -and $v) { $envPaths[$k] = $v }
+		}
+	}
+}
+$epAssistant = $envPaths['assistant']
+$epSixDof = $envPaths['6dof']
+if ($epSixDof -and -not $env:HWRX_6DOF_DIR) { $env:HWRX_6DOF_DIR = $epSixDof }
+Write-Guard ("env_paths: assistant={0} 6dof={1} steamvr={2}" -f `
+	$epAssistant, $epSixDof, $envPaths['steamvr'])
+
 # Light the glasses. The official assistant runs DisableDirectMode() when it
 # closes, which puts the panel back into direct mode: DISPLAY2 stays as a
 # monitor object but the panel is dark, and no HID command can undo it on this
@@ -201,6 +223,12 @@ if (Test-Path $pcmode) {
 				(Join-Path $ad 'steamVRDriver\huaweiVR\bin\win64\Hmd.dll')
 			) + $hmdCandidates
 		}
+	}
+	if ($epAssistant) {
+		$hmdCandidates = @(
+			(Join-Path $epAssistant 'pcCastScreen\Hmd.dll'),
+			(Join-Path $epAssistant 'steamVRDriver\huaweiVR\bin\win64\Hmd.dll')
+		) + $hmdCandidates
 	}
 	foreach ($b in Get-ProgramBases) {
 		$hmdCandidates += @(
@@ -312,6 +340,15 @@ if (-not $env:HWRX_HMD_DIR) {
 		(Join-Path $M 'official\pcCastScreen'),
 		(Join-Path $M 'official\HwPCVR Assistant\pcCastScreen')
 	)
+	if ($epSixDof) {
+		$hdCandidates = @((Join-Path $epSixDof 'bin\win64')) + $hdCandidates
+	}
+	if ($epAssistant) {
+		$hdCandidates = @(
+			(Join-Path $epAssistant 'pcCastScreen'),
+			(Join-Path $epAssistant 'steamVRDriver\huaweiVR\bin\win64')
+		) + $hdCandidates
+	}
 	$adFile = Join-Path $M 'assistant_dir.txt'
 	if (Test-Path -LiteralPath $adFile) {
 		$ad = (Get-Content -LiteralPath $adFile -Encoding UTF8 -TotalCount 1)

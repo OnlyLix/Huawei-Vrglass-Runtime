@@ -1066,11 +1066,17 @@ namespace HWvrglassSetup
                 try { Shortcuts.Create(Path.Combine(programs, "VRGlass 助手.lnk"), switchExe, args, workDir, icon, "VRGlass 助手"); }
                 catch (Exception ex) { errors += "开始菜单快捷方式创建失败：" + ex.Message + "\r\n"; }
 
+                lblStatus.Text = "正在配置 OpenXR 运行时与卸载程序...";
+                Application.DoEvents();
+                errors += Setup.PostInstall(target);
+
                 pb.Value = 100;
                 lblDone.Text =
                     "安装位置：\r\n  " + target + "\r\n\r\n" +
                     "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n" +
                     "  · 桌面\r\n  · 开始菜单\r\n\r\n" +
+                    "已将本运行时设为系统 OpenXR 运行时；需要卸载时运行安装目录里的 uninstall.exe，\r\n" +
+                    "它会停止运行时、恢复原 OpenXR 设置并删除本安装目录。\r\n" +
                     "使用说明见仓库 README.txt。\r\n" +
                     "安装包里的文件已全部释放到安装目录，setup.exe 和同目录 README.txt 不再需要，可以手动删除。" +
                     (errors.Length > 0 ? "\r\n\r\n注意：\r\n" + errors : "");
@@ -1081,6 +1087,140 @@ namespace HWvrglassSetup
                 MessageBox.Show(this, "安装失败：\r\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 SetStep(2);
             }
+        }
+    }
+
+    // Shared post-install work: register the elevated OpenXR switch task, make the
+    // installed copy the active runtime, and put <target>\tools (holds
+    // openxr_loader.dll) on the user PATH so external-loader games find it.
+    public static class Setup
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+
+        public static bool IsAdmin()
+        {
+            try
+            {
+                System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                System.Security.Principal.WindowsPrincipal p = new System.Security.Principal.WindowsPrincipal(id);
+                return p.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
+            catch { return false; }
+        }
+
+        static string PsExe()
+        {
+            string p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"System32\WindowsPowerShell\v1.0\powershell.exe");
+            return File.Exists(p) ? p : "powershell.exe";
+        }
+
+        public static int RunHidden(string file, string args, int timeoutMs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(file, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    // drain both pipes so the child can never block on a full buffer
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return -1;
+                    }
+                    return p.ExitCode;
+                }
+            }
+            catch { return -2; }
+        }
+
+        static void BroadcastEnv()
+        {
+            try { UIntPtr r; SendMessageTimeout((IntPtr)0xffff, 0x1A, UIntPtr.Zero, "Environment", 2, 5000, out r); }
+            catch { }
+        }
+
+        static bool SamePath(string a, string b)
+        {
+            return string.Equals((a ?? "").Trim().Trim('"').TrimEnd('\\'), (b ?? "").Trim().Trim('"').TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void AddUserPath(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Environment", true))
+            {
+                if (k == null) return;
+                string cur = (k.GetValue("Path", "", RegistryValueOptions.DoNotExpandEnvironmentNames) as string) ?? "";
+                string[] parts = cur.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                bool have = false;
+                foreach (string x in parts) if (SamePath(x, dir)) have = true;
+                if (!have)
+                {
+                    string add = dir.TrimEnd('\\');
+                    string nv = parts.Length > 0 ? (cur.TrimEnd(';') + ";" + add) : add;
+                    k.SetValue("Path", nv, RegistryValueKind.ExpandString);
+                }
+            }
+            string penv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            bool inProc = false;
+            foreach (string x in penv.Split(';')) if (SamePath(x, dir)) inProc = true;
+            if (!inProc) Environment.SetEnvironmentVariable("PATH", penv.TrimEnd(';') + ";" + dir.TrimEnd('\\'));
+            BroadcastEnv();
+        }
+
+        public static void RemoveUserPath(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Environment", true))
+            {
+                if (k != null)
+                {
+                    string cur = (k.GetValue("Path", "", RegistryValueOptions.DoNotExpandEnvironmentNames) as string) ?? "";
+                    string[] parts = cur.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                    List<string> keep = new List<string>();
+                    bool changed = false;
+                    foreach (string x in parts)
+                    {
+                        if (SamePath(x, dir)) { changed = true; continue; }
+                        keep.Add(x);
+                    }
+                    if (changed) k.SetValue("Path", string.Join(";", keep.ToArray()), RegistryValueKind.ExpandString);
+                }
+            }
+            BroadcastEnv();
+        }
+
+        // Returns "" on success, otherwise a description of what failed (never throws).
+        public static string PostInstall(string target)
+        {
+            StringBuilder err = new StringBuilder();
+            string tools = Path.Combine(target, "tools");
+            string ps = PsExe();
+            string reg = Path.Combine(tools, "register-openxr-task.ps1");
+            if (File.Exists(reg))
+            {
+                int rc = RunHidden(ps, "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + reg + "\"", 60000);
+                if (rc != 0) err.AppendLine("注册 OpenXR 切换任务失败（返回 " + rc + "）");
+            }
+            else err.AppendLine("缺少 tools\\register-openxr-task.ps1");
+            string inst = Path.Combine(target, "install-openxr.ps1");
+            if (File.Exists(inst))
+            {
+                int rc = RunHidden(ps, "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + inst + "\"", 60000);
+                if (rc != 0) err.AppendLine("设置 OpenXR 运行时失败（返回 " + rc + "）");
+            }
+            else err.AppendLine("缺少 install-openxr.ps1");
+            try { AddUserPath(tools); }
+            catch (Exception ex) { err.AppendLine("写入 PATH 失败：" + ex.Message); }
+            return err.ToString();
         }
     }
 
@@ -1123,7 +1263,17 @@ namespace HWvrglassSetup
             if (args.Length >= 2 && args[0] == "--install")
             {
                 bool shortcuts = true;
-                for (int i = 0; i < args.Length; i++) if (args[i] == "--no-shortcuts") shortcuts = false;
+                bool system = true;
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (args[i] == "--no-shortcuts") shortcuts = false;
+                    if (args[i] == "--no-system") system = false;
+                }
+                if (system && !Setup.IsAdmin())
+                {
+                    // need admin to set the OpenXR runtime / register the switch task
+                    return RelaunchElevated(JoinArgs(args, 1), true);
+                }
                 EnvInfo env = new EnvInfo();
                 List<CheckResult> res = EnvCheck.Run(env);
                 foreach (CheckResult r in res) if (!r.Ok) return 2;
@@ -1163,6 +1313,12 @@ namespace HWvrglassSetup
                         Shortcuts.Create(Path.Combine(desktop, "VRGlass 助手.lnk"), switchExe, sargs, workDir, icon, "VRGlass 助手");
                         Shortcuts.Create(Path.Combine(programs, "VRGlass 助手.lnk"), switchExe, sargs, workDir, icon, "VRGlass 助手");
                     }
+                    if (system)
+                    {
+                        string perr = Setup.PostInstall(target);
+                        if (perr.Length > 0)
+                            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-postinstall.txt"), perr); } catch { }
+                    }
                     return 0;
                 }
                 catch (Exception ex)
@@ -1170,6 +1326,14 @@ namespace HWvrglassSetup
                     try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-error.txt"), ex.ToString()); } catch { }
                     return 4;
                 }
+            }
+
+            if (!Setup.IsAdmin())
+            {
+                // Writing the machine OpenXR runtime and the switch task needs admin.
+                int rc = RelaunchElevated(JoinArgs(args, 0), false);
+                if (rc != 0) MessageBox.Show("需要管理员权限才能继续安装，已退出。", "HWvrglass Runtime 安装向导", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return rc;
             }
 
             Application.EnableVisualStyles();
@@ -1186,6 +1350,42 @@ namespace HWvrglassSetup
             };
             Application.Run(new InstallerForm());
             return 0;
+        }
+
+        static string JoinArgs(string[] args, int from)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = from; i < args.Length; i++)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                string a = args[i] ?? "";
+                if (a.Length == 0 || a.IndexOf(' ') >= 0 || a.IndexOf('"') >= 0)
+                    sb.Append('"').Append(a.Replace("\"", "\\\"")).Append('"');
+                else sb.Append(a);
+            }
+            return sb.ToString();
+        }
+
+        // Start a copy of this exe with the "runas" verb (UAC prompt). Waits for
+        // it when wait == true. Returns the child exit code, or 0 when wait is
+        // false and the child started, or -1 if the user refused / start failed.
+        static int RelaunchElevated(string argLine, bool wait)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, argLine ?? "");
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process p = Process.Start(psi);
+                if (p == null) return -1;
+                if (wait)
+                {
+                    p.WaitForExit();
+                    return p.ExitCode;
+                }
+                return 0;
+            }
+            catch { return -1; }
         }
     }
 }

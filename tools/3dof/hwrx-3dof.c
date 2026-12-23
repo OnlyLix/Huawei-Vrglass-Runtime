@@ -91,6 +91,68 @@ struct hmd_api
 	bool (*get_hwvr_6dof_pose)(void *);
 };
 
+/* Installed copy fallback: the installer writes env_paths.txt / assistant_dir.txt
+ * next to the exe's parent folder. Resolve Hmd.dll's folder from them instead of
+ * assuming the dev machine path. */
+static bool
+resolve_hmd_dir(char *out, size_t cap)
+{
+	char exe[MAX_PATH] = {0};
+	char dir[MAX_PATH] = {0};
+	if (GetModuleFileNameA(NULL, exe, sizeof(exe)) == 0) return false;
+	snprintf(dir, sizeof(dir), "%s", exe);
+	char *s = strrchr(dir, '\\');
+	if (s != NULL && s > dir + 2) *s = 0; else return false;
+	for (int up = 0; up < 4; up++) {
+		char path[MAX_PATH + 64];
+		FILE *f = NULL;
+		snprintf(path, sizeof(path), "%s\\assistant_dir.txt", dir);
+		if (fopen_s(&f, path, "rb") == 0 && f != NULL) {
+			char line[1024] = {0};
+			if (fgets(line, sizeof(line), f)) {
+				size_t e = strlen(line);
+				while (e > 0 && (line[e - 1] == '\r' || line[e - 1] == '\n')) line[--e] = 0;
+				char c1[MAX_PATH * 2], c2[MAX_PATH * 2];
+				snprintf(c1, sizeof(c1), "%s\\pcCastScreen", line);
+				snprintf(c2, sizeof(c2), "%s\\steamVRDriver\\huaweiVR\\bin\\win64", line);
+				char probe[MAX_PATH * 2 + 16];
+				snprintf(probe, sizeof(probe), "%s\\Hmd.dll", c1);
+				if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) { snprintf(out, cap, "%s", c1); fclose(f); return true; }
+				snprintf(probe, sizeof(probe), "%s\\Hmd.dll", c2);
+				if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) { snprintf(out, cap, "%s", c2); fclose(f); return true; }
+			}
+			fclose(f);
+		}
+		snprintf(path, sizeof(path), "%s\\env_paths.txt", dir);
+		if (fopen_s(&f, path, "rb") == 0 && f != NULL) {
+			char line[1024];
+			while (fgets(line, sizeof(line), f)) {
+				if (strncmp(line, "6dof=", 5) == 0) {
+					char c1[MAX_PATH * 2], probe[MAX_PATH * 2 + 16];
+					size_t e = strlen(line + 5);
+					while (e > 0 && (line[5 + e - 1] == '\r' || line[5 + e - 1] == '\n')) line[5 + --e] = 0;
+					snprintf(c1, sizeof(c1), "%s\\bin\\win64", line + 5);
+					snprintf(probe, sizeof(probe), "%s\\Hmd.dll", c1);
+					if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) { snprintf(out, cap, "%s", c1); fclose(f); return true; }
+				}
+			}
+			fclose(f);
+		}
+		char parent[MAX_PATH];
+		snprintf(parent, sizeof(parent), "%s", dir);
+		char *t = strrchr(parent, '\\');
+		if (t == NULL || t <= parent + 2) break;
+		*t = 0;
+		if (strcmp(parent, dir) == 0) break;
+		snprintf(dir, sizeof(dir), "%s", parent);
+	}
+	if (GetFileAttributesA(HMD_DIR_DEFAULT "\\Hmd.dll") != INVALID_FILE_ATTRIBUTES) {
+		snprintf(out, cap, "%s", HMD_DIR_DEFAULT);
+		return true;
+	}
+	return false;
+}
+
 static bool
 hmd_load(struct hmd_api *h, const char *dir_override)
 {
@@ -99,6 +161,10 @@ hmd_load(struct hmd_api *h, const char *dir_override)
 	const char *dirp = dir_override;
 	if (dirp == NULL || dirp[0] == '\0') {
 		dirp = getenv("HWRX_HMD_DIR");
+	}
+	if (dirp == NULL || dirp[0] == '\0') {
+		char resolved[MAX_PATH];
+		if (resolve_hmd_dir(resolved, sizeof(resolved))) dirp = resolved;
 	}
 	if (dirp == NULL || dirp[0] == '\0') {
 		dirp = HMD_DIR_DEFAULT;
@@ -679,6 +745,16 @@ main(int argc, char **argv)
 		return mode_selftest();
 	}
 	g_log = fopen(g_log_path, "w");
+	if (g_log == NULL) {
+		/* Installed copy on another drive: the dev log path does not exist,
+		 * write the log next to the exe instead. */
+		char exe[MAX_PATH] = {0};
+		char local[MAX_PATH + 32];
+		if (GetModuleFileNameA(NULL, exe, sizeof(exe)) != 0) {
+			char *s = strrchr(exe, '\\');
+			if (s != NULL) { s[1] = 0; snprintf(local, sizeof(local), "%shwrx-3dof.log", exe); g_log = fopen(local, "w"); }
+		}
+	}
 	if (g_log == NULL) {
 		g_log = stderr;
 	}

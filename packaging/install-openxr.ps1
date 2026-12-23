@@ -64,7 +64,8 @@ if (-not (Test-Path $key)) {
     New-Item -Path $key -Force | Out-Null
 }
 $cur = (Get-ItemProperty -Path $key -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime
-if (-not (Test-Path $backup)) {
+$curOurs = ($cur -and ($cur -match 'openxr_hwrx\.json$|openxr_monado-dev\.json$'))
+if (-not $curOurs -and -not (Test-Path $backup)) {
     Set-Content -Path $backup -Value ([string]$cur) -Encoding ascii
 }
 Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $manifest

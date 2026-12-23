@@ -140,7 +140,19 @@ probe_root(wchar_t *out, size_t cap)
 	}
 	for (int i = 0; i < 4; i++) {
 		wchar_t probe[700];
+		/* Dev build tree keeps build\openxr_monado-dev.json; an installed copy
+		 * carries runtime\openxr_hwrx.json (or at least the runtime binaries). */
 		swprintf_s(probe, _countof(probe), L"%ls\\build\\openxr_monado-dev.json", a);
+		if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
+			wcscpy_s(out, cap, a);
+			return 1;
+		}
+		swprintf_s(probe, _countof(probe), L"%ls\\runtime\\openxr_hwrx.json", a);
+		if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
+			wcscpy_s(out, cap, a);
+			return 1;
+		}
+		swprintf_s(probe, _countof(probe), L"%ls\\runtime\\monado-service.exe", a);
 		if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) {
 			wcscpy_s(out, cap, a);
 			return 1;
@@ -986,12 +998,162 @@ read_active_runtime(wchar_t *out, DWORD cap_bytes)
 	}
 }
 
+static int
+is_elevated(void)
+{
+	HANDLE tok = NULL;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+	TOKEN_ELEVATION te;
+	DWORD n = 0;
+	int yes = 0;
+	if (GetTokenInformation(tok, TokenElevation, &te, sizeof(te), &n) && te.TokenIsElevated) yes = 1;
+	CloseHandle(tok);
+	return yes;
+}
+
+/* Small UTF-8/ASCII text file -> wide string (trimmed). */
+static int
+read_text_w(const wchar_t *path, wchar_t *out, int cap)
+{
+	out[0] = 0;
+	FILE *f = _wfopen(path, L"rb");
+	if (f == NULL) return 0;
+	char buf[1024];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (buf[i] == '\r' || buf[i] == '\n') { buf[i] = 0; break; }
+	}
+	n = strlen(buf);
+	while (n > 0 && (buf[n - 1] == ' ' || buf[n - 1] == '\t')) buf[--n] = 0;
+	int wn = MultiByteToWideChar(CP_UTF8, 0, buf, -1, out, cap);
+	if (wn <= 1) { out[0] = 0; return 0; }
+	if (out[0] == 0xFEFF) memmove(out, out + 1, (size_t)wn * sizeof(wchar_t));
+	return out[0] != 0;
+}
+
+/* First line of <root>\assistant_dir.txt (written by the installer). */
+static int
+read_assistant_file(wchar_t *out, int cap)
+{
+	wchar_t path[600];
+	swprintf_s(path, _countof(path), L"%ls\\assistant_dir.txt", g_root);
+	return read_text_w(path, out, cap);
+}
+
+static int
+openxr_value_is_ours(const wchar_t *v)
+{
+	return v != NULL && v[0] != 0 &&
+	       (wcsstr(v, L"openxr_hwrx") != NULL || wcsstr(v, L"openxr_monado-dev") != NULL);
+}
+
+/* The manifest this tree provides: dev build tree keeps build\openxr_monado-dev.json,
+ * an installed copy runtime\openxr_hwrx.json (created from the dll when missing). */
+static int
+runtime_manifest_path(wchar_t *out, size_t cap)
+{
+	swprintf_s(out, cap, L"%ls\\build\\openxr_monado-dev.json", g_root);
+	if (file_exists(out)) return 1;
+	swprintf_s(out, cap, L"%ls\\runtime\\openxr_hwrx.json", g_root);
+	if (file_exists(out)) return 1;
+	wchar_t dll[600];
+	swprintf_s(dll, _countof(dll), L"%ls\\runtime\\openxr_monado.dll", g_root);
+	if (!file_exists(dll)) { out[0] = 0; return 0; }
+	FILE *f = _wfopen(out, L"wb");
+	if (f == NULL) { out[0] = 0; return 0; }
+	fputs("{\n    \"file_format_version\": \"1.0.0\",\n    \"runtime\": {\n"
+	      "        \"name\": \"Huawei XR (Monado)\",\n        \"library_path\": \"", f);
+	for (const wchar_t *p = dll; *p; p++) {
+		if (*p == L'\\') fputs("\\\\", f);
+		else if (*p == L'"') fputs("\\\"", f);
+		else {
+			char mb[8];
+			int n = WideCharToMultiByte(CP_UTF8, 0, p, 1, mb, sizeof(mb), NULL, NULL);
+			if (n > 0) fwrite(mb, 1, (size_t)n, f);
+		}
+	}
+	fputs("\"\n    }\n}\n", f);
+	fclose(f);
+	logline("openxr: wrote manifest %ls", out);
+	return 1;
+}
+
+/* What "steamvr" means on this machine: the value recorded before we took over
+ * (active-runtime-backup.txt), else the steamvr install from env_paths.txt,
+ * else empty (the value is removed). */
+static void
+steamvr_target(wchar_t *out, int cap)
+{
+	out[0] = 0;
+	wchar_t p[600], v[600];
+	swprintf_s(p, _countof(p), L"%ls\\active-runtime-backup.txt", g_root);
+	if (read_text_w(p, v, _countof(v)) && v[0] && !openxr_value_is_ours(v)) {
+		wcscpy_s(out, cap, v);
+		return;
+	}
+	swprintf_s(p, _countof(p), L"%ls\\env_paths.txt", g_root);
+	FILE *f = _wfopen(p, L"rb");
+	if (f != NULL) {
+		char line[1024];
+		while (fgets(line, sizeof(line), f)) {
+			if (strncmp(line, "steamvr=", 8) == 0) {
+				char *s = line + 8;
+				size_t e = strlen(s);
+				while (e > 0 && (s[e - 1] == '\r' || s[e - 1] == '\n' || s[e - 1] == ' ')) s[--e] = 0;
+				wchar_t dir[600], cand[700];
+				if (MultiByteToWideChar(CP_UTF8, 0, s, -1, dir, _countof(dir)) > 1) {
+					swprintf_s(cand, _countof(cand), L"%ls\\steamxr_win64.json", dir);
+					if (file_exists(cand)) wcscpy_s(out, cap, cand);
+				}
+				break;
+			}
+		}
+		fclose(f);
+	}
+	if (out[0] == 0) {
+		/* dev tree fallback, used only when that file really exists */
+		const wchar_t *dev = L"D:\\steam\\steamapps\\common\\SteamVR\\steamxr_win64.json";
+		if (file_exists(dev)) wcscpy_s(out, cap, dev);
+	}
+}
+
+static int
+set_active_runtime_direct(const wchar_t *val)
+{
+	HKEY k;
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, k_openxr_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)
+	    != ERROR_SUCCESS) return 0;
+	LONG rc;
+	if (val == NULL || val[0] == 0)
+		rc = RegDeleteValueW(k, L"ActiveRuntime");
+	else
+		rc = RegSetValueExW(k, L"ActiveRuntime", 0, REG_SZ, (const BYTE *)val,
+		                    (DWORD)((wcslen(val) + 1) * sizeof(wchar_t)));
+	RegCloseKey(k);
+	return rc == ERROR_SUCCESS;
+}
+
 /* mode = "runtime" | "steamvr"; verified by reading the value back, because
  * schtasks only accepts the request and the elevated task writes a moment
- * later. Bounded by the same 5 s every other wait here uses. */
+ * later. When the helper task is missing or fails and this process is already
+ * elevated, the registry is written directly instead. */
 static int
 sync_active_runtime(const wchar_t *mode)
 {
+	int want_runtime = (wcscmp(mode, L"runtime") == 0);
+	wchar_t target[600];
+	target[0] = 0;
+	if (want_runtime) {
+		if (!runtime_manifest_path(target, _countof(target))) {
+			logline("openxr: runtime manifest missing under %ls", g_root);
+			return 0;
+		}
+	} else {
+		steamvr_target(target, _countof(target));
+	}
+
 	wchar_t path[600];
 	swprintf_s(path, _countof(path), L"%ls\\openxr.target", g_root);
 	FILE *f = _wfopen(path, L"wb");
@@ -999,29 +1161,37 @@ sync_active_runtime(const wchar_t *mode)
 		logline("openxr: cannot write %ls", path);
 		return 0;
 	}
-	fputws(mode, f);
+	fputs(want_runtime ? "runtime" : "steamvr", f);
 	fclose(f);
 
-	run_blocking(L"schtasks.exe", L"/Run /TN " k_openxr_task, 4000);
-
-	wchar_t want[600];
-	want[0] = 0;
-	const wchar_t *marker = L"steamxr";
-	if (wcscmp(mode, L"runtime") == 0) {
-		swprintf_s(want, _countof(want), L"%ls\\build\\openxr_monado-dev.json", g_root);
-		marker = L"openxr_monado-dev.json";
-	}
+	DWORD trc = run_blocking(L"schtasks.exe", L"/Run /TN " k_openxr_task, 4000);
+	if (trc != 0) logline("openxr: schtasks /Run %s rc=%lu", k_openxr_task, (unsigned long)trc);
 
 	wchar_t now[600];
-	for (int i = 0; i < 20; i++) {
+	now[0] = 0;
+	int ok = 0;
+	for (int i = 0; i < 12; i++) {
 		Sleep(250);
 		read_active_runtime(now, sizeof(now));
-		if (now[0] != 0 && wcsstr(now, marker) != NULL) {
-			logline("openxr: ActiveRuntime -> %ls", now);
-			return 1;
+		ok = want_runtime ? openxr_value_is_ours(now) : !openxr_value_is_ours(now);
+		if (ok) break;
+	}
+	if (!ok && is_elevated()) {
+		logline("openxr: helper task did not apply it, writing registry directly");
+		if (set_active_runtime_direct(target)) {
+			for (int i = 0; i < 4; i++) {
+				Sleep(150);
+				read_active_runtime(now, sizeof(now));
+				ok = want_runtime ? openxr_value_is_ours(now) : !openxr_value_is_ours(now);
+				if (ok) break;
+			}
 		}
 	}
-	logline("openxr: wanted %ls (%ls), still %ls", mode, want[0] ? want : L"steamvr",
+	if (ok) {
+		logline("openxr: ActiveRuntime -> %ls", now[0] ? now : L"(none)");
+		return 1;
+	}
+	logline("openxr: wanted %ls (%ls), still %ls", mode, target[0] ? target : L"(none)",
 	        now[0] ? now : L"(unreadable)");
 	return 0;
 }
@@ -1472,6 +1642,20 @@ parse_args(int argc, wchar_t **argv)
 			if (slash != NULL) *slash = 0; else g_assistant_dir[0] = 0;
 			logline("assistant: using the copy inside the package (%ls)", g_assistant_exe);
 		}
+		/* Installed copy: the installer records the official assistant folder
+		 * in assistant_dir.txt; use it when no packaged copy or --assistant. */
+		if (!file_exists(g_assistant_exe)) {
+			wchar_t adir[512];
+			if (read_assistant_file(adir, _countof(adir))) {
+				wchar_t exe[600];
+				swprintf_s(exe, _countof(exe), L"%ls\\HwPCVRAssistant.exe", adir);
+				if (file_exists(exe)) {
+					wcsncpy_s(g_assistant_exe, _countof(g_assistant_exe), exe, _TRUNCATE);
+					wcsncpy_s(g_assistant_dir, _countof(g_assistant_dir), adir, _TRUNCATE);
+					logline("assistant: using assistant_dir.txt (%ls)", exe);
+				}
+			}
+		}
 	}
 	return 0;
 }
@@ -1574,12 +1758,18 @@ run_main(int argc, wchar_t **argv)
 		/* Starting a mode shuts the other one down first. The assistant page
 		 * cannot exist while our runtime owns the panel, and refusing to launch
 		 * (the old behaviour) left the launcher looking broken. */
+		int stopped_ours = 0;
 		if (!handover_in_flight() && (proc_alive(L"monado-service.exe") || proc_alive(L"posehost.exe"))) {
 			logline("launch mode: our runtime is up, handing the panel back first");
 			stop_our_runtime();
-			sync_active_runtime(L"steamvr");
-			Sleep(500);
+			stopped_ours = 1;
 		}
+		/* The assistant is the SteamVR side of the switch: whichever way we got
+		 * here (handover, shortcut after a fresh install), the Khronos loader
+		 * must not stay pointed at our runtime while the assistant owns the
+		 * panel, or a SteamVR title would start our runtime behind its back. */
+		if (!handover_in_flight()) sync_active_runtime(L"steamvr");
+		if (stopped_ours) Sleep(500);
 		if (!ensure_single_assistant()) {
 			/* Our runtime owns the assistant slot: there is no page to hang a
 			 * button on, so leave nothing floating on the desktop either. The

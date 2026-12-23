@@ -569,6 +569,147 @@ static void cam_probe()
     host_cam_probe(devs);
 }
 
+// ------------------------------------------- official component locations
+// Nothing here may assume the dev machine's D:\ paths: the same exe runs from
+// an installed copy on any drive. Order: environment override -> the paths the
+// installer wrote next to us (env_paths.txt / assistant_dir.txt) -> the
+// assistant folder's own bundled copy -> the legacy dev path if it exists.
+
+static bool
+file_exists_a(const char* p)
+{
+    return p != nullptr && p[0] != 0 && GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void
+dir_of_a(const char* path, char* out, size_t cap)
+{
+    if (cap == 0) return;
+    snprintf(out, cap, "%s", path ? path : "");
+    char* s = strrchr(out, '\\');
+    if (s != nullptr && s > out + 2) *s = 0;
+    else out[0] = 0;
+}
+
+static bool
+env_str(const char* name, char* out, size_t cap)
+{
+    size_t n = 0;
+    if (cap > 0) out[0] = 0;
+    if (getenv_s(&n, out, cap, name) == 0 && n > 0 && out[0] != 0) return true;
+    if (cap > 0) out[0] = 0;
+    return false;
+}
+
+static void
+exe_dir_path(const char* leaf, char* out, size_t cap)
+{
+    char exe[MAX_PATH] = {0};
+    char dir[MAX_PATH] = {0};
+    if (GetModuleFileNameA(nullptr, exe, MAX_PATH) != 0) dir_of_a(exe, dir, sizeof(dir));
+    if (dir[0] != 0) snprintf(out, cap, "%s\\%s", dir, leaf);
+    else snprintf(out, cap, "%s", leaf);
+}
+
+// Read <dir>\<file>: whole first line when key == nullptr, otherwise the value
+// after "<key>=". Walks from the exe folder up a few levels.
+static bool
+find_in_root_file(const char* file, const char* key, char* out, size_t cap)
+{
+    if (cap > 0) out[0] = 0;
+    char exe[MAX_PATH] = {0};
+    if (GetModuleFileNameA(nullptr, exe, MAX_PATH) == 0) return false;
+    char dir[MAX_PATH];
+    dir_of_a(exe, dir, sizeof(dir));
+    const size_t klen = (key != nullptr) ? strlen(key) : 0;
+    for (int up = 0; up < 4; up++) {
+        char path[MAX_PATH + 64];
+        snprintf(path, sizeof(path), "%s\\%s", dir, file);
+        FILE* f = nullptr;
+        if (fopen_s(&f, path, "rb") == 0 && f != nullptr) {
+            char line[1024];
+            while (fgets(line, sizeof(line), f)) {
+                if (klen == 0) {
+                    size_t e = strlen(line);
+                    while (e > 0 && (line[e - 1] == '\r' || line[e - 1] == '\n')) line[--e] = 0;
+                    if (line[0] != 0) { snprintf(out, cap, "%s", line); break; }
+                    continue;
+                }
+                if (strncmp(line, key, klen) == 0 && line[klen] == '=') {
+                    char* s = line + klen + 1;
+                    size_t e = strlen(s);
+                    while (e > 0 && (s[e - 1] == '\r' || s[e - 1] == '\n' || s[e - 1] == ' ')) s[--e] = 0;
+                    if (s[0] != 0) snprintf(out, cap, "%s", s);
+                    break;
+                }
+            }
+            fclose(f);
+            if (out[0] != 0) return true;
+        }
+        char parent[MAX_PATH];
+        dir_of_a(dir, parent, sizeof(parent));
+        if (parent[0] == 0 || strcmp(parent, dir) == 0) break;
+        snprintf(dir, sizeof(dir), "%s", parent);
+    }
+    if (cap > 0) out[0] = 0;
+    return false;
+}
+
+// Folder holding driver_huaweiVR.dll. Accepts a driver root (…\6DoF Driver)
+// or the bin\win64 folder itself.
+static bool
+resolve_6dof_dir(char* out, size_t cap)
+{
+    if (cap > 0) out[0] = 0;
+    const char* dllName = "driver_huaweiVR.dll";
+    auto accept = [&](const char* base) -> bool {
+        char a[MAX_PATH + 64], b[MAX_PATH + 64];
+        snprintf(a, sizeof(a), "%s\\bin\\win64", base);
+        snprintf(b, sizeof(b), "%s\\%s", a, dllName);
+        if (file_exists_a(b)) { snprintf(out, cap, "%s", a); return true; }
+        snprintf(b, sizeof(b), "%s\\%s", base, dllName);
+        if (file_exists_a(b)) { snprintf(out, cap, "%s", base); return true; }
+        return false;
+    };
+    char v[MAX_PATH + 64];
+    if (env_str("HWRX_6DOF_DIR", v, sizeof(v)) && accept(v)) return true;
+    if (find_in_root_file("env_paths.txt", "6dof", v, sizeof(v)) && accept(v)) return true;
+    if (find_in_root_file("assistant_dir.txt", nullptr, v, sizeof(v))) {
+        char cand[MAX_PATH + 64], dll[MAX_PATH + 64];
+        snprintf(cand, sizeof(cand), "%s\\steamVRDriver\\huaweiVR\\bin\\win64", v);
+        snprintf(dll, sizeof(dll), "%s\\%s", cand, dllName);
+        if (file_exists_a(dll)) { snprintf(out, cap, "%s", cand); return true; }
+        snprintf(cand, sizeof(cand), "%s\\pcCastScreen", v);
+        snprintf(dll, sizeof(dll), "%s\\%s", cand, dllName);
+        if (file_exists_a(dll)) { snprintf(out, cap, "%s", cand); return true; }
+    }
+    // legacy dev machine layout, used only when it really exists
+    if (accept("D:\\steam\\steamapps\\common\\HUAWEI VR Glass 6DoF Driver")) return true;
+    return false;
+}
+
+// Full path of Hmd.dll inside the official assistant install.
+static bool
+resolve_hmd_dll(char* out, size_t cap)
+{
+    if (cap > 0) out[0] = 0;
+    char v[MAX_PATH + 64];
+    if (env_str("HWRX_HMD", v, sizeof(v)) && file_exists_a(v)) { snprintf(out, cap, "%s", v); return true; }
+    auto accept = [&](const char* base) -> bool {
+        char a[MAX_PATH + 64], b[MAX_PATH + 64];
+        snprintf(a, sizeof(a), "%s\\pcCastScreen\\Hmd.dll", base);
+        if (file_exists_a(a)) { snprintf(out, cap, "%s", a); return true; }
+        snprintf(b, sizeof(b), "%s\\steamVRDriver\\huaweiVR\\bin\\win64\\Hmd.dll", base);
+        if (file_exists_a(b)) { snprintf(out, cap, "%s", b); return true; }
+        return false;
+    };
+    if (env_str("HWRX_HMD_DIR", v, sizeof(v)) && accept(v)) return true;
+    if (find_in_root_file("assistant_dir.txt", nullptr, v, sizeof(v)) && accept(v)) return true;
+    if (find_in_root_file("env_paths.txt", "assistant", v, sizeof(v)) && accept(v)) return true;
+    if (accept("D:\\Program Files (x86)\\HwPCVR Assistant")) return true;
+    return false;
+}
+
 int main(int argc, char** argv)
 {
     InitializeCriticalSection(&g_cs);
@@ -608,11 +749,19 @@ int main(int argc, char** argv)
         }
     }
 
-    const char* dllPath = (argc > 1) ? argv[1]
-        : "D:\\steam\\steamapps\\common\\HUAWEI VR Glass 6DoF Driver\\bin\\win64\\driver_huaweiVR.dll";
+    char dofDir[MAX_PATH] = {0};
+    bool haveDof = resolve_6dof_dir(dofDir, sizeof(dofDir));
+    char defaultDll[MAX_PATH + 64];
+    if (haveDof) {
+        snprintf(defaultDll, sizeof(defaultDll), "%s\\driver_huaweiVR.dll", dofDir);
+        SetDllDirectoryA(dofDir);
+    } else {
+        snprintf(defaultDll, sizeof(defaultDll), "driver_huaweiVR.dll");
+        logf_("6DoF driver dir not found (checked HWRX_6DOF_DIR, env_paths.txt, assistant_dir.txt)");
+    }
+    const char* dllPath = (argc > 1) ? argv[1] : defaultDll;
     int seconds = (argc > 2) ? atoi(argv[2]) : 0;
 
-    SetDllDirectoryA("D:\\steam\\steamapps\\common\\HUAWEI VR Glass 6DoF Driver\\bin\\win64");
     logf_("loading %s", dllPath);
     HMODULE mod = LoadLibraryA(dllPath);
     if (!mod) {
@@ -636,14 +785,19 @@ int main(int argc, char** argv)
 
     bool preHmd = (argc > 3 && strcmp(argv[3], "prehmd") == 0);
     if (preHmd) {
-        logf_("prehmd: loading Hmd.dll and calling createHmdDriver first");
-        HMODULE h = LoadLibraryA("D:\\Program Files (x86)\\HwPCVR Assistant\\steamVRDriver\\huaweiVR\\bin\\win64\\Hmd.dll");
-        logf_("  Hmd.dll -> %p (err %lu)", h, GetLastError());
-        if (h) {
-            typedef int (*Create_t)();
-            auto create = (Create_t)GetProcAddress(h, "createHmdDriver");
-            logf_("  createHmdDriver -> %p", create);
-            if (create) logf_("  createHmdDriver() = %d", create());
+        char hmdPath[MAX_PATH + 64] = {0};
+        if (resolve_hmd_dll(hmdPath, sizeof(hmdPath))) {
+            logf_("prehmd: loading Hmd.dll from %s and calling createHmdDriver first", hmdPath);
+            HMODULE h = LoadLibraryA(hmdPath);
+            logf_("  Hmd.dll -> %p (err %lu)", h, GetLastError());
+            if (h) {
+                typedef int (*Create_t)();
+                auto create = (Create_t)GetProcAddress(h, "createHmdDriver");
+                logf_("  createHmdDriver -> %p", create);
+                if (create) logf_("  createHmdDriver() = %d", create());
+            }
+        } else {
+            logf_("prehmd: Hmd.dll not found (checked HWRX_HMD, HWRX_HMD_DIR, assistant_dir.txt)");
         }
     }
 
@@ -724,7 +878,9 @@ int main(int argc, char** argv)
         }
         // A marker file lets us trigger the probe even when hwrx-agent is the
         // one that starts this process (its environment is not ours to set).
-        if (GetFileAttributesA("D:\\huawei\\monado\\fakehost\\camprobe.flag") != INVALID_FILE_ATTRIBUTES) {
+        char flagPath[MAX_PATH + 64];
+        exe_dir_path("camprobe.flag", flagPath, sizeof(flagPath));
+        if (GetFileAttributesA(flagPath) != INVALID_FILE_ATTRIBUTES) {
             wantCam = true;
         }
         if (wantCam) {

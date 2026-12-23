@@ -276,6 +276,7 @@
     HWvrglass-Runtime-V1.0/
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
+      uninstall.exe             （安装时由 build_installer.cmd 编译放入）
       hwrx.config.json / hwrx.desktop.state / LICENSE
       THIRD_PARTY_NOTICES.txt
       third_party_licenses/
@@ -289,12 +290,14 @@
         hwrx-switch.exe / hwrx-panel.exe / hwrx-overlay.exe
         hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe
         hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
+        apply-openxr.ps1 / register-openxr-task.ps1   （OpenXR 运行时切换任务）
         hwrx.desktop.state
         3dof/hwrx-3dof.exe
 
   packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先读取
-  安装程序写入的 assistant_dir.txt（官方助手目录），其次查找用户本机的标准
-  华为官方安装路径，找不到时提示用户自行安装官方驱动。
+  安装程序写入的 assistant_dir.txt（官方助手目录）与 env_paths.txt（四项组件路径，
+  含 6dof= / assistant=），其次查找用户本机的标准华为官方安装路径，
+  找不到时提示用户自行安装官方驱动。
 
   6.1  打包单文件安装程序
 
@@ -304,20 +307,25 @@
       installer\build_installer.cmd <Release目录> <输出exe>
       例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.0 D:\VRGLASS_Release\HWvrglass-Runtime-V1.0-Setup\HWvrglass-Runtime-Setup-V1.0.exe
 
-  脚本把 Release 目录打成 zip 嵌入 exe 作为资源，并带上 installer\README.txt。
-  安装向导行为：中文四步向导；首屏为声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
-  第 2 步自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动并把路径从上到下排列，
-  已检测到的自动填好，未检测到的由用户浏览资源管理器手动指定，逐项校验通过才能下一步
-  （缺项不再直接报错退出）；第 3 步默认安装到 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
-  （可浏览更改，免管理员）；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，
-  并在桌面和开始菜单创建「VRGlass 助手」快捷方式（hwrx-switch --launch，先启动官方助手，
-  侧栏附带 OpenXR 切换按钮）。另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts]
+  脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
+  嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
+  安装向导行为：启动时申请管理员权限；中文四步向导；首屏为声明（非盈利开源、与华为无关、
+  作者与 GitHub 地址）；第 2 步自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动并把路径
+  从上到下排列，已检测到的自动填好，未检测到的由用户浏览资源管理器手动指定，逐项校验通过
+  才能下一步（缺项不再直接报错退出）；第 3 步默认安装到 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
+  （可浏览更改）；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，在桌面和开始菜单
+  创建「VRGlass 助手」快捷方式（hwrx-switch --launch，先启动官方助手，侧栏附带 OpenXR
+  切换按钮），注册计划任务 HwrxSetOpenXR，将本运行时设为系统 OpenXR 运行时，
+  把 <安装目录>\tools 加入用户 PATH（OpenXR 游戏可自动找到 openxr_loader.dll）。
+  安装目录根部的 uninstall.exe 负责卸载：停止运行时、恢复原 OpenXR 设置、删除计划任务
+  与 PATH 项、删除快捷方式并删除整个安装目录。
+  另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
   当前 Release 附件（GitHub Releases 页面 V1.0）只有一个压缩包：
     · HWvrglass-Runtime-V1.0-Setup.zip
       内含 HWvrglass-Runtime-Setup-V1.0.exe（单文件安装向导）和 README.txt（安装说明）
-      校验和：D9E7C776F779A7791DC7785442CCCE14CE37202967AA94AFEBBA7E5DB123E2E4
+      校验和：5747B88C27825C9AC00BE307987F4F109E52EC8FAA266F9DE7DC25C83C5F398C
 
 ══════════════════════════════════════════════════════════════════════════════
   七、许可
