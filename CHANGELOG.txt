@@ -24,6 +24,7 @@
 - 补全第三方许可文本与 `THIRD_PARTY_NOTICES.txt`。
 - 新增中文用户说明 `使用说明.txt`（Release 中为 `README.txt`）。
 - 提供干净便携包 `HuaweiXR-Runtime-25.1.0.zip`：不包含华为官方助手/驱动、SteamVR 文件、日志、个人配置或旧备份。
+- 新增 `验证记录.txt` 和 `验证证据/`：公开开发阶段 OpenXR 官方 CTS 子集摘要、代表性结果 XML 与真机验证摘要。
 
 ### 已知限制
 

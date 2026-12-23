@@ -204,6 +204,7 @@ C:\Program Files (x86)\HwPCVR Assistant\steamVRDriver\huaweiVR\bin\win64\Hmd.dll
 - 未启用 FFR、多屏、截图录屏等扩展功能。
 - 座位型游戏的空间重钉行为仍在持续完善；遇到位置异常可用菜单重新校准。
 - 本项目不包含官方驱动；官方驱动的安装、许可和使用限制由用户自行确认。
+- 开发阶段已执行的 Khronos OpenXR CTS 子集结果、真机与游戏验证摘要见同目录 `验证记录.txt`（便携包中为 `VERIFICATION.txt`）；这些结果不等同于 Khronos OpenXR 合规认证，最终发布构建的 CTS 回归尚未完成。
 
 ## 九、免责声明
 

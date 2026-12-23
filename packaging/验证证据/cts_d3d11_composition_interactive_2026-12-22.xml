@@ -1,0 +1,574 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites xmlns:cts="https://github.com/KhronosGroup/OpenXR-CTS">
+  <testsuite errors="0" failures="0" skipped="8" tests="2465" hostname="tbd" time="406.222" timestamp="2026-12-22T04:28:18Z">
+    <properties>
+      <property name="random-seed" value="289524392"/>
+      <property name="filters" value="[composition] [interactive]"/>
+    </properties>
+    <cts:ctsTestEnvironment>
+      <cts:revisionData gitDescribeSucceeded="false" revision="refspec:GITDIR-NOTFOUND hash:GITDIR-NOTFOUND"/>
+      <cts:runtimeInstanceProperties>
+        <cts:apiVersion major="1" minor="0" patch="65">
+          0x0001000000000041
+        </cts:apiVersion>
+        <cts:runtimeVersion major="25" minor="1" patch="0">
+          0x0019000100000000
+        </cts:runtimeVersion>
+        <cts:runtimeName>
+          Monado(XRT) by Collabora et al 'c01b327'
+        </cts:runtimeName>
+      </cts:runtimeInstanceProperties>
+      <cts:runtimeInstanceProperties>
+        <cts:apiVersion major="1" minor="1" patch="65">
+          0x0001000100000041
+        </cts:apiVersion>
+        <cts:runtimeVersion major="25" minor="1" patch="0">
+          0x0019000100000000
+        </cts:runtimeVersion>
+        <cts:runtimeName>
+          Monado(XRT) by Collabora et al 'c01b327'
+        </cts:runtimeName>
+      </cts:runtimeInstanceProperties>
+      <cts:testOptions>
+        <cts:graphicsPlugin value="d3d11"/>
+        <cts:minApiVersion string="1.0" value="0x0001000000000041"/>
+        <cts:formFactor string="Hmd" value="XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY"/>
+        <cts:enabledHands string="both" leftHandEnabled="true" rightHandEnabled="true"/>
+        <cts:viewConfiguration string="Stereo" value="XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO"/>
+        <cts:enabledAPILayers/>
+        <cts:enabledInstanceExtensions/>
+        <cts:enabledInteractionProfiles>
+          <cts:interactionProfile path="khr/simple_controller"/>
+        </cts:enabledInteractionProfiles>
+        <cts:invalidHandleValidation value="false"/>
+        <cts:invalidTypeValidation value="false"/>
+        <cts:nonDisconnectableDevices value="false"/>
+        <cts:fileLineLoggingEnabled value="true"/>
+        <cts:pollGetSystem value="false"/>
+        <cts:debugMode value="false"/>
+      </cts:testOptions>
+      <cts:availableApiLayers>
+        <cts:apiLayerProperties layerName="XR_APILAYER_KHRONOS_conformance_test_layer" layerVersion="1" specVersionMajor="1" specVersionMinor="0" specVersionPatch="0"/>
+        <cts:apiLayerProperties layerName="XR_APILAYER_KHRONOS_runtime_conformance" layerVersion="1" specVersionMajor="1" specVersionMinor="0" specVersionPatch="0"/>
+      </cts:availableApiLayers>
+      <cts:availableInstanceExtensions>
+        <cts:extensionProperties extensionName="XR_KHR_binding_modification" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_color_scale_bias" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_cylinder" extensionVersion="4"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_depth" extensionVersion="6"/>
+        <cts:extensionProperties extensionName="XR_KHR_composition_layer_equirect2" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_D3D11_enable" extensionVersion="11"/>
+        <cts:extensionProperties extensionName="XR_KHR_D3D12_enable" extensionVersion="11"/>
+        <cts:extensionProperties extensionName="XR_KHR_extended_struct_name_lengths" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_KHR_generic_controller" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_locate_spaces" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_maintenance1" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_KHR_opengl_enable" extensionVersion="12"/>
+        <cts:extensionProperties extensionName="XR_KHR_swapchain_usage_input_attachment_bit" extensionVersion="3"/>
+        <cts:extensionProperties extensionName="XR_KHR_visibility_mask" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_enable" extensionVersion="10"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_enable2" extensionVersion="4"/>
+        <cts:extensionProperties extensionName="XR_KHR_vulkan_swapchain_format_list" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_KHR_win32_convert_performance_counter_time" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_active_action_set_priority" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_dpad_binding" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_enumerate_swapchain_formats2" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_eye_gaze_interaction" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_EXT_future" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_EXT_hand_interaction" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_EXT_hand_tracking" extensionVersion="4"/>
+        <cts:extensionProperties extensionName="XR_EXT_hand_tracking_data_source" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_hp_mixed_reality_controller" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_local_floor" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_samsung_odyssey_controller" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_user_presence" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXT_view_configuration_views_change" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_ANDROID_face_tracking" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_BD_controller_interaction" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_FB_display_refresh_rate" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_FB_face_tracking2" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_FB_haptic_pcm" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_FB_touch_controller_pro" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_FB_touch_controller_proximity" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_HTC_facial_tracking" extensionVersion="3"/>
+        <cts:extensionProperties extensionName="XR_HTC_vive_cosmos_controller_interaction" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_HTC_vive_focus3_controller_interaction" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_META_touch_controller_plus" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_ML_ml2_controller_interaction" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MND_headless" extensionVersion="3"/>
+        <cts:extensionProperties extensionName="XR_MND_swapchain_usage_input_attachment_bit" extensionVersion="2"/>
+        <cts:extensionProperties extensionName="XR_MND_contactglove2_interaction" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MSFT_unbounded_reference_space" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_OPPO_controller_interaction" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_EXTX_overlay" extensionVersion="5"/>
+        <cts:extensionProperties extensionName="XR_MNDX_ball_on_a_stick_controller" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_blubur_s1" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_flipvr" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_force_feedback_curl" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_hydra" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_oculus_remote" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_psvr2_interaction" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_system_buttons" extensionVersion="1"/>
+        <cts:extensionProperties extensionName="XR_MNDX_xdev_space" extensionVersion="3"/>
+        <cts:extensionProperties extensionName="XR_EXT_debug_utils" extensionVersion="5"/>
+      </cts:availableInstanceExtensions>
+      <cts:availableFormFactors>
+        <cts:formFactor value="XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY">
+          <cts:availableViewConfigurations>
+            <cts:viewConfiguration value="XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO">
+              <cts:availableEnvironmentBlendModes>
+                <cts:environmentBlendMode value="XR_ENVIRONMENT_BLEND_MODE_OPAQUE"/>
+              </cts:availableEnvironmentBlendModes>
+            </cts:viewConfiguration>
+          </cts:availableViewConfigurations>
+        </cts:formFactor>
+      </cts:availableFormFactors>
+      <cts:graphicsPluginDescription>
+D3D11      </cts:graphicsPluginDescription>
+    </cts:ctsTestEnvironment>
+    <cts:activeAPILayersAndExtensions>
+      <cts:activeAPILayers>
+        <cts:layer name="XR_APILAYER_KHRONOS_runtime_conformance"/>
+      </cts:activeAPILayers>
+      <cts:activeInstanceExtensions>
+        <cts:extension name="XR_KHR_D3D11_enable"/>
+        <cts:extension name="XR_KHR_composition_layer_cylinder"/>
+        <cts:extension name="XR_EXT_debug_utils"/>
+      </cts:activeInstanceExtensions>
+    </cts:activeAPILayersAndExtensions>
+    <cts:ctsConformanceReport>
+      <cts:minApiVersion major="1" minor="0" patch="65">
+        0x0001000000000041
+      </cts:minApiVersion>
+      <cts:results testSuccessCount="19" testFailureCount="0"/>
+    </cts:ctsConformanceReport>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear" time="8.550" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_UNORM" time="8.025" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_UNORM/Custom projection layer format" time="8.045" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R16G16B16A16_UNORM"
+Formats: projection: DXGI_FORMAT_R16G16B16A16_UNORM, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_UNORM/Custom quad layer format" time="8.025" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R16G16B16A16_UNORM"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_R16G16B16A16_UNORM
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_FLOAT" time="8.032" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_FLOAT/Custom projection layer format" time="8.036" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R16G16B16A16_FLOAT"
+Formats: projection: DXGI_FORMAT_R16G16B16A16_FLOAT, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R16G16B16A16_FLOAT/Custom quad layer format" time="8.032" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R16G16B16A16_FLOAT"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_R16G16B16A16_FLOAT
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R8G8B8A8_UNORM_SRGB" time="8.023" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R8G8B8A8_UNORM_SRGB/Custom projection layer format" time="8.023" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R8G8B8A8_UNORM_SRGB"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM_SRGB" time="8.027" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM_SRGB/Custom projection layer format" time="8.025" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB"
+Formats: projection: DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM_SRGB/Custom quad layer format" time="8.027" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R8G8B8A8_UNORM" time="8.019" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R8G8B8A8_UNORM/Custom projection layer format" time="8.031" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R8G8B8A8_UNORM"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R8G8B8A8_UNORM/Custom quad layer format" time="8.019" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R8G8B8A8_UNORM"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_R8G8B8A8_UNORM
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM" time="8.038" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM/Custom projection layer format" time="8.024" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_B8G8R8A8_UNORM"
+Formats: projection: DXGI_FORMAT_B8G8R8A8_UNORM, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_B8G8R8A8_UNORM/Custom quad layer format" time="8.038" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_B8G8R8A8_UNORM"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_B8G8R8A8_UNORM
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R32_FLOAT" time="8.021" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R32_FLOAT/Custom projection layer format" time="8.024" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R32_FLOAT"
+Formats: projection: DXGI_FORMAT_R32_FLOAT, quad: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default)
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="GradientFormatsLinearVsNonLinear/DXGI_FORMAT_R32_FLOAT/Custom quad layer format" time="8.021" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+tp.imageFormatName := "DXGI_FORMAT_R32_FLOAT"
+Formats: projection: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (default), quad: DXGI_FORMAT_R32_FLOAT
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="QuadOcclusion" time="8.775" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="QuadOcclusion/QuadOcclusion: XR_ENVIRONMENT_BLEND_MODE_OPAQUE" time="8.193" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="QuadProjectionQuad" time="8.607" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionQuadProjection" time="8.567" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="QuadPoses" time="8.671" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="MultipleMutableProjections" time="8.818" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="SourceAlphaBlending" time="8.676" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="SourceAlphaBlendingWithEnvironment" time="8.659" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="SourceAlphaBlendingWithEnvironment/SourceAlphaBlendingWithEnvironment: XR_ENVIRONMENT_BLEND_MODE_OPAQUE" time="8.018" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="EyeVisibility" time="8.707" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="Subimage" time="8.832" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionArraySwapchain" time="8.669" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="ProjectionArraySwapchain/Without depth submission" time="8.699" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionArraySwapchain/With depth submission" time="8.669" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionWideSwapchain" time="8.662" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="ProjectionWideSwapchain/Without depth submission" time="8.528" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionWideSwapchain/With depth submission" time="8.662" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionSeparateSwapchains" time="8.788" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="ProjectionSeparateSwapchains/Without depth submission" time="8.793" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionSeparateSwapchains/With depth submission" time="8.788" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="MinLayers" time="16.617" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="MinLayers/RenderMaxProjectionLayers" time="16.052" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="MinLayers/RenderMaxQuadLayers" time="16.030" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="MinLayers/RenderMaxProjAndQuadLayers" time="16.045" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="QuadHands" time="8.652" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionMutableFieldOfView" time="8.520" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="ProjectionMutableFieldOfView/Without depth submission" time="8.532" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionMutableFieldOfView/With depth submission" time="8.520" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="StaleSwapchain" time="8.739" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="ProjectionDepth" time="0.000" cts:tags="[composition][interactive][XR_FB_composition_layer_depth_test][XR_KHR_composition_layer_depth]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_FB_composition_layer_depth_test not supported
+at [cts-src]\src\conformance\conformance_test\test_LayerComposition.cpp(2103)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_EXT_composition_layer_inverted_alpha" time="0.000" cts:tags="[composition][interactive]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_EXT_composition_layer_inverted_alpha not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_EXT_composition_layer_inverted_alpha.cpp(39)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_FB_composition_layer_image_layout" time="0.000" cts:tags="[composition][interactive][XR_FB_composition_layer_image_layout]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_FB_composition_layer_image_layout not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_FB_composition_layer_image_layout.cpp(56)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect-interactive" time="0.000" cts:tags="[composition][interactive]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+XR_KHR_composition_layer_equirect not supported
+at [cts-src]\src\conformance\conformance_test\test_XR_KHR_composition_layer_equirect.cpp(282)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive" time="8.569" cts:tags="[composition][interactive]" status="run"/>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: Full sphere at infinity" time="9.093" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 360 view of the inside of a cube at infinity
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: Full sphere at infinity (view space)" time="8.717" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 360 view of the inside of a cube at infinity, rendered in view space
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: Full sphere at 2m" time="8.793" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 2m sphere with the same cube test image. Example is shown from above and to the left of the origin to make the perspective effect clear.
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: Full sphere at 2m with pose" time="8.740" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 2m sphere with the same cube test image, forward by 1.5m and rotated downward
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: 90 degree section at infinity (cropped file)" time="8.686" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 90 degree section in both latitude and longitude, rendered at infinity
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_composition_layer_equirect2-interactive/Test condition name: 90 degree section at infinity (cropped image extents)" time="8.569" cts:tags="[composition][interactive]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+Test condition description: A 90 degree section in both latitude and longitude, rendered at infinity
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_KHR_visibility_mask-interactive" time="8.620" cts:tags="[composition][interactive][XR_KHR_visibility_mask]" status="run">
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+maskType := XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+maskType := XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+      <cts:warning type="WARN">
+WARNING:
+User-specified timeout reached, skipping/continuing automatically.
+maskType := XR_VISIBILITY_MASK_TYPE_LINE_LOOP_KHR
+at [cts-src]\src\conformance\framework\autoskip.cpp(31)
+      </cts:warning>
+    </testcase>
+    <testcase classname="global" name="XR_VARJO_quad_views-interactive" time="0.000" cts:tags="[composition][interactive][XR_VARJO_quad_views]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+Stereo with foveated inset/quad views not supported via XR_VERSION_1_0+XR_VARJO_quad_views
+at [cts-src]\src\conformance\conformance_test\..\framework\availability_helper.h(25)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="StereoWithFoveatedInset-interactive" time="0.000" cts:tags="[composition][interactive][XR_VERSION_1_1]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+View type not supported by runtime
+at [cts-src]\src\conformance\framework\composition_utils.cpp(278)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="XR_VARJO_quad_views-mutableFoV-interactive" time="0.000" cts:tags="[composition][interactive][no_auto][XR_VARJO_quad_views]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+Stereo with foveated inset/quad views not supported via XR_VERSION_1_0+XR_VARJO_quad_views
+at [cts-src]\src\conformance\conformance_test\..\framework\availability_helper.h(25)
+      </skipped>
+    </testcase>
+    <testcase classname="global" name="StereoWithFoveatedInset-mutableFoV-interactive" time="0.000" cts:tags="[composition][interactive][no_auto][XR_VERSION_1_1]" status="run">
+      <skipped type="SKIP">
+SKIPPED
+View type not supported by runtime
+at [cts-src]\src\conformance\framework\composition_utils.cpp(278)
+      </skipped>
+    </testcase>
+    <system-out/>
+    <system-err/>
+  </testsuite>
+</testsuites>
