@@ -1,136 +1,347 @@
-# HUAWEI VR Glass OpenXR Runtime（社区非官方项目）
+══════════════════════════════════════════════════════════════════════════════
+  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.0
+══════════════════════════════════════════════════════════════════════════════
 
-非官方社区项目：在 Windows 上通过 OpenXR 运行时使用华为 VR Glass（CV10）及 6DoF 套件，支持眼镜单体 3DoF。
+在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
+支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
 
-> **非官方声明**
-> 本项目为个人/社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
-> “HUAWEI”“HUAWEI VR Glass”等名称和商标归其权利人所有，本仓库仅用于说明兼容设备。
-> 本项目不包含、不再分发华为官方驱动、官方助手、`Hmd.dll`、`driver_huaweiVR.dll` 或任何厂商专有二进制文件。
+  · 普通用户（安装、启动、操作、排障） → 请读  【使用说明.txt】
+  · 验证结果与原始证据                 → 请读  【验证记录.txt】 + 验证证据/
+  · 版本变更                           → 请读  【CHANGELOG.txt】
 
-普通用户请直接阅读 **[使用说明.txt](使用说明.txt)**。本文件面向想了解源码结构、自行构建和发布的人。
+──────────────────────────────────────────────────────────────────────────────
+  非官方声明
+──────────────────────────────────────────────────────────────────────────────
 
-开发过程中实际执行过的 Khronos OpenXR CTS 阶段性摘要与真机验证记录见 **[验证记录.txt](验证记录.txt)**，代表性 CTS 原始结果见 `验证证据/`。这些是开发阶段的子集测试结果，不等同于 Khronos OpenXR 合规认证。
+  · 本项目为个人/社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权
+    或官方认可关系。
+  · “HUAWEI”“HUAWEI VR Glass”等名称和商标归其权利人所有，本仓库仅用于说明
+    兼容设备。
+  · 本项目不包含、不再分发华为官方驱动、官方助手、Hmd.dll、
+    driver_huaweiVR.dll 或任何厂商专有二进制文件。
 
-## 仓库内容
+══════════════════════════════════════════════════════════════════════════════
+  一、我们的目标
+══════════════════════════════════════════════════════════════════════════════
 
-本仓库只包含源代码和构建脚本，不包含编译产物和厂商专有文件：
+  1. 让 HUAWEI VR Glass CV10 在 Windows 上成为一个“原生 OpenXR 设备”
+     —— 应用只调用标准 OpenXR API 就能直接使用它，不依赖 SteamVR / OpenVR
+     翻译层，也不需要为某个游戏单独做适配。
 
-- `monado/`：Monado 25.1.0 源码、`huawei` 驱动改动及上游设计与构建文档（`monado/doc/`，Markdown 文档统一为 `.txt`）
-- `fakehost/`：用于加载用户本机官方驱动的 `posehost` 源码
-- `tools/panel/`：运行时控制中心/菜单源码
-- `tools/overlay/`：菜单/桌面/校准 overlay 与手模、沙漠之鹰模型源码
-- `tools/3dof/`：眼镜单体 3DoF 姿态发布器源码
-- `tools/desktop/`：桌面模式窗口源码
-- `tools/switch/`：运行时/官方助手切换器源码
-- `tools/light/`：点亮面板、切回 PC 模式辅助工具源码
-- `tools/hwrx_config.py`：配置 JSON 到环境变量的映射工具
-- `packaging/`：Release 包使用的启动、停止、OpenXR 注册脚本、默认配置和中文使用说明
-- `third_party/openxr_loader/`：OpenXR Loader 导出定义（用于生成导入库，不含二进制）
-- `third_party/licenses/`：Release 运行时依赖的第三方许可文本
-- `monado/LICENSES/`：Monado 上游第三方许可文本
+  2. 兼容性优先
+     —— 以 Khronos 官方 OpenXR 一致性测试（CTS）为准绳：自动组必须 0 失败；
+     扩展白名单只广告“真正支持并且验证过”的扩展，做不到的宁可不广告，
+     让应用和 CTS 能明确知道哪些能力可用。
 
-仓库中**不包含**：
+  3. 轻量直通
+     —— 运行时只保留“每帧必需”和“兼容必需”的东西：固定 90 Hz、全分辨率、
+     尽量低的延迟与开销。不堆花哨的体验增强功能。
 
-- `HwPCVRAssistant` 官方助手
-- `Hmd.dll`、`driver_huaweiVR.dll`、`VR6DOF.dll` 等华为官方组件
-- `vrclient_x64.dll` 等 SteamVR / OpenComposite 文件
-- 反汇编文本、逆向脚本、抓包、日志、设备序列化配置、截图和编译产物
+  4. 开源、可复现、可扩展
+     —— 源码、构建脚本、验证记录全部公开；欢迎社区在此基础上继续修改、修 bug、
+     加新特性。
 
-## 从源码构建
+══════════════════════════════════════════════════════════════════════════════
+  二、我们做了什么（V1.0 功能清单）
+══════════════════════════════════════════════════════════════════════════════
 
-环境要求：
+  ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
+  │ · 基于 Monado 25.1.0 的 Windows 原生 OpenXR 运行时，API 版本 1.0.65      │
+  │ · 图形后端：D3D11 / D3D12 / Vulkan（Vulkan 1.0 与 1.1 均可）             │
+  │ · 立体投影视图（Stereo），单眼 1600×1600，整屏 3200×1600 @ 90 Hz         │
+  │ · 图形线程走高速直通路径，不引入多余的中间层                             │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-1. Windows 10/11 x64
-2. Visual Studio Build Tools 2022（含“使用 C++ 的桌面开发”/MSVC x64 工具）和 Windows 10/11 SDK
-3. CMake 与 vcpkg（仅在构建 Monado 时需要）
+  ┌─ 2. 显示与光学对齐 ──────────────────────────────────────────────────────┐
+  │ · 真独占全屏（VK_EXT_full_screen_exclusive，日志 present ≈ 90 fps，      │
+  │   合成耗时 mean ≈ 0.09 ms）                                             │
+  │ · 投影矩阵 / FOV 直接取官方驱动 GetProjectionRaw（±45° / 眼）           │
+  │ · eye-to-head 眼位偏置取官方值（y = 0.0111 m）；头部与左右眼视图位姿     │
+  │   按“眼位质心”对齐，保证 VIEW 空间位姿与视图质心一致（CTS 检查通过）     │
+  │ · 默认 IPD 65 mm，支持多档 IPD（55 / 64 / 71 等实测）与离轴视角模型，    │
+  │   面板调节实时生效                                                      │
+  │ · 固定 90 Hz 单档（不广告刷新率切换扩展）                                │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-### 1. 一键构建 posehost 和全部工具
+  ┌─ 3. 6DoF / 3DoF 追踪 ───────────────────────────────────────────────────┐
+  │ · 6DoF：posehost.exe 加载用户本机已安装的官方 Hmd.dll，读取头显位姿、    │
+  │   速度与光学参数，经共享内存交给运行时驱动                              │
+  │ · 3DoF：拔掉 6DoF 套件后自动回退到眼镜单体 3DoF（自研 AHRS 姿态发布器    │
+  │   hwrx-3dof），运行时同步把 positionTracking 广告为不支持               │
+  │ · 6DoF 套件热插拔：掉线自动回退 3DoF，回插自动重启位姿服务并恢复 6DoF，  │
+  │   不打断正在运行的应用会话                                              │
+  │ · 位姿时效：用厂商速度按 XrTime 外推最多 1 帧，实测 age ≈ 7–12 ms        │
+  │ · 手柄丢失 / 遮挡时该手位姿变 invalid，恢复后自动重定位，不打断渲染      │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-在仓库根目录运行：
+  ┌─ 4. 空间参考、地面与校准 ────────────────────────────────────────────────┐
+  │ · 参考空间：VIEW / LOCAL / STAGE，支持 LOCAL_FLOOR（XR_EXT_local_floor） │
+  │ · 地面高度：站立模式默认 175 cm、坐姿模式默认 130 cm，可在控制中心调整   │
+  │ · 手动重钉：长按菜单键可把当前朝向重新定为正前方（含空间位置 / 地面）     │
+  │ · 座位型应用（如 ETS2）：重钉时刷新 per-app LOCAL / LOCAL_FLOOR 快照并   │
+  │   推送 reference space change，画面回正、不跑偏不埋车座                  │
+  │ · 安全区：STAGE 边界查询 + 合成器自绘可见围栏；跑远时窗口化防失控        │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-```bat
-build_tools.cmd
-```
+  ┌─ 5. 手柄与输入 ──────────────────────────────────────────────────────────┐
+  │ · 交互档位：Generic（khr/generic_controller 重绑定）与                 │
+  │   Touch（oculus/touch_controller）两种，主菜单可切换                    │
+  │ · 扳机 5 档；主菜单可选“第几档起算按下”，适配不同游戏                    │
+  │ · 握把、摇杆、按键（A/B/X/Y 等）完整映射；摇杆死区可调                   │
+  │ · 触觉反馈（haptic）                                                     │
+  │ · 手柄唤醒后的 HID 报告布局与驱动位定义核对过（键位帧 / 休眠兜底）        │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-脚本会自动通过 `vswhere.exe` 查找最新的 Visual Studio 安装并调用 `vcvars64.bat`，不需要手改本机路径。它会构建：
+  ┌─ 6. 运行时界面与桌面 ────────────────────────────────────────────────────┐
+  │ · 控制中心 / 参数面板（hwrx-panel）：IPD、身高、输入、桌面等可视化设置   │
+  │ · 三合一 overlay（hwrx-overlay）：主菜单 / 桌面 / 校准空间               │
+  │   - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准    │
+  │     空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5                   │
+  │   - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航/俯仰   │
+  │   - 桌面三种模式：放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）  │
+  │     切换模式后其他模式设置自动变暗不可调                                 │
+  │   - 相机透视开关（posehost 抓帧 + 合成器背景层）                         │
+  │ · 一键切换器 hwrx-switch：官方助手 / OpenXR 运行时往返切换              │
+  │ · 辅助工具：hwrx-light（点亮面板）、hwrx-pcmode（切回 PC 模式）、        │
+  │   hwrx-display-reset.ps1（面板异常恢复）                                │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-- `tools\panel\hwrx-panel.exe`
-- `tools\overlay\hwrx-overlay.exe`
-- `tools\3dof\hwrx-3dof.exe`
-- `tools\desktop\hwrx-desktop.exe`
-- `tools\switch\hwrx-switch.exe`
-- `tools\light\hwrx-light.exe`
-- `tools\light\hwrx-pcmode.exe`
-- `fakehost\posehost.exe`
+  ┌─ 7. 已广告的 OpenXR 扩展（24 项，全部可启用） ───────────────────────────┐
+  │   XR_KHR_binding_modification                XR_KHR_locate_spaces          │
+  │   XR_KHR_composition_layer_color_scale_bias  XR_KHR_maintenance1          │
+  │   XR_KHR_composition_layer_cylinder          XR_KHR_visibility_mask       │
+  │   XR_KHR_composition_layer_depth             XR_KHR_vulkan_enable         │
+  │   XR_KHR_composition_layer_equirect2         XR_KHR_vulkan_enable2        │
+  │   XR_KHR_D3D11_enable                        XR_KHR_vulkan_swapchain_     │
+  │   XR_KHR_D3D12_enable                        format_list                  │
+  │   XR_KHR_extended_struct_name_lengths        XR_KHR_win32_convert_         │
+  │   XR_KHR_generic_controller                  performance_counter_time     │
+  │   XR_EXT_active_action_set_priority          XR_EXT_user_presence         │
+  │   XR_EXT_enumerate_swapchain_formats2        XR_EXT_view_configuration_    │
+  │   XR_EXT_local_floor                         views_change                 │
+  │   XR_EXTX_overlay                            XR_MNDX_system_buttons       │
+  │   XR_EXT_debug_utils                                                      │
+  └──────────────────────────────────────────────────────────────────────────┘
 
-overlay 的 OpenXR 导入库会在 `tools\overlay\obj\openxr_loader.lib` 现场生成（使用 `third_party\openxr_loader\openxr_loader.def`），不需要把 `.lib` 或 `.dll` 提交到仓库。
+══════════════════════════════════════════════════════════════════════════════
+  三、OpenXR 兼容性（重点）
+══════════════════════════════════════════════════════════════════════════════
 
-运行 overlay / OpenXR 客户端时，需要把 OpenXR Loader 的 `openxr_loader.dll` 放到 `tools\` 目录（Release 包已经自带）。源码仓库不提交这个二进制；可从 OpenXR-SDK-Source 官方项目构建，或从官方 Release 获取对应的 Windows x64 版本。
+  兼容性是本项目的首要目标。我们直接用 Khronos 官方的 OpenXR 一致性测试
+  （OpenXR-CTS，conformance_cli v1.1.65）来验收，而不是只靠自研测试。
 
-### 2. 构建 Monado 运行时
+  3.1  Khronos OpenXR CTS 结果（开发阶段实测，详见 验证记录.txt）
 
-`monado/` 是 Monado 25.1.0 源码树，按 Monado 的 CMake 流程配置并构建 Windows x64 目标，例如生成 `monado-service.exe` 和 `openxr_monado.dll`。
+  ┌──────────────┬─────────────────────────────┬────────────────────────────────────────────┐
+  │ 日期         │ 图形 API / 范围             │ 结果                                       │
+  ├──────────────┼─────────────────────────────┼────────────────────────────────────────────┤
+  │ 2026-12-23   │ D3D11，exclude:[interactive]│ 107 用例：74 通过 / 33 跳过；49440 条断言   │
+  │ 最终 V1.0    │ 自动组（发布构建）          │ 全部通过、0 失败（XML tests=49473）        │
+  │              │                             │ 耗时 143.5 s；33 条跳过均为未广告扩展       │
+  ├──────────────┼─────────────────────────────┼────────────────────────────────────────────┤
+  │ 2026-12-23   │ 已广告扩展启用审计          │ 24 / 24 可启用，ALL_ENABLED OK             │
+  ├──────────────┼─────────────────────────────┼────────────────────────────────────────────┤
+  │ 2026-12-22   │ D3D11，[composition]        │ 2465 条断言：0 失败，8 跳过（均为未广告     │
+  │              │ [interactive]               │ 扩展），耗时 406.2 s                       │
+  ├──────────────┼─────────────────────────────┼────────────────────────────────────────────┤
+  │ 2026-12-22   │ D3D12，xrSyncActions* +     │ 815 条断言：0 失败，0 跳过                 │
+  │              │ 虚拟手输入                  │                                            │
+  └──────────────┴─────────────────────────────┴────────────────────────────────────────────┘
 
-常用上游文档见 `monado/README.txt`、`monado/CMakePresets.json` 和 `monado/vcpkg.json`。构建时需要：
+  · 原始 XML 在 验证证据/ 目录（cts_d3d11_auto_2026-12-23.xml、
+    cts_d3d11_composition_interactive_2026-12-22.xml、ext_audit_2026-12-23.txt）。
+  · 需要说明：交互类（需要真人按键/转头）用例只做过可选的部分试跑，没有取得
+    “全量含交互一次通过”的 CTS 报告，因此 不能宣称已通过 Khronos OpenXR
+    合规认证。自动组（无需人操作的全部用例）当前 0 失败。
 
-- 以 Windows x64 配置；
-- 启用 `huawei` 驱动和本项目的合成器改动；
-- 将构建产物 `monado-service.exe`、`openxr_monado.dll` 及其依赖 DLL 放入 Release 的 `runtime\`。
+  3.2  真实应用实测
 
-> 说明：本项目没有把完整 Monado 的依赖打包进仓库，因此 Monado 本体仍需 CMake + vcpkg 环境；`build_tools.cmd` 只负责仓库内自研的 posehost 和全部独立工具。
+  · SUPERHOT VR   ：present ≈ 90–91.7 fps
+  · Beat Saber    ：可正常进入并游玩
+  · Euro Truck Simulator 2（ETS2）：≈ 90.3 fps；座位型应用，重钉回正正常
+  · hello_xr（Khronos 官方示例）：DX11 可跑
+  · pace/d3d11_pace_test：可跑
 
-## 组装 Release
+  3.3  兼容性设计上的取舍（刻意不做的事）
 
-仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 `packaging/` 组合成如下目录，且**不得放入任何华为官方文件、SteamVR 文件、日志或个人配置**：
+  · 不广告未实现的扩展：手部追踪、眼动、平面检测、空间锚点、FFR、空间扭曲、
+    D3D12 导入型交换链以外的高级能力等 —— CTS 对这些自动跳过，应用也能正确
+    地知道不支持。
+  · 不做刷新率切换：只广告 90 Hz 单档，避免改显示模式带来的黑屏 / DXGI 重建 /
+    独占全屏失效风险。
+  · 不做 FFR、多屏、截图录屏：保持直通路径简单、开销低。
+  · 渲染分辨率严格按官方推荐值（单眼 1600×1600），不额外超采样。
 
-```text
-HuaweiXR-Runtime-V1.0/
-  start.ps1
-  stop.ps1
-  run_runtime.ps1
-  supervise_runtime.ps1
-  install-openxr.ps1
-  hwrx.config.json
-  README.txt
-  LICENSE
-  THIRD_PARTY_NOTICES.txt
-  third_party_licenses/
-  runtime/
-    monado-service.exe
-    openxr_monado.dll
-    posehost.exe
-    openxr_hwrx.json           （首次启动或 install-openxr 时生成）
-    envmap.txt
-    cjson.dll
-    hidapi.dll
-    libusb-1.0.dll
-    pthreadVCE3.dll
-    SDL2.dll
-    vulkan-1.dll
-  tools/
-    hwrx-switch.exe
-    hwrx-panel.exe
-    hwrx-overlay.exe
-    hwrx-desktop.exe
-    hwrx-light.exe
-    hwrx-pcmode.exe
-    hwrx-display-reset.ps1
-    hwrx_config.py
-    openxr_loader.dll
-    hwrx.desktop.state
-    3dof/
-      hwrx-3dof.exe
-```
+  3.4  兼容性相关的关键修复（举几个例子）
 
-`packaging/` 里的启动脚本假设 Release 根目录布局；`run_runtime.ps1` 会优先从用户本机的标准华为官方安装路径查找 `Hmd.dll`，找不到时提示用户自行安装官方驱动。
+  · eye-to-head 官方眼位偏置并入 head / view 位姿质心，修复 CTS
+    xrLocateSpace_xrLocateViews 一致性检查（VIEW 空间与视图质心差约 11 mm）。
+  · 运行时按 XrTime 用厂商速度外推最多 1 帧，位姿延迟 age ≈ 7–12 ms。
+  · 座位型应用（ETS2）重钉时刷新 per-app LOCAL 快照并推送 reference space
+    change，修复“转头后重钉跑到脑后 / 埋进车座”。
+  · 手柄交互档（Generic / Touch）与扳机有效档位可调，修复部分游戏键位错乱。
+  · 手柄丢失 / 遮挡返回 invalid，恢复后自动重定位；套件掉线自动退回 3DoF。
 
-## 许可
+══════════════════════════════════════════════════════════════════════════════
+  四、仓库内容
+══════════════════════════════════════════════════════════════════════════════
 
-- 本仓库自有代码采用 Boost Software License 1.0，见根目录 `LICENSE`。
-- 上游组件及 Release 运行时 DLL 的许可说明见 `THIRD_PARTY_NOTICES.txt`；完整文本见 `monado/LICENSES/` 和 `third_party/licenses/`。
-- 官方驱动及其接口的使用受华为许可协议约束；本项目不提供、不托管官方驱动。
+  本仓库只包含源代码和构建脚本，不包含编译产物和厂商专有文件：
 
-## 免责声明
+  monado/                   Monado 25.1.0 源码、huawei 驱动改动及上游设计与
+                            构建文档（monado/doc/，Markdown 文档统一为 .txt）
+    └ src/xrt/drivers/huawei/   驱动模块：
+        huawei_hmd*.c          头显生命周期 / 位姿 / 参考系 / 视角光学
+        huawei_ctrl.c          手柄 HID 与输入映射
+        huawei_shm.c           与 posehost / 3dof / 工具之间的共享内存
+        huawei_floor.c         地面与身高
+        huawei_distortion.c    畸变
+        huawei_dof3.c          3DoF 回退
+        huawei_usbinfo.c / huawei_prober.c  设备信息与探测
+  fakehost/                 posehost 源码：加载用户本机官方 Hmd.dll，
+                            发布位姿/速度/属性到共享内存，含触觉、相机抓帧、
+                            看门狗与启动守卫（host*.cpp）
+  tools/panel/              运行时控制中心 / 参数面板源码（hwrx-panel.exe）
+  tools/overlay/            菜单 / 桌面 / 校准 overlay、手模与枪模源码
+  tools/3dof/               眼镜单体 3DoF 姿态发布器源码（hwrx-3dof.exe）
+  tools/desktop/            桌面模式窗口源码（hwrx-desktop.exe）
+  tools/switch/             运行时 / 官方助手切换器源码（hwrx-switch.exe）
+  tools/light/              点亮面板、切回 PC 模式辅助工具源码
+  tools/hwrx_config.py      配置 JSON 到环境变量的映射工具
+  packaging/                Release 包使用的启动、停止、OpenXR 注册脚本、
+                            默认配置和中文使用说明
+  third_party/openxr_loader/  OpenXR Loader 导出定义（用于生成导入库，不含二进制）
+  third_party/licenses/     Release 运行时依赖的第三方许可文本
+  monado/LICENSES/          Monado 上游第三方许可文本
+  验证记录.txt / 验证证据/   CTS 摘要与原始结果 XML（已脱敏）
 
-本项目按“现状”提供，不对兼容性、稳定性或特定用途适用性作任何保证。
-使用前请自行确认符合当地法律、设备许可协议和第三方软件许可。
+  仓库中 不包含：
+  · HwPCVRAssistant 官方助手
+  · Hmd.dll、driver_huaweiVR.dll、VR6DOF.dll 等华为官方组件
+  · vrclient_x64.dll 等 SteamVR / OpenComposite 文件
+  · 反汇编文本、逆向脚本、抓包、日志、设备序列化配置、截图和编译产物
+
+══════════════════════════════════════════════════════════════════════════════
+  五、从源码构建
+══════════════════════════════════════════════════════════════════════════════
+
+  环境要求：
+    1. Windows 10/11 x64
+    2. Visual Studio Build Tools 2022（含“使用 C++ 的桌面开发”/MSVC x64 工具）
+       和 Windows 10/11 SDK
+    3. CMake 与 vcpkg（仅在构建 Monado 时需要）
+
+  5.1  一键构建 posehost 和全部工具
+
+  在仓库根目录运行：
+
+      build_tools.cmd
+
+  脚本会自动通过 vswhere.exe 查找最新的 Visual Studio 安装并调用 vcvars64.bat，
+  不需要手改本机路径。它会构建：
+
+      tools\panel\hwrx-panel.exe        tools\switch\hwrx-switch.exe
+      tools\overlay\hwrx-overlay.exe    tools\light\hwrx-light.exe
+      tools\3dof\hwrx-3dof.exe          tools\light\hwrx-pcmode.exe
+      tools\desktop\hwrx-desktop.exe    fakehost\posehost.exe
+
+  overlay 的 OpenXR 导入库会在 tools\overlay\obj\openxr_loader.lib 现场生成
+  （使用 third_party\openxr_loader\openxr_loader.def），不需要把 .lib 或 .dll
+  提交到仓库。
+
+  运行 overlay / OpenXR 客户端时，需要把 OpenXR Loader 的 openxr_loader.dll 放到
+  tools\ 目录（Release 包已经自带）。源码仓库不提交这个二进制；可从
+  OpenXR-SDK-Source 官方项目构建，或从官方 Release 获取对应的 Windows x64 版本。
+
+  5.2  构建 Monado 运行时
+
+  monado/ 是 Monado 25.1.0 源码树，按 Monado 的 CMake 流程配置并构建 Windows x64
+  目标，例如生成 monado-service.exe 和 openxr_monado.dll。
+
+  常用上游文档见 monado/README.txt、monado/CMakePresets.json 和
+  monado/vcpkg.json。构建时需要：
+
+    · 以 Windows x64 配置；
+    · 启用 huawei 驱动和本项目的合成器改动；
+    · 将构建产物 monado-service.exe、openxr_monado.dll 及其依赖 DLL 放入
+      Release 的 runtime\。
+
+  说明：本项目没有把完整 Monado 的依赖打包进仓库，因此 Monado 本体仍需
+  CMake + vcpkg 环境；build_tools.cmd 只负责仓库内自研的 posehost 和全部独立工具。
+
+══════════════════════════════════════════════════════════════════════════════
+  六、组装 Release
+══════════════════════════════════════════════════════════════════════════════
+
+  仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
+  如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
+
+    HuaweiXR-Runtime-V1.0/
+      start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
+      install-openxr.ps1
+      hwrx.config.json / README.txt / LICENSE / THIRD_PARTY_NOTICES.txt
+      third_party_licenses/
+      VERIFICATION.txt
+      VERIFICATION_EVIDENCE/
+      runtime/
+        monado-service.exe / openxr_monado.dll / posehost.exe
+        openxr_hwrx.json      （首次启动或 install-openxr 时生成）
+        envmap.txt
+        cjson.dll / hidapi.dll / libusb-1.0.dll / pthreadVCE3.dll
+        SDL2.dll / vulkan-1.dll
+      tools/
+        hwrx-switch.exe / hwrx-panel.exe / hwrx-overlay.exe
+        hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe
+        hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
+        hwrx.desktop.state
+        3dof/hwrx-3dof.exe
+
+  packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先从
+  用户本机的标准华为官方安装路径查找 Hmd.dll，找不到时提示用户自行安装官方驱动。
+
+  当前 Release 附件（GitHub Releases 页面 V1.0）：
+    · HuaweiXR-Runtime-V1.0.zip
+    · SHA256SUMS.txt
+
+══════════════════════════════════════════════════════════════════════════════
+  七、许可
+══════════════════════════════════════════════════════════════════════════════
+
+  · 本仓库自有代码采用 Boost Software License 1.0，见根目录 LICENSE。
+  · 上游组件及 Release 运行时 DLL 的许可说明见 THIRD_PARTY_NOTICES.txt；
+    完整文本见 monado/LICENSES/ 和 third_party/licenses/。
+  · 官方驱动及其接口的使用受华为许可协议约束；本项目不提供、不托管官方驱动。
+
+══════════════════════════════════════════════════════════════════════════════
+  八、欢迎社区参与：修改、拓展、提 PR
+══════════════════════════════════════════════════════════════════════════════
+
+  这个项目是从“能让自己的 VR Glass 跑起来”开始的，还有很多可以做得更好的地方。
+  欢迎任何人 fork、改代码、开 Issue、提 Pull Request —— 修 bug、加功能、补文档、
+  报兼容问题都欢迎。
+
+  你可以从这些方向入手：
+
+  · 新游戏 / 新应用兼容：遇到 OpenXR 应用跑不起来或键位不对，欢迎带日志开 Issue
+    （请先移除设备序列号和个人路径）。
+  · 手柄与输入：不同游戏的按键习惯差异很大，欢迎贡献新的交互档 / 映射方案。
+  · 3DoF / 6DoF 追踪与位姿：更稳的姿态、延迟优化、丢追踪恢复策略。
+  · 显示与光学：畸变、投影、IPD 模型、更广的 FOV 尝试。
+  · 运行时界面与工具：主菜单、桌面模式、校准流程、控制中心体验。
+  · 扩展支持：如果你愿意实现并验证 CTS，新增扩展广告 PR 非常欢迎
+    —— 但请同时更新 验证记录.txt 和 验证证据/。
+  · 文档与翻译：使用说明、排障手册、英文版文档。
+
+  提 PR 前的小建议：
+
+    1. 先开 Issue 说明你想改什么（尤其是较大的改动），避免方向不一致白做；
+    2. 改完自测并保留可复现的证据（日志、CTS 结果等）；
+    3. 不要提交任何厂商专有文件、官方 DLL、反汇编/逆向产物或个人日志；
+    4. 遵循仓库现有的代码风格与文件布局。
+
+══════════════════════════════════════════════════════════════════════════════
+  九、免责声明
+══════════════════════════════════════════════════════════════════════════════
+
+  本项目按“现状”提供，不对兼容性、稳定性或特定用途适用性作任何保证。
+  使用前请自行确认符合当地法律、设备许可协议和第三方软件许可。
