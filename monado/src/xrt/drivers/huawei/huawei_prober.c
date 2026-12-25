@@ -76,12 +76,13 @@ huawei_prober_autoprobe(struct xrt_auto_prober *xap,
 
 	out_xdevs[0] = huawei_hmd_create();
 	int num = out_xdevs[0] != NULL ? 1 : 0;
-	fprintf(stderr, "HWRXPROBE: autoprobe called, hmd=%p num=%d kit=%d\n", (void *)out_xdevs[0], num,
-	        (int)huawei_ctrl_kit_present());
-
-	// The controllers only exist when the 6DoF kit is plugged in. They are
-	// picked up through the kit's vendor HID interface, see huawei_ctrl.c.
-	if (num > 0 && huawei_ctrl_kit_present()) {
+	// Controllers exist when the 6DoF kit is plugged in, or when the optional
+	// external 3DoF handheld helper (CF20) is enabled for this session. The
+	// kit still wins at pose/input time when both are available.
+	bool cf20 = huawei_cf20_enabled();
+	fprintf(stderr, "HWRXPROBE: autoprobe called, hmd=%p num=%d kit=%d cf20=%d\n",
+	        (void *)out_xdevs[0], num, (int)huawei_ctrl_kit_present(), (int)cf20);
+	if (num > 0 && (huawei_ctrl_kit_present() || cf20)) {
 		out_xdevs[num++] = huawei_ctrl_create(true);
 		out_xdevs[num++] = huawei_ctrl_create(false);
 	}

@@ -21,7 +21,12 @@ hwrx.config.json.bak*
 hwrx.*.state
 !packaging/hwrx.desktop.state
 hwrx.*.txt
+hwrx_selfcheck.txt
+hwrx_selfcheck_*.txt
 profiles/
+# Default device profiles shipped with the fusion helper
+!tools/fusion/profiles/
+!tools/fusion/profiles/*.json
 
 # Official / proprietary binaries must never be committed
 HwPCVRAssistant*

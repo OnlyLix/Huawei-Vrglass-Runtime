@@ -28,6 +28,14 @@
 
 #include "os/os_time.h"
 
+#include <time.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "util/u_debug.h"
 #include "util/u_misc.h"
 #include "util/u_time.h"
@@ -448,9 +456,82 @@ oxr_session_enumerate_formats2(struct oxr_logger *log,
 }
 #endif
 
+static bool
+hwrx_exe_is_seated_whitelist(void)
+{
+#ifdef _WIN32
+	char path[MAX_PATH] = {0};
+	DWORD n = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
+	if (n == 0 || n >= sizeof(path)) {
+		return false;
+	}
+	for (DWORD i = 0; i < n; i++) {
+		if (path[i] >= 'A' && path[i] <= 'Z') {
+			path[i] = (char)(path[i] - 'A' + 'a');
+		}
+	}
+	return strstr(path, "eurotrucks2") != NULL || strstr(path, "eurotrucks2") != NULL ||
+	       strstr(path, "americantrucksim") != NULL || strstr(path, "ets2") != NULL;
+#else
+	return false;
+#endif
+}
+
+static void
+hwrx_seated_mode_for_session(struct oxr_logger *log, struct oxr_session *sess)
+{
+	/* The shared control block carries two words for this feature (see
+	 * hwrx_ctrl_shm.h): seated_mode (service -> app, from the config) and
+	 * seated_app (app -> service, the decision the driver acts on). */
+	struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+	const char *mode = getenv("HWRX_SEATED_APP_MODE");
+	if (mode == NULL || mode[0] == '\0') {
+		/* Games started by Steam have no HWRX_* environment; use the mode the
+		 * service published from hwrx.config.json. */
+		if (ctrl != NULL) {
+			int32_t m = ctrl->seated_mode;
+			if (m == 1) {
+				mode = "force";
+			} else if (m == 2) {
+				mode = "off";
+			}
+		}
+	}
+	bool force = mode != NULL && (_stricmp(mode, "force") == 0 || _stricmp(mode, "1") == 0);
+	bool off = mode != NULL && (_stricmp(mode, "off") == 0 || _stricmp(mode, "0") == 0);
+	bool active = false;
+	const char *why = "off";
+
+	if (force) {
+		active = true;
+		why = "force";
+	} else if (!off) {
+		if (sess->hwrx_saw_local_space && !sess->hwrx_saw_nonlocal_space) {
+			active = true;
+			why = "auto:local-only";
+		} else if (hwrx_exe_is_seated_whitelist()) {
+			active = true;
+			why = "auto:exe-whitelist";
+		} else {
+			why = "auto:normal";
+		}
+	}
+	hwrx_tune_set_seated_app(active);
+	sess->hwrx_seated_owner = active;
+	if (ctrl != NULL) {
+		/* The driver that applies the reference origin height runs in
+		 * monado-service, not in this process: publish the decision. */
+		ctrl->seated_app = active ? 1 : 0;
+		ctrl->seated_tick_ms = (uint32_t)(os_monotonic_get_ns() / 1000000ULL);
+	}
+	oxr_log(log, "HWRX seated-app mode: %s (%s), local=%d nonlocal=%d", active ? "ON" : "off", why,
+	       (int)sess->hwrx_saw_local_space, (int)sess->hwrx_saw_nonlocal_space);
+}
+
 XrResult
 oxr_session_begin(struct oxr_logger *log, struct oxr_session *sess, const XrSessionBeginInfo *beginInfo)
 {
+	hwrx_seated_mode_for_session(log, sess);
 	/*
 	 * If the session is not running when the application calls xrBeginSession, but the session is not yet in the
 	 * XR_SESSION_STATE_READY state, the runtime must return error XR_ERROR_SESSION_NOT_READY.
@@ -556,6 +637,18 @@ oxr_session_begin(struct oxr_logger *log, struct oxr_session *sess, const XrSess
 XrResult
 oxr_session_end(struct oxr_logger *log, struct oxr_session *sess)
 {
+	/* Release the seated-mode request only if this session turned it on, so an
+	 * overlay/helper session ending cannot switch a running game back to floor origin. */
+	if (sess->hwrx_seated_owner) {
+		hwrx_tune_set_seated_app(false);
+		{
+			struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+			if (ctrl != NULL) {
+				ctrl->seated_app = 0;
+			}
+		}
+		sess->hwrx_seated_owner = false;
+	}
 	// there is a bug in Unreal 4 where calling this function will result in a crash, so skip it.
 	if (sess->sys->inst->quirks.skip_end_session) {
 		return XR_SUCCESS;
@@ -1155,6 +1248,14 @@ do_wait_frame_and_checks(struct oxr_logger *log,
 XrResult
 oxr_session_frame_wait(struct oxr_logger *log, struct oxr_session *sess, XrFrameState *frameState)
 {
+	/* Heartbeat for the service-side seated-mode request; see hwrx_ctrl_shm.h. */
+	if (sess->hwrx_seated_owner) {
+		struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+		if (ctrl != NULL) {
+			ctrl->seated_tick_ms = (uint32_t)(os_monotonic_get_ns() / 1000000ULL);
+			ctrl->seated_app = 1;
+		}
+	}
 	//! @todo this should be carefully synchronized, because there may be
 	//! more than one session per instance.
 	XRT_MAYBE_UNUSED timepoint_ns now = time_state_get_now_and_update(sess->sys->inst->timekeeping);
@@ -1298,6 +1399,19 @@ static XrResult
 oxr_session_destroy(struct oxr_logger *log, struct oxr_handle_base *hb)
 {
 	struct oxr_session *sess = (struct oxr_session *)hb;
+
+	/* Apps may destroy the session without calling xrEndSession (e.g. closing
+	 * the window). Release the seated-mode request here as well. */
+	if (sess->hwrx_seated_owner) {
+		hwrx_tune_set_seated_app(false);
+		{
+			struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+			if (ctrl != NULL) {
+				ctrl->seated_app = 0;
+			}
+		}
+		sess->hwrx_seated_owner = false;
+	}
 
 	XrResult ret = oxr_event_remove_session_events(log, sess);
 

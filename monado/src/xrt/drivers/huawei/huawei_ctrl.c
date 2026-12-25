@@ -53,11 +53,17 @@
 #include "huawei_math.h"
 #include "hwrx_shm.h"
 #include "util/hwrx_ctrl_shm.h"
+#include "util/hwrx_ext_shm.h"
 #include "util/hwrx_sysui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h> // offsetof, for the shared block layout
+
+//! Latest head pose in the local frame (defined in huawei_hmd.c, declared in
+//! huawei_internal.h). Used by the external 3DoF handheld anchor.
+extern struct xrt_pose g_last_head;
+extern bool g_last_head_valid;
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -116,13 +122,18 @@ struct huawei_ctrl_buttons
 	float r_trig_v;
 
 	// Set once a frame has been parsed, used by the u_var panel to show that
-	// the reader thread is alive.
+	// the reader thread is alive. valid/last_ms let the input bridge distinguish
+	// a fresh real controller report from stale buttons after the kit is gone.
 	bool have_frame;
+	bool valid;
 	uint32_t frames;
+	uint32_t last_ms;
 };
 
 static struct huawei_ctrl_shared g_ctrl_shared;
 static struct huawei_ctrl_buttons g_ctrl_buttons;
+static uint8_t g_ctrl_battery_level[2];
+static bool g_ctrl_battery_valid[2];
 
 /*
  * Controller 6DoF poses ride in the same block posehost publishes for the head
@@ -546,6 +557,7 @@ hw_ctrl_thread(LPVOID param)
 		}
 	}
 	uint32_t raw_frames = 0;
+	uint8_t last_battery_log[2] = {0xff, 0xff};
 
 	/* Diagnostics: this reader is the only path that turns the kit's HID
 	 * reports into button state, so make it observable. Counters are printed
@@ -611,7 +623,7 @@ hw_ctrl_thread(LPVOID param)
 			}
 		}
 
-		struct huawei_ctrl_buttons b;
+		struct huawei_ctrl_buttons b = {0};
 
 		// Left hand.
 		// Byte 74 carries a 0..4 trigger level, not a bit: the low nibble is
@@ -673,9 +685,36 @@ hw_ctrl_thread(LPVOID param)
 
 		EnterCriticalSection(&g_ctrl_shared.lock);
 		b.have_frame = true;
+		b.valid = true;
+		b.last_ms = (uint32_t)GetTickCount64();
 		b.frames = g_ctrl_buttons.frames + 1;
 		g_ctrl_buttons = b;
+		/* Each hand's block ends with two bytes: presence/capacity at
+		 * buf[72]/buf[108] (100 while the controller is active, 0 once its
+		 * battery is pulled or it goes to sleep) and remaining charge at
+		 * buf[73]/buf[109] (90, matching Huawei PC VR Assistant's L 90% / R 90%).
+		 * Verified 2026-12-26: pulling the left battery leaves buf[72]=0 and
+		 * buf[73]=90 while the official assistant shows "未连接"; both fields
+		 * also read 0/90 while asleep. Gate on 72/108 first so a missing or
+		 * sleeping controller is never reported as 90%. Accept 1..100 only. */
+		g_ctrl_battery_level[0] = buf[73];
+		g_ctrl_battery_level[1] = buf[109];
+		g_ctrl_battery_valid[0] = buf[72] >= 1 && buf[72] <= 100 && buf[73] >= 1 && buf[73] <= 100;
+		g_ctrl_battery_valid[1] = buf[108] >= 1 && buf[108] <= 100 && buf[109] >= 1 && buf[109] <= 100;
+		bool bv0 = g_ctrl_battery_valid[0];
+		bool bv1 = g_ctrl_battery_valid[1];
+		uint8_t bl = buf[73];
+		uint8_t br = buf[109];
 		LeaveCriticalSection(&g_ctrl_shared.lock);
+		if ((bv0 || bv1) &&
+		    (last_battery_log[0] != (bv0 ? bl : 0) || last_battery_log[1] != (bv1 ? br : 0))) {
+			last_battery_log[0] = bv0 ? bl : 0;
+			last_battery_log[1] = bv1 ? br : 0;
+			fprintf(stderr, "HUAWEI_CTRL battery left=%u%%%s right=%u%%%s (bytes 72/73=%u/%u 108/109=%u/%u)\n",
+			        (unsigned)bl, bv0 ? "" : "(invalid)", (unsigned)br, bv1 ? "" : "(invalid)",
+			        (unsigned)buf[72], (unsigned)buf[73], (unsigned)buf[108], (unsigned)buf[109]);
+			fflush(stderr);
+		}
 
 		{
 			uint64_t nowd = GetTickCount64();
@@ -772,31 +811,159 @@ huawei_ctrl_kit_present(void)
 }
 
 /*!
- * Live kit-connected check (cached 1 s): the mode switch between 6DoF (kit
- * plugged in) and glasses-only 3DoF (kit absent). Unlike
- * huawei_ctrl_kit_present() this re-enumerates the HID interface, so an
- * unplug while the runtime is running is noticed too.
+ * Optional external 3DoF handheld enabled for this session. run_runtime.ps1
+ * maps cf20.enabled in hwrx.config.json to HWRX_CF20_ENABLE (1/0) before
+ * starting monado-service; when the variable is absent (manual testing), a
+ * live Local\HuaweiXR_ExtInput block from hwrx-fusion.exe also counts.
  */
 bool
-huawei_kit_connected(void)
+huawei_cf20_enabled(void)
 {
-	static uint64_t last_ms;
-	static bool last;
-	uint64_t now = GetTickCount64();
-	if (last_ms != 0 && now - last_ms < 1000) {
-		return last;
+	char buf[32] = {0};
+	size_t len = 0;
+	if (getenv_s(&len, buf, sizeof(buf), "HWRX_CF20_ENABLE") == 0 && len > 0) {
+		return buf[0] == '1' || buf[0] == 't' || buf[0] == 'T' || buf[0] == 'y' ||
+		       buf[0] == 'Y';
 	}
-	last_ms = now;
+	HANDLE h = OpenFileMappingA(FILE_MAP_READ, FALSE, HWREXT_SHM_NAME);
+	if (h == NULL) {
+		return false;
+	}
+	struct hwrx_ext_shm *v =
+	    (struct hwrx_ext_shm *)MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(*v));
+	bool ok = v != NULL && v->magic == HWREXT_SHM_MAGIC && v->version == HWREXT_SHM_VERSION;
+	if (v != NULL) {
+		UnmapViewOfFile(v);
+	}
+	CloseHandle(h);
+	return ok;
+}
+
+/*!
+ * Live kit-connected check: the mode switch between 6DoF (kit plugged in) and
+ * glasses-only 3DoF (kit absent). Unlike huawei_ctrl_kit_present() this keeps
+ * re-enumerating the HID interface, so an unplug while the runtime is running
+ * is noticed too.
+ *
+ * Presence is reported at once, but an absent report is held for
+ * HWRX_KIT_ABSENT_HOLD_MS. While the plug makes contact the USB device
+ * re-enumerates and the HID interface vanishes for a second or two at a time;
+ * without the hold each bounce flipped the tracking mode
+ * 6DoF -> 3DoF -> 6DoF, restarted posehost, re-pinned the reference and reset
+ * the CF20 origin again (8 recenter pushes in 18 s during the 2026-12-25
+ * hotplug test). A real unplug still switches to 3DoF after the hold.
+ *
+ * 1225-opt3 C2 (OPT-007): the enumeration (SetupDi + CreateFileW, 1-10 ms)
+ * used to run on whichever thread's call happened to be the first after the
+ * 1 s cache expired - the frame thread (huawei_hmd_get_tracked_pose), the
+ * 10 ms controller pose thread and the floor thread all call this. Now a
+ * dedicated thread owns the probe (same ~1 s cadence, same hold logic) and
+ * every caller only reads one aligned word.
+ */
+#define HWRX_KIT_ABSENT_HOLD_MS 4000u
+
+static volatile LONG g_kit_connected = 0;   //!< 0 = absent, 1 = present (after hold).
+static volatile LONG g_kit_probe_state = 0; //!< 0 = idle, 1 = first probe running, 2 = thread owns it.
+
+static LONG
+hw_ctrl_probe_kit_once(void)
+{
 	HANDLE h = hw_ctrl_open();
 	if (h != INVALID_HANDLE_VALUE) {
 		CloseHandle(h);
-		last = true;
-	} else {
-		last = false;
+		return 1;
 	}
-	return last;
+	return 0;
 }
 
+static DWORD WINAPI
+hw_ctrl_kit_probe_thread(LPVOID param)
+{
+	(void)param;
+	bool last = g_kit_connected != 0;
+	uint64_t absent_since_ms = 0;
+	for (;;) {
+		bool present = hw_ctrl_probe_kit_once() != 0;
+		if (present) {
+			last = true;
+			absent_since_ms = 0;
+		} else if (!last) {
+			/* Never seen present yet: stay absent. */
+		} else if (absent_since_ms == 0) {
+			/* First miss: start the hold, keep reporting connected. */
+			absent_since_ms = GetTickCount64();
+		} else if (GetTickCount64() - absent_since_ms >= HWRX_KIT_ABSENT_HOLD_MS) {
+			last = false;
+			absent_since_ms = 0;
+		}
+		InterlockedExchange(&g_kit_connected, last ? 1 : 0);
+		/* ~1 s between probes, the cadence the old 1 s cache had. The probe
+		 * itself costs a few ms, so 950 ms keeps the period close to 1 s. */
+		Sleep(950);
+	}
+	return 0;
+}
+
+bool
+huawei_kit_connected(void)
+{
+	if (InterlockedCompareExchange(&g_kit_probe_state, 1, 0) == 0) {
+		/* First call in the process: probe once synchronously so callers do not
+		 * see a false "absent" during startup, then hand polling to the thread. */
+		InterlockedExchange(&g_kit_connected, hw_ctrl_probe_kit_once());
+		if (CreateThread(NULL, 0, hw_ctrl_kit_probe_thread, NULL, 0, NULL) == NULL) {
+			/* No thread available: behave like the old on-demand probe and
+			 * retry the thread on the next call. */
+			InterlockedExchange(&g_kit_probe_state, 0);
+		} else {
+			InterlockedExchange(&g_kit_probe_state, 2);
+		}
+	} else {
+		/* Another thread holds the one-time startup probe: wait for it (bounded)
+		 * instead of reporting a premature "absent". */
+		for (int i = 0; i < 1000 && g_kit_probe_state == 1; i++) {
+			Sleep(1);
+		}
+	}
+	return g_kit_connected != 0;
+}
+
+/*!
+ * True when the 6DoF kit is plugged in AND at least one kit controller is
+ * actually awake: its pose slot must be fresh (posehost is still publishing)
+ * and carry a real 6DoF fix. A plugged kit whose controllers went to sleep
+ * keeps the HID handle open and keeps streaming empty frames, so
+ * huawei_kit_connected() alone would wrongly mask the CF20 fallback handheld.
+ * A short 5 s hold avoids flipping sources during a brief tracking loss; once
+ * the kit controllers wake up they take priority again immediately.
+ */
+/*!
+ * Per-hand variant of huawei_kit_controllers_active(): true only while THAT
+ * kit controller is awake and publishing a valid 6DoF pose. The CF20 fills in
+ * for whichever hand slot the kit is not currently driving, so a sleeping or
+ * missing kit hand never blocks the external handheld (all handhelds are
+ * equivalent once the kit can sleep).
+ */
+static bool
+huawei_kit_controller_active(bool left)
+{
+	if (!huawei_kit_connected()) {
+		return false;
+	}
+	if (hw_ctrl_pose_block() == NULL) {
+		/* Pose service not up yet: keep kit priority until it can be judged. */
+		return true;
+	}
+	struct hwrx_dev_pose slot;
+	memset(&slot, 0, sizeof(slot));
+	return hw_ctrl_read_slot(left, &slot) && (slot.flags & HWRX_F_POSE_VALID) != 0 && slot.result == 200;
+}
+
+bool
+huawei_kit_controllers_active(void)
+{
+	return huawei_kit_controller_active(true) || huawei_kit_controller_active(false);
+}
 #else // !_WIN32
 
 static void
@@ -820,11 +987,22 @@ huawei_ctrl_kit_present(void)
 }
 
 bool
+huawei_cf20_enabled(void)
+{
+	return false;
+}
+
+bool
 huawei_kit_connected(void)
 {
 	return false;
 }
 
+bool
+huawei_kit_controllers_active(void)
+{
+	return false;
+}
 #endif // _WIN32
 
 
@@ -867,6 +1045,9 @@ struct huawei_ctrl
 
 	//! True when the last sample had a usable 6DoF pose from the tracking kit.
 	bool pose_tracked;
+	//! True when pose_tracked comes from the external 3DoF input helper
+	//! (fixed-position controller): orientation tracked, position synthetic.
+	bool pose_source_cf20;
 
 	//! When the current tracking run started, used to debounce short dropouts.
 	uint64_t pose_lost_since_ms;
@@ -939,23 +1120,358 @@ huawei_ctrl_destroy(struct xrt_device *xdev)
 	u_device_free(&hc->base);
 }
 
+#ifdef _WIN32
+
+/*
+ * Optional external 3DoF handheld input (CF20 over BLE, published by
+ * tools/fusion/hwrx-fusion.exe in Local\HuaweiXR_ExtInput).
+ *
+ * Priority rule: the 6DoF kit wins while connected AND its controllers are awake
+ * (huawei_kit_controllers_active()). Kit absent or controllers asleep -> CF20. The helper
+ * reports orientation relative to its recenter origin; the driver anchors the
+ * hand at head position + head-yaw * configured offset and aligns the hand's
+ * initial heading with the head yaw captured at the recenter edge, matching
+ * the reference CF20 SteamVR driver without ever claiming 6DoF.
+ */
+struct hw_ext_snapshot
+{
+	bool connected;
+	uint32_t source;
+	uint32_t role;
+	uint32_t caps;    //!< HWREXT_CAP_* advertised by the active device profile.
+	uint32_t buttons; //!< Logical mask already mapped by the active profile.
+	uint32_t phys_buttons; //!< 6DoF physical button mask (CF20), 0 if unused.
+	float trigger;
+	float stick[2];
+	bool quat_valid;
+	struct xrt_quat q;
+	uint32_t gen;
+	float off[3];
+	float deadzone;
+	char id[HWREXT_ID_LEN];
+	char profile[HWREXT_PROFILE_LEN];
+};
+
+struct hw_ext_ctx
+{
+	HANDLE map;
+	struct hwrx_ext_shm *view;
+	bool writable; //!< map has write access, so recenter_req can be bumped
+	uint64_t last_try_ms;
+	uint32_t last_gen;
+	struct xrt_quat heading;
+	bool heading_valid;
+	uint64_t last_log_ms;
+	bool recenter_gen_valid;
+	uint32_t last_sysui_gen;
+};
+
+static struct hw_ext_ctx g_ext;
+
+static bool
+hw_ext_open(void)
+{
+	if (g_ext.map == NULL) {
+		uint64_t now = GetTickCount64();
+		if (now - g_ext.last_try_ms < 500) {
+			return false;
+		}
+		g_ext.last_try_ms = now;
+		/* Write access is needed to ask hwrx-fusion.exe for an origin reset on
+		 * the in-headset recenter; fall back to read-only if the helper created
+		 * the block read-only for us. */
+		HANDLE h = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, HWREXT_SHM_NAME);
+		DWORD access = FILE_MAP_ALL_ACCESS;
+		if (h == NULL) {
+			h = OpenFileMappingA(FILE_MAP_READ, FALSE, HWREXT_SHM_NAME);
+			access = FILE_MAP_READ;
+		}
+		if (h == NULL) {
+			return false;
+		}
+		struct hwrx_ext_shm *v =
+		    (struct hwrx_ext_shm *)MapViewOfFile(h, access, 0, 0, sizeof(*v));
+		if (v == NULL) {
+			CloseHandle(h);
+			return false;
+		}
+		g_ext.map = h;
+		g_ext.view = v;
+		g_ext.writable = (access == FILE_MAP_ALL_ACCESS);
+		g_ext.last_gen = 0;
+		g_ext.heading_valid = false;
+	}
+	struct hwrx_ext_shm *v = g_ext.view;
+	return v != NULL && v->magic == HWREXT_SHM_MAGIC && v->version == HWREXT_SHM_VERSION;
+}
+
+static void
+hw_ext_drop_map(void)
+{
+	if (g_ext.view != NULL) {
+		UnmapViewOfFile(g_ext.view);
+		g_ext.view = NULL;
+	}
+	if (g_ext.map != NULL) {
+		CloseHandle(g_ext.map);
+		g_ext.map = NULL;
+	}
+	g_ext.writable = false;
+	g_ext.last_gen = 0;
+	g_ext.heading_valid = false;
+}
+
+static bool
+hw_ext_read_ex(bool left, bool strict_role, struct hw_ext_snapshot *s)
+{
+	memset(s, 0, sizeof(*s));
+	if (!hw_ext_open()) {
+		return false;
+	}
+	struct hwrx_ext_shm *v = g_ext.view;
+	uint32_t now = (uint32_t)GetTickCount64();
+	if ((uint32_t)(now - v->tick_ms) > 5000u) {
+		// Dispatcher is gone or wedged: drop the mapping so a restarted
+		// helper gets picked up on the next call.
+		hw_ext_drop_map();
+		return false;
+	}
+
+	// Tear-free read of the live offset/deadzone edited by the control centre.
+	s->off[0] = HWREXT_DEFAULT_OFF_RIGHT;
+	s->off[1] = HWREXT_DEFAULT_OFF_UP;
+	s->off[2] = HWREXT_DEFAULT_OFF_FORWARD;
+	s->deadzone = HWREXT_DEFAULT_DEADZONE;
+	uint32_t s1 = v->cfg_seq;
+	if ((s1 & 1u) == 0u && s1 != 0u) {
+		float o0 = v->offset[0], o1 = v->offset[1], o2 = v->offset[2];
+		float dz = v->deadzone;
+		uint32_t s2 = v->cfg_seq;
+		if (s1 == s2) {
+			s->off[0] = o0;
+			s->off[1] = o1;
+			s->off[2] = o2;
+			if (dz >= 0.0f && dz <= 0.9f) {
+				s->deadzone = dz;
+			}
+		}
+	}
+
+	uint32_t want_role = left ? HWREXT_ROLE_LEFT : HWREXT_ROLE_RIGHT;
+	int pick = -1;
+	for (int i = 0; i < HWREXT_MAX_DEVICES; i++) {
+		const struct hwrx_ext_device *d = &v->dev[i];
+		if (!d->active || !d->connected) {
+			continue;
+		}
+		if (strict_role ? (d->role != want_role) : (d->source != HWREXT_SOURCE_CF20_BLE)) {
+			continue;
+		}
+		if ((uint32_t)(now - d->tick_ms) > 3000u) {
+			continue;
+		}
+		pick = i;
+		break;
+	}
+	if (pick < 0) {
+		return false;
+	}
+	const struct hwrx_ext_device *d = &v->dev[pick];
+	s->connected = true;
+	s->source = d->source;
+	s->role = d->role;
+	s->caps = d->caps;
+	s->buttons = d->buttons;
+	s->phys_buttons = d->phys_buttons;
+	s->trigger = d->trigger;
+	s->stick[0] = d->stick[0];
+	s->stick[1] = d->stick[1];
+	if (d->quat_valid) {
+		s->quat_valid = true;
+		s->q.x = d->quat[0];
+		s->q.y = d->quat[1];
+		s->q.z = d->quat[2];
+		s->q.w = d->quat[3];
+		math_quat_normalize(&s->q);
+	}
+	s->gen = v->recenter_gen;
+	strncpy_s(s->id, sizeof(s->id), d->id, _TRUNCATE);
+	strncpy_s(s->profile, sizeof(s->profile), d->profile, _TRUNCATE);
+	return true;
+}
+
+//! Fresh snapshot for the hand this controller represents (role-based).
+static bool
+hw_ext_input_snapshot(bool left, struct hw_ext_snapshot *s)
+{
+	return hw_ext_read_ex(left, true, s);
+}
+
+//! CF20 snapshot regardless of its assigned role, for cross-hand buttons.
+static bool
+hw_ext_cf20_snapshot(struct hw_ext_snapshot *s)
+{
+	return hw_ext_read_ex(false, false, s);
+}
+
+//! OR a CF20 physical-button mask into the 6DoF kit button state.
+static void
+hw_ctrl_buttons_add_phys(const struct hw_ext_snapshot *cf, struct huawei_ctrl_buttons *b)
+{
+	if (cf == NULL) {
+		return;
+	}
+	const uint32_t p = cf->phys_buttons;
+	if ((p & HWREXT_PBTN_L_TRIGGER) != 0) { b->l_trigger = true; if (cf->trigger > b->l_trig_v) b->l_trig_v = cf->trigger; }
+	if ((p & HWREXT_PBTN_L_GRIP) != 0) b->l_grip = true;
+	if ((p & HWREXT_PBTN_L_X) != 0) b->l_x = true;
+	if ((p & HWREXT_PBTN_L_Y) != 0) b->l_y = true;
+	if ((p & HWREXT_PBTN_L_STICK) != 0) b->l_stick_click = true;
+	if ((p & HWREXT_PBTN_L_MENU) != 0) b->l_menu = true;
+	if ((p & HWREXT_PBTN_R_TRIGGER) != 0) { b->r_trigger = true; if (cf->trigger > b->r_trig_v) b->r_trig_v = cf->trigger; }
+	if ((p & HWREXT_PBTN_R_GRIP) != 0) b->r_grip = true;
+	if ((p & HWREXT_PBTN_R_A) != 0) b->r_a = true;
+	if ((p & HWREXT_PBTN_R_B) != 0) b->r_b = true;
+	if ((p & HWREXT_PBTN_R_STICK) != 0) b->r_stick_click = true;
+	if ((p & HWREXT_PBTN_R_BALL) != 0) b->r_ball = true;
+	// Trigger is digital on CF20; some profiles leave the analog field at 0.
+	if (b->l_trigger && b->l_trig_v <= 0.0f) b->l_trig_v = 1.0f;
+	if (b->r_trigger && b->r_trig_v <= 0.0f) b->r_trig_v = 1.0f;
+}
+
+static void
+hw_ext_refresh_pose(struct huawei_ctrl *hc)
+{
+	/* In-headset recenter (menu long-press / home long-press, Ctrl+Alt+R) re-pins
+	 * the HMD heading. The CF20 orientation is relative to its own origin, so ask
+	 * hwrx-fusion.exe to drop that origin at the same moment: the attitude the
+	 * controller has right now becomes "wand pointing forward", exactly like the
+	 * 6DoF kit hand, whose orientation lives in the freshly re-pinned world
+	 * frame. Without this the CF20 ray stays anchored to whatever attitude the
+	 * controller happened to have when the helper connected. */
+	if (hw_ext_open() && g_ext.writable) {
+		uint32_t sgen = hwrx_sysui_recenter_generation();
+		if (!g_ext.recenter_gen_valid) {
+			g_ext.recenter_gen_valid = true;
+			g_ext.last_sysui_gen = sgen;
+		} else if (sgen != g_ext.last_sysui_gen) {
+			g_ext.last_sysui_gen = sgen;
+			InterlockedIncrement((volatile LONG *)&g_ext.view->recenter_req);
+			fprintf(stderr, "HUAWEI_CTRL CF20: runtime recenter gen=%u -> fusion origin reset requested\n",
+			        (unsigned)sgen);
+			fflush(stderr);
+		}
+	}
+	struct hw_ext_snapshot s;
+	bool have = hw_ext_input_snapshot(hc->left, &s);
+	// Buttons-only devices (e.g. XInput gamepads without IMU) advertise no
+	// orientation capability; synthesize a fixed hand pose in front of the
+	// head (position = head + yaw * offset, orientation = current head yaw)
+	// so their buttons still drive a usable controller. Devices that claim
+	// orientation but have no valid quaternion yet keep waiting.
+	bool synth_fixed_orientation = have && !s.quat_valid && (s.caps & HWREXT_CAP_ORIENTATION) == 0;
+	if (!have || (!s.quat_valid && !synth_fixed_orientation) || !g_last_head_valid) {
+		if (hc->pose_tracked && hc->pose_source_cf20) {
+			fprintf(stderr, "HUAWEI_CTRL CF20 %s 3DoF pose lost\n", hc->left ? "L" : "R");
+			fflush(stderr);
+			hc->pose_tracked = false;
+			hc->pose_source_cf20 = false;
+		}
+		return;
+	}
+
+	// Capture the head yaw on the recenter edge (helper increments gen when it
+	// sets a new origin) so "controller pointing forward" means world forward.
+	if (s.gen != g_ext.last_gen) {
+		g_ext.last_gen = s.gen;
+		hw_yaw_only(&g_last_head.orientation, &g_ext.heading);
+		g_ext.heading_valid = true;
+	}
+
+	// Position: head position + head-yaw * (right, up, forward) in OpenXR axes.
+	struct xrt_quat head_yaw;
+	hw_yaw_only(&g_last_head.orientation, &head_yaw);
+	struct xrt_vec3 off_local = {s.off[0], s.off[1], -s.off[2]};
+	struct xrt_vec3 off_world;
+	hw_quat_rotate(&head_yaw, &off_local, &off_world);
+
+	struct xrt_pose pose;
+	pose.position.x = g_last_head.position.x + off_world.x;
+	pose.position.y = g_last_head.position.y + off_world.y;
+	pose.position.z = g_last_head.position.z + off_world.z;
+
+	struct xrt_quat qout;
+	if (synth_fixed_orientation) {
+		qout = head_yaw;
+	} else if (g_ext.heading_valid) {
+		hw_quat_mul(&g_ext.heading, &s.q, &qout);
+		math_quat_normalize(&qout);
+	} else {
+		qout = s.q;
+	}
+	pose.orientation = qout;
+
+	hc->grip_pose = pose;
+	hc->pose_ns = 0;
+	hc->has_vel = false;
+	hc->vendor_result = 200;
+	if (!hc->pose_tracked || !hc->pose_source_cf20) {
+		fprintf(stderr, "HUAWEI_CTRL CF20 %s 3DoF pose acquired (fixed offset %.2f/%.2f/%.2f)\n",
+		        hc->left ? "L" : "R", (double)s.off[0], (double)s.off[1], (double)s.off[2]);
+		fflush(stderr);
+	}
+	hc->pose_tracked = true;
+	hc->pose_source_cf20 = true;
+	hc->pose_lost_since_ms = 0;
+
+	uint64_t now = GetTickCount64();
+	if (now - g_ext.last_log_ms > 5000) {
+		g_ext.last_log_ms = now;
+		fprintf(stderr,
+		        "HUAWEI_CTRL CF20 %s pos=(%.3f %.3f %.3f) q=(%.3f %.3f %.3f %.4f) "
+		        "buttons=0x%02x stick=(%.2f %.2f)\n",
+		        hc->left ? "L" : "R", pose.position.x, pose.position.y, pose.position.z,
+		        pose.orientation.x, pose.orientation.y, pose.orientation.z,
+		        pose.orientation.w, (unsigned)s.buttons, (double)s.stick[0],
+		        (double)s.stick[1]);
+		fflush(stderr);
+	}
+}
+
+#else
+
+static void
+hw_ext_refresh_pose(struct huawei_ctrl *hc)
+{
+	(void)hc;
+}
+
+#endif
+
 static void
 hw_ctrl_refresh_pose(struct huawei_ctrl *hc)
 {
 #ifdef _WIN32
-	if (!huawei_kit_connected()) {
-		// Glasses-only 3DoF: the kit (and with it both controllers) is gone.
-		// The stale slots in the pose shared block must not keep a controller
-		// advertised as tracked, so drop it here instead of waiting for the
-		// samples to stop.
+	if (!huawei_kit_controller_active(hc->left)) {
+		// This kit hand is asleep or the kit is absent: fill THIS hand from the
+		// external fixed-position 3DoF helper (CF20), if a matching one is
+		// connected. The other kit hand, if awake, keeps driving its own slot.
+		hw_ext_refresh_pose(hc);
+		if (hc->pose_source_cf20) {
+			return;
+		}
+		// No external fallback for this hand either: drop tracking so the stale
+		// slot never keeps this controller advertised as tracked.
 		if (hc->pose_tracked) {
-			CTRL_INFO(hc, "%s 6DoF pose lost (6DoF kit absent, 3DoF mode)",
+			CTRL_INFO(hc, "%s 6DoF pose lost (kit hand asleep/absent, no fallback)",
 			          hc->left ? "LEFT" : "RIGHT");
 			hc->pose_tracked = false;
 		}
+		hc->pose_source_cf20 = false;
 		hc->pose_lost_since_ms = 0;
 		return;
 	}
+	hc->pose_source_cf20 = false;
 	struct hwrx_dev_pose slot;
 	// result 200 is the only value that carries a real 6DoF pose. 201 arrives
 	// with a placeholder (0, 1.7, 1.6) when the kit has no fix, and using that
@@ -1059,10 +1575,11 @@ hw_ctrl_refresh_pose(struct huawei_ctrl *hc)
 			hc->pose_lost_since_ms = 0;
 			{
 				// Temporary diagnostic: the pose the application will see.
+				// 默认关，HWRX_DIAG_RAW=1 才打印（优化清单 OPT-006）。
 				static uint64_t last_ms[2];
 				int idx = hc->left ? 0 : 1;
 				uint64_t now = GetTickCount64();
-				if (now - last_ms[idx] > 600) {
+				if (hwrx_diag_raw() && now - last_ms[idx] > 600) {
 					last_ms[idx] = now;
 					fprintf(stderr,
 					        "HUAWEI_CTRL_DIAG %s local pos=(%.3f %.3f %.3f) q=(%.3f %.3f %.3f %.3f)\n",
@@ -1108,7 +1625,7 @@ hw_ctrl_pose_thread(void *arg)
 		}
 		{
 			uint64_t nowd = GetTickCount64();
-			if (nowd - dbg_ms > 2000) {
+			if (hwrx_diag_raw() && nowd - dbg_ms > 2000) {
 				dbg_ms = nowd;
 				for (int i = 0; i < 2; i++) {
 					struct huawei_ctrl *hc = g_pose_targets[i];
@@ -1467,6 +1984,21 @@ huawei_ctrl_update_inputs(struct xrt_device *xdev)
 	}
 #endif
 
+#ifdef _WIN32
+	// CF20 exposes the 6DoF controller's physical button mask; feed it into
+	// the same remap table so editing 6DoF mappings also changes CF20.
+	struct hw_ext_snapshot cf = {0};
+	bool have_cf = false;
+	bool cf_is_phys = false;
+	if (hw_ext_cf20_snapshot(&cf)) {
+		have_cf = true;
+		cf_is_phys = (cf.source == HWREXT_SOURCE_CF20_BLE);
+		if (cf_is_phys) {
+			hw_ctrl_buttons_add_phys(&cf, &b);
+		}
+	}
+#endif
+
 	int32_t btn_map[HW_BTN_COUNT];
 	hw_ctrl_btn_map_load(btn_map);
 	struct hw_ctrl_logical lg;
@@ -1484,6 +2016,32 @@ huawei_ctrl_update_inputs(struct xrt_device *xdev)
 	// Trigger travels in five steps on this kit; report the step as a fraction
 	// so games that do analog actions (shooting, throttle) still work.
 	float trig_v = lg.trig_v;
+
+#ifdef _WIN32
+	// External fixed-position 3DoF handhelds. CF20 already went through the
+	// 6DoF remap table above; only attach its stick axes to its own hand.
+	// Older logical-only devices keep the direct overlay path.
+	if (have_cf) {
+		if (cf_is_phys) {
+			bool cf_left = (cf.role == HWREXT_ROLE_LEFT);
+			if (hc->left == cf_left) {
+				sx = cf.stick[0];
+				sy = cf.stick[1];
+			}
+		} else {
+			trigger = (cf.buttons & HWREXT_LBTN_TRIGGER) != 0;
+			trig_v = trigger ? (cf.trigger > 0.0f ? cf.trigger : 1.0f) : 0.0f;
+			grip = (cf.buttons & HWREXT_LBTN_GRIP) != 0;
+			stick_click = (cf.buttons & HWREXT_LBTN_STICK_CLICK) != 0;
+			primary = (cf.buttons & HWREXT_LBTN_PRIMARY) != 0;
+			secondary = (cf.buttons & HWREXT_LBTN_SECONDARY) != 0;
+			menu = (cf.buttons & HWREXT_LBTN_MENU) != 0;
+			system = (cf.buttons & HWREXT_LBTN_SYSTEM) != 0;
+			sx = cf.stick[0];
+			sy = cf.stick[1];
+		}
+	}
+#endif
 
 	hw_ctrl_refresh_pose(hc);
 
@@ -1537,6 +2095,18 @@ huawei_ctrl_update_inputs(struct xrt_device *xdev)
 	                (system ? 0x40u : 0u);
 	if (mask != hc->last_mask) {
 		hc->last_mask = mask;
+#ifdef _WIN32
+		static int cf_diag = -1;
+		if (cf_diag < 0) {
+			cf_diag = (getenv("HWRX_CF20_DIAG") != NULL) ? 1 : 0;
+		}
+		if (cf_diag && cf_is_phys) {
+			fprintf(stderr, "HUAWEI_CTRL CF20MAP %s mask=0x%02x trig=%d grip=%d prim=%d sec=%d stick=%d menu=%d sys=%d\n",
+			        hc->left ? "LEFT" : "RIGHT", mask, trigger, grip, primary, secondary,
+			        stick_click, menu, system);
+			fflush(stderr);
+		}
+#endif
 		CTRL_INFO(hc, "%s mask=0x%02x trig=%d grip=%d prim=%d sec=%d stick=%d menu=%d sys=%d stickxy=(%.2f,%.2f)",
 		          hc->left ? "LEFT" : "RIGHT", mask, trigger, grip, primary, secondary, stick_click,
 		          menu, system, sx, sy);
@@ -1554,6 +2124,7 @@ huawei_ctrl_get_tracked_pose(struct xrt_device *xdev,
 	struct huawei_ctrl *hc = huawei_ctrl(xdev);
 
 	if (name != XRT_INPUT_TOUCH_GRIP_POSE && name != XRT_INPUT_TOUCH_AIM_POSE &&
+	    name != XRT_INPUT_SIMPLE_GRIP_POSE && name != XRT_INPUT_SIMPLE_AIM_POSE &&
 	    name != XRT_INPUT_GENERIC_PALM_POSE && name != XRT_INPUT_GENERIC_GRIP_POSE &&
 	    name != XRT_INPUT_GENERIC_AIM_POSE && name != XRT_INPUT_GENERIC_GRIP_SURFACE_POSE) {
 		U_LOG_XDEV_UNSUPPORTED_INPUT(&hc->base, hc->log_level, name);
@@ -1592,7 +2163,8 @@ huawei_ctrl_get_tracked_pose(struct xrt_device *xdev,
 		}
 	}
 
-	if (name == XRT_INPUT_TOUCH_AIM_POSE || name == XRT_INPUT_GENERIC_AIM_POSE) {
+	if (name == XRT_INPUT_TOUCH_AIM_POSE || name == XRT_INPUT_GENERIC_AIM_POSE ||
+	    name == XRT_INPUT_SIMPLE_AIM_POSE) {
 		// The vendor reports one device pose; OpenXR also wants an aiming ray.
 		// That ray is the grip pose with a fixed rotational offset, tunable from
 		// the config so the pointer can be lined up with the physical handle.
@@ -1614,7 +2186,13 @@ huawei_ctrl_get_tracked_pose(struct xrt_device *xdev,
 	if (hc->pose_tracked) {
 		flags = (enum xrt_space_relation_flags)(
 		    XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_POSITION_VALID_BIT |
-		    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+		    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+		// External 3DoF handheld: position is a fixed offset from the head, so
+		// it is valid but not position-tracked. Never claim 6DoF.
+		if (!hc->pose_source_cf20) {
+			flags = (enum xrt_space_relation_flags)(
+			    flags | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+		}
 		if (hc->has_vel) {
 			flags = (enum xrt_space_relation_flags)(
 			    flags | XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT |
@@ -1671,6 +2249,32 @@ huawei_ctrl_create(bool left)
 	struct huawei_ctrl *hc =
 	    U_DEVICE_ALLOCATE(struct huawei_ctrl, flags, HW_CTRL_INPUT_COUNT, 2);
 
+	/* Which interaction profile this pair declares.
+	 *
+	 * monado derives the interaction profile from the device name, one profile
+	 * per device, so a game that only suggests khr/simple_controller (small
+	 * demos, engine exports, old ports) has nothing to bind to and the symptom
+	 * is "headset fine, controllers dead". HWRX_CTRL_PROFILE lets the same
+	 * build answer that case:
+	 *   touch   (default) oculus/touch_controller - unchanged behaviour
+	 *   simple            khr/simple_controller   - only select (trigger) + menu
+	 *   generic           khr/generic_controller  - uses the mirror slots below
+	 * WMR is deliberately absent: microsoft/mixed_reality_controller wants a
+	 * touchpad we do not have, so declaring it would hand out half a binding.
+	 */
+	int profile = 0; /* 0 touch, 1 simple, 2 generic */
+	{
+		char pbuf[32];
+		size_t plen = 0;
+		if (getenv_s(&plen, pbuf, sizeof(pbuf), "HWRX_CTRL_PROFILE") == 0 && plen > 0) {
+			if (strcmp(pbuf, "simple") == 0) {
+				profile = 1;
+			} else if (strcmp(pbuf, "generic") == 0) {
+				profile = 2;
+			}
+		}
+	}
+
 	/* Controller poses are in the same calibrated floor frame as the head
 	 * (see huawei_hmd_create). Keeping the origin as NONE would make the
 	 * system builder inject a nominal (+-0.2, 1.3, -0.5) 3DoF hand offset
@@ -1681,11 +2285,14 @@ huawei_ctrl_create(bool left)
 	hc->base.get_tracked_pose = huawei_ctrl_get_tracked_pose;
 	hc->base.set_output = huawei_ctrl_set_output;
 	hc->base.destroy = huawei_ctrl_destroy;
-	// Declared as an Oculus Touch controller so that games suggesting the
-	// oculus/touch_controller interaction profile bind directly to us instead
+	// Declared as an Oculus Touch controller by default so that games suggesting
+	// the oculus/touch_controller interaction profile bind directly to us instead
 	// of going through the khr/generic_controller rebinding (which the games do
 	// not suggest and which has no menu/system button at all).
-	hc->base.name = XRT_DEVICE_TOUCH_CONTROLLER;
+	// HWRX_CTRL_PROFILE switches the declared profile; see the block above.
+	hc->base.name = profile == 1 ? XRT_DEVICE_SIMPLE_CONTROLLER
+	                : profile == 2 ? XRT_DEVICE_GENERIC_CONTROLLER
+	                               : XRT_DEVICE_TOUCH_CONTROLLER;
 	hc->base.device_type =
 	    left ? XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER : XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER;
 	hc->left = left;
@@ -1756,6 +2363,16 @@ huawei_ctrl_create(bool left)
 	hc->base.inputs[HW_CTRL_G_MENU].name = XRT_INPUT_SIMPLE_MENU_CLICK;
 	hc->base.inputs[HW_CTRL_G_SYSTEM].name = XRT_INPUT_INDEX_SYSTEM_CLICK;
 
+	// khr/simple_controller only defines grip/aim pose, select and menu. The
+	// other slots keep their values (update_inputs fills them by index, not by
+	// name) but are never bound, which is exactly the intended behaviour.
+	if (profile == 1) {
+		hc->base.inputs[HW_CTRL_GRIP].name = XRT_INPUT_SIMPLE_GRIP_POSE;
+		hc->base.inputs[HW_CTRL_AIM].name = XRT_INPUT_SIMPLE_AIM_POSE;
+		hc->base.inputs[HW_CTRL_PRIMARY].name = XRT_INPUT_SIMPLE_SELECT_CLICK;
+		hc->base.inputs[HW_CTRL_MENU].name = XRT_INPUT_SIMPLE_MENU_CLICK;
+	}
+
 	hc->base.outputs[0].name = XRT_OUTPUT_NAME_TOUCH_HAPTIC;
 	hc->base.outputs[1].name = XRT_OUTPUT_NAME_GENERIC_VIBRATION;
 
@@ -1806,6 +2423,7 @@ hwrx_sysui_input_get(struct hwrx_sysui_input *out)
 		if (hc != NULL && hc->pose_tracked) {
 			out->hand[i] = hc->grip_pose;
 			out->hand_valid[i] = true;
+			out->hand_fixed[i] = hc->pose_source_cf20;
 		}
 	}
 
@@ -1813,18 +2431,32 @@ hwrx_sysui_input_get(struct hwrx_sysui_input *out)
 	 * injection the OpenXR action path uses (HWRX_FAKE_BUTTONS / hwrx.fakebtn),
 	 * applied BEFORE the remap table so remapping can be exercised without a
 	 * human driving the real controller. */
-	struct huawei_ctrl_buttons sb;
+	struct huawei_ctrl_buttons sb = {0};
+	bool hid_fresh = false;
+	bool fake_any = false;
+	uint8_t battery_level[2] = {0, 0};
+	bool battery_valid[2] = {false, false};
 #ifdef _WIN32
 	if (g_ctrl_shared.inited) {
 		EnterCriticalSection(&g_ctrl_shared.lock);
 		sb = g_ctrl_buttons;
+		for (int h = 0; h < 2; h++) {
+			battery_level[h] = g_ctrl_battery_level[h];
+			battery_valid[h] = g_ctrl_battery_valid[h];
+		}
 		LeaveCriticalSection(&g_ctrl_shared.lock);
-	} else {
-		sb = g_ctrl_buttons;
+	}
+	hid_fresh = sb.have_frame && sb.valid && (uint32_t)(GetTickCount64() - sb.last_ms) <= 2000u;
+	if (hid_fresh) {
+		for (int h = 0; h < 2; h++) {
+			out->battery_level[h] = battery_level[h];
+			out->battery_valid[h] = battery_valid[h];
+		}
 	}
 	{
 		unsigned int fl = 0, fr = 0;
 		hw_ctrl_fake_poll(&fl, &fr);
+		fake_any = (fl | fr) != 0;
 		if (fl & 1u) { sb.l_trigger = true; sb.l_trig_v = 1.0f; }
 		if (fl & 2u) sb.l_grip = true;
 		if (fl & 4u) sb.l_x = true;
@@ -1838,8 +2470,25 @@ hwrx_sysui_input_get(struct hwrx_sysui_input *out)
 		if (fr & 16u) sb.r_stick_click = true;
 		if (fr & 64u) sb.r_ball = true;
 	}
+	// Kit absent / reader stopped: never forward stale button bits
+	// (a stuck menu bit from a previous frame used to pop the overlay menu in
+	// glasses-only 3DoF sessions where nothing can close it).
+	if (!hid_fresh && !fake_any) {
+		memset(&sb, 0, sizeof(sb));
+	}
 #else
 	sb = g_ctrl_buttons;
+#endif
+
+	bool cf_sys_ok = false;
+	struct hw_ext_snapshot cf_sys = {0};
+#ifdef _WIN32
+	if (hw_ext_cf20_snapshot(&cf_sys)) {
+		cf_sys_ok = true;
+		if (cf_sys.source == HWREXT_SOURCE_CF20_BLE) {
+			hw_ctrl_buttons_add_phys(&cf_sys, &sb);
+		}
+	}
 #endif
 
 	int32_t sys_btn_map[HW_BTN_COUNT];
@@ -1859,6 +2508,30 @@ hwrx_sysui_input_get(struct hwrx_sysui_input *out)
 	out->stick[0].y = sb.l_sy;
 	out->stick[1].x = sb.r_sx;
 	out->stick[1].y = sb.r_sy;
+
+bool ext_ok = cf_sys_ok;
+#ifdef _WIN32
+	if (!huawei_kit_controllers_active()) {
+		for (int eh = 0; eh < 2; eh++) {
+			struct hw_ext_snapshot cf;
+			if (!hw_ext_input_snapshot(eh == 0, &cf) || !cf.connected) {
+				continue;
+			}
+			if (cf.source == HWREXT_SOURCE_CF20_BLE) {
+				// CF20 was already folded into sb/sl/sr through the 6DoF
+				// remap table above.
+				continue;
+			}
+			ext_ok = true;
+			out->menu = out->menu || ((cf.buttons & HWREXT_LBTN_MENU) != 0);
+			out->trigger[eh] = (cf.buttons & HWREXT_LBTN_TRIGGER) != 0;
+			out->grip[eh] = (cf.buttons & HWREXT_LBTN_GRIP) != 0;
+			out->stick[eh].x = cf.stick[0];
+			out->stick[eh].y = cf.stick[1];
+		}
+	}
+#endif
+	out->input_valid = hid_fresh || fake_any || ext_ok || out->hand_valid[0] || out->hand_valid[1];
 
 	return out->head_valid || out->hand_valid[0] || out->hand_valid[1];
 }

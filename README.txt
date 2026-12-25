@@ -1,12 +1,14 @@
 ══════════════════════════════════════════════════════════════════════════════
-  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.0
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.0-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.0.exe，按向导安装即可（详见下文 六、组装 Release）
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
 
 ──────────────────────────────────────────────────────────────────────────────
@@ -41,7 +43,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.0）
+  二、功能概览（V1.1）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -69,9 +71,17 @@
   │   hwrx-3dof），运行时同步把 positionTracking 广告为不支持                │
   │ · 位姿时效：用厂商速度按 XrTime 外推最多 1 帧，实测 age ≈ 7–12 ms        │
   │ · 手柄丢失 / 遮挡时该手位姿变 invalid，恢复后自动重定位，不打断渲染      │
-  │ · 限制：6DoF 套件热插拔未实现；从 3DoF 换回 6DoF 需要重新连接官方助手    │
-  │   才能恢复；面板点亮（hwrx-light / hwrx-pcmode）也有一定概率失败，需要   │
-  │   重新连接官方助手后重试                                                 │
+  │ · CF20 蓝牙手柄（可选，默认关）：BLE 直连，纯 3DoF 时作为右手固定位置     │
+  │   兜底（只用朝向、位置=头显+固定偏移，不宣称 6DoF），6DoF 套件始终优先；  │
+  │   控制中心「输入」页可启用、切换设备档案、调右/上/前偏移和触摸板死区、回正│
+  │ · 外接手柄三层架构：① 共享内存 v3 多设备槽（source/role/caps/逻辑按键、档案  │
+  │   列表与热切换）；② hwrx-fusion 调度器 + 可插拔后端（当前 CF20 BLE 与 XInput，│
+  │   后续 BLE HID/Raw HID/追踪器）；③ tools/fusion/profiles/*.json 设备档案（按   │
+  │   来源自动匹配，CF20 来源档案可在控制中心用“下一档案”切换；含按键映射、轴向/  │
+  │   死区、IMU 轴向、左右手角色、默认固定偏移）；CF20 BLE 地址会缓存以便下次直连 │
+  │ · 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF 并重钉       │
+  │ · 限制：面板点亮（hwrx-light / hwrx-pcmode）有一定概率失败，需要重新     │
+  │   连接官方助手后重试                                                     │
   └──────────────────────────────────────────────────────────────────────────┘
 
   ┌─ 4. 空间参考、地面与校准 ────────────────────────────────────────────────┐
@@ -93,7 +103,14 @@
   └──────────────────────────────────────────────────────────────────────────┘
 
   ┌─ 6. 运行时界面与桌面 ────────────────────────────────────────────────────┐
-  │ · 控制中心 / 参数面板（hwrx-panel）：IPD、身高、输入、桌面等可视化设置   │
+  │ · 控制中心 / 参数面板（hwrx-panel）：IPD、身高、输入、桌面、预览窗等设置 │
+  │ · 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留     │
+  │   控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示   │
+  │   在任务栏」，保存后重启运行时生效                                       │
+  │ · OpenXR API Layer 管理器：控制中心「层管理」页列出显式/隐式层并预检， │
+  │   全局启停、按应用规则添加/切换/删除；HKLM 隐式层操作自动申请管理员；   │
+  │   hwrx-layer.exe 支持 --rules / --run 启动注入，默认全关。              │
+  │   下一个应用会话生效；真机层装配与 Toolkit 实测待主电脑验证             │
   │ · 三合一 overlay（hwrx-overlay）：主菜单 / 桌面 / 校准空间               │
   │   - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准   │
   │     空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5                    │
@@ -169,7 +186,10 @@
   · 不做刷新率切换：只广告 90 Hz 单档，避免改显示模式带来的黑屏 / DXGI 重建 /
     独占全屏失效风险。
   · 不做 FFR、多屏、截图录屏：保持直通路径简单、开销低。
-  · 渲染分辨率严格按官方推荐值（单眼 1600×1600），不额外超采样。
+  · 渲染分辨率严格按官方推荐值（单眼 1600×1600），不对应用做额外超采样；
+    仅桌面镜像窗纹理使用独立的 desktop.ss 超采样（V1.1 默认 2.0）。
+  · V1.1 起：6DoF 手柄电量按官方助手口径显示（卸电池/休眠显示「未连接」）；
+    合成器桌面预览窗口默认开启；超采样倍率默认值调整为 2.0。
 
   3.4  兼容性相关的关键修复（示例）
 
@@ -178,6 +198,44 @@
   · 座位型应用（ETS2）重钉时刷新 per-app LOCAL 快照并推送 reference space
     change，修复转头后重钉位置错误。
   · 手柄交互档（Generic / Touch）与扳机有效档位可调，修复部分游戏键位错乱。
+
+  3.9  日志与磁盘占用
+
+  运行时会在安装目录写几份诊断日志，都是追加写的：panel_guard.log（启动与
+  自愈/看门狗事件）、watch.log、hwrx-switch.log（切换与自愈）、openxr_target.log、
+  display_reset.log，以及 tools\ 下各工具自己的一份。事件级日志，一次启动量级
+  在 1 KB 以内，正常使用不会明显增长。
+
+  为了不让“越用越大”，启动时会把上面这些日志裁到上限：超过 1 MB 就只保留尾部
+  256 KB，被裁过的文件首行会写一条“日志已裁剪 …”说明。只裁本运行时自己产生的
+  文件名，用户放置的日志不动。想全清就退出运行时后直接删掉这些 .log，不影响任何
+  功能。
+
+  驱动里有几处逐秒打印的调试探针（共享内存原始值、手柄位姿、槽位扫描、
+  HUAWEI_DIAG、HWAPP 等），默认关闭。排障时用环境变量打开，不要写进默认启动脚本：
+
+      set HWRX_DIAG_RAW=1
+
+  另外 HWRX_OXR_DIAG=1 时 OpenXR 校验输出会追加到 oxr_err.log，HWRX_SPACE_LOG
+  可指定空间校准日志的位置。
+
+  3.10  姿态链路上的定时器精度
+
+  posehost.exe 每 5 ms 轮询一次厂商驱动位姿，hwrx-3dof.exe 每 1 ms 轮询一次眼镜
+  IMU，hwrx-fusion.exe 每 8 ms 轮询一次外接手柄，hwrx-desktop.exe 按 90 Hz 排程
+  （Sleep(11)）。Windows 默认把 Sleep 量化到 15.6 ms（Win10 2004 之后按进程生效，别的进程调过不会帮你），所以这些进程都在
+  启动时调用一次 timeBeginPeriod(1)：实测 Sleep(5) 从 15.79 ms（约 63 Hz）降到
+  5.98 ms（约 167 Hz），Sleep(1) 从 15.77 ms 降到 2.04 ms（约 489 Hz）。不调用不是
+  “慢一点”，而是发布节拍只有 63 Hz、位姿最高滞后约 15.6 ms，外推补不回来。
+
+  想核实直接看 fakehost.log 最后一行：done, polls=N elapsed=…ms avg=… Hz，正常应
+  ≥ 150 Hz。3DoF 姿态与 6DoF 一样从采样时间外推到显示时刻（上限一帧，角速度取
+  眼镜 IMU，位置不外推）。
+
+  可选的测量/调优环境变量（默认都不设置，行为与默认一致）：
+      HWRX_PROFILE_OUT=<csv>   posehost 分段计时与轮询节拍写 CSV（默认关）
+      HWRX_POSEHOST_PRIO=0     关闭 posehost 轮询线程默认的 ABOVE_NORMAL 提权
+      HWRX_POSEHOST_CORE=<n>   把 posehost 轮询线程绑定到指定核心（默认不绑）
 
 ══════════════════════════════════════════════════════════════════════════════
   四、仓库内容
@@ -201,9 +259,31 @@
   tools/panel/              运行时控制中心 / 参数面板源码（hwrx-panel.exe）
   tools/overlay/            菜单 / 桌面 / 校准 overlay、手模与枪模源码
   tools/3dof/               眼镜单体 3DoF 姿态发布器源码（hwrx-3dof.exe）
+  tools/fusion/             外接 3DoF 手柄三层输入助手源码（hwrx-fusion.exe）
+                            · hwrx-fusion.cpp：调度器（共享内存 v3、档案发现/匹配/热切换）
+                            · fusion_backend.h：可插拔后端接口
+                            · backend_cf20.cpp：CF20 BLE 后端（地址缓存直连、扫描回退）
+                            · backend_xinput.cpp：XInput 手柄后端（仅按键/摇杆，无朝向）
+                            · fusion_cache.[ch]pp：BLE 地址缓存（默认
+                              %LOCALAPPDATA%\HuaweiXR\fusion_cache.txt，可用 HWRX_FUSION_CACHE 覆盖）
+                            · fusion_profile.[ch]pp：JSON 设备档案加载与按键/轴/IMU 映射
+                            · cf20_proto.[ch]：CF20 报文解码
+                            · profiles/cf20-default.json：CF20 默认设备档案
+                            · profiles/xinput-default.json：XInput 默认设备档案
+                            · build_test.cmd：协议、档案与缓存离线单测
+  tools/layer/              OpenXR API Layer 管理器源码（hwrx-layer.exe）
+                            · hwrx_layer.[ch]pp：层发现、兼容预检、注册表启停、
+                              按应用规则增删查、管理员提权与 XR_API_LAYER_PATH /
+                              XR_ENABLE_API_LAYERS 注入
+                            · hwrx-layer.cpp：命令行与启动器（--list / --enable /
+                              --disable / --disable-all / --app / --rules /
+                              --show-env / --run）
+                            · build_test.cmd：隔离 HKCU 注册表根与临时目录的离线单测
   tools/desktop/            桌面模式窗口源码（hwrx-desktop.exe）
   tools/switch/             运行时 / 官方助手切换器源码（hwrx-switch.exe）
   tools/light/              点亮面板、切回 PC 模式辅助工具源码
+  tools/selfcheck/          运行环境自检工具源码（hwrx-selfcheck.exe，导出 hwrx_selfcheck.txt）
+  tools/watch/              会话看门狗源码（hwrx-watch.exe，独立线程 / 进程监测挂死）
   tools/hwrx_config.py      配置 JSON 到环境变量的映射工具
   packaging/                Release 包使用的启动、停止、OpenXR 注册脚本和默认配置
   installer/                单文件安装向导源码（Installer.cs、app.manifest、构建脚本、安装说明）
@@ -240,7 +320,7 @@
       tools\panel\hwrx-panel.exe        tools\switch\hwrx-switch.exe
       tools\overlay\hwrx-overlay.exe    tools\light\hwrx-light.exe
       tools\3dof\hwrx-3dof.exe          tools\light\hwrx-pcmode.exe
-      tools\desktop\hwrx-desktop.exe    fakehost\posehost.exe
+      tools\fusion\hwrx-fusion.exe      fakehost\posehost.exe
 
   overlay 的 OpenXR 导入库会在 tools\overlay\obj\openxr_loader.lib 现场生成
   （使用 third_party\openxr_loader\openxr_loader.def），不需要把 .lib 或 .dll
@@ -273,7 +353,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.0/
+    HWvrglass-Runtime-V1.1/
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
       uninstall.exe             （安装时由 build_installer.cmd 编译放入）
@@ -288,11 +368,15 @@
         SDL2.dll / vulkan-1.dll
       tools/
         hwrx-switch.exe / hwrx-panel.exe / hwrx-overlay.exe
-        hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe
+        hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe / hwrx-layer.exe
+        hwrx-selfcheck.exe / hwrx-watch.exe
         hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
         apply-openxr.ps1 / register-openxr-task.ps1   （OpenXR 运行时切换任务）
         hwrx.desktop.state
         3dof/hwrx-3dof.exe
+        fusion/hwrx-fusion.exe
+        fusion/profiles/cf20-default.json
+        fusion/profiles/xinput-default.json
 
   packaging/ 里的启动脚本假设 Release 根目录布局；run_runtime.ps1 会优先读取
   安装程序写入的 assistant_dir.txt（官方助手目录）与 env_paths.txt（四项组件路径，
@@ -305,7 +389,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.0 D:\VRGLASS_Release\HWvrglass-Runtime-V1.0-Setup\HWvrglass-Runtime-Setup-V1.0.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1-Setup\HWvrglass-Runtime-Setup-V1.1.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -322,10 +406,13 @@
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.0）只有一个压缩包：
-    · HWvrglass-Runtime-V1.0-Setup.zip
-      内含 HWvrglass-Runtime-Setup-V1.0.exe（单文件安装向导）和 README.txt（安装说明）
-      校验和：EE2F1D957A6896650AB43C8245D4B40F7517A284385D581DDBE778E9F9D93602
+  当前 Release 附件（GitHub Releases 页面 V1.1）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1-Setup.zip
+      内含：
+      - HWvrglass-Runtime-Setup-V1.1.exe（单文件安装向导）
+      - Huawei-Vrglass-Runtime-V1.1-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - README.txt（安装速查说明）
+      校验和：见 Release 页 SHA256SUMS.txt
 
 ══════════════════════════════════════════════════════════════════════════════
   七、许可

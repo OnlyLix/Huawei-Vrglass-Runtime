@@ -1,18 +1,48 @@
 # 更新记录
 
+## V1.1 — 2026-12-26
+
+### 运行时
+
+- 定时器精度：`posehost`、`hwrx-3dof`、`hwrx-fusion` 与桌面模式窗口 `hwrx-desktop` 启动时调用 `timeBeginPeriod(1)`（并链接 `winmm.lib`）。此前未调用时 `Sleep(5)` / `Sleep(1)` 被 Windows 量化到 15.6 ms（实测 15.79 / 15.77 ms，均约 63 Hz）；`posehost` 实测降到 5.98 ms（约 167 Hz）、`hwrx-3dof` 约 2.04 ms（约 489 Hz），`hwrx-3dof.exe simulate` 实测发布节拍由约 63 Hz 提高到约 450~480 Hz；`hwrx-desktop` 的 90 Hz 排程 `Sleep(11)` 由被量化到 15.6 ms 恢复为约 11.5 ms 节拍。`posehost` 退出时在 `fakehost.log` 记录 `done, polls=… avg=… Hz` 作为验收数。
+- 3DoF 头部姿态补一帧角速度外推：此前 `from3d` 不走预测，采样年龄全额落到显示上；现在与 6DoF 使用同一套半角四元数外推与 `1/refresh_hz` 上限，角速度取眼镜 IMU（`ang3`，已在校准坐标系），位置不外推。
+- 驱动内逐秒打印的临时探针统一受 `HWRX_DIAG_RAW=1` 门控，默认关闭：改进 2 覆盖共享内存原始值、`HUAWEI_CTRL_DIAG`、`HUAWEI_CTRL_DBG` 三处；本轮补齐 `huawei_hmd_pose.c` 中另两处带 `fflush(stderr)` 的探针（`HUAWEI_DIAG out`、`HWAPP head`），`hwrx_diag_raw()` 原型补进 `huawei_interface.h`。错误、重连、崩溃与自愈等事件级日志保持原样。
+- `huawei_kit_connected()` 不再在调用线程里同步做 HID 枚举（`SetupDiGetClassDevsW` + `CreateFileW`）：改由独立线程约每秒探测一次并写入原子变量，帧线程与 10 ms 手柄位姿线程只读结果；4 s 缺件保持（`HWRX_KIT_ABSENT_HOLD_MS`）逻辑不变，热插拔发现延迟仍 ≤ 1 s。
+- `posehost` 新增可选的测量与调优开关（默认全部不生效，行为与改前一致）：`HWRX_PROFILE_OUT=<csv>` 输出 `RunFrame` / `GetPose` / `shm_publish` 分段耗时与轮询节拍；轮询线程默认提升到 `ABOVE_NORMAL`（`HWRX_POSEHOST_PRIO=0` 关闭）；`HWRX_POSEHOST_CORE=<n>` 可选绑核；周期性 `POSE` 日志受 `HWRX_DIAG_RAW=1` 门控。
+- 新增两个仅开发者选项可见（控制中心「调试」页）的位姿时间开关，默认关，保存并重启运行时生效：`render.pose_honest_ts`（`HWRX_HONEST_TS`，`posehost` 仅在厂商位姿数值变化时推进采样时间戳，取轮询窗中点，重复同值样本沿用旧时间戳）、`render.pose_lead_relax`（`HWRX_RELAX_MAX_LEAD`，6DoF 与 3DoF 外推上限由 1 个刷新周期放宽到 1.5 个）。旧配置文件启动时自动补键（幂等）。真机实测：`pose_honest_ts` 开启后，位姿未变（变化小于 `1e-4`）的重复样本沿用同一采样时间戳（同一 `qpc` 最多连续 37 行），`timewarp rot max` 稳定 0.04°；当前厂商驱动在 6DoF 路径不上报线速度/角速度（`HWRX_F_HAS_VELOCITY`/`HWRX_F_HAS_ANGVEL` 不置位，`lead` 始终为 0），因此 `pose_lead_relax` 的 1.5 帧放宽分支在 6DoF 下不进入，仅对 3DoF 或将来厂商上报速度的场景生效。
+- 驱动交互档可用环境变量 `HWRX_CTRL_PROFILE` 选择（touch / simple / generic，三档映射）。
+- 防跑飞保护 `HWRUNAWAY` 调整：触发条件由 0.2 s 窗口 >2 m/s 连续两次（或单窗 >3 m/s）改为连续 3 个 0.2 s 窗口 >1.8 m/s（持续 ≥0.6 s，约 1.1 m 路径），避免快速甩头时厂商 SLAM 位置抖动（2~3 m/s 单窗瞬态）误触发；锁存结束后只解除 hold 并保留 carry，不再自动重钉参考系或推送 recenter 事件，画面保持在钉住位置，需要时由用户手动长按菜单重置。真机快速甩头复测 0 次误触发，位姿与帧率无中断。
+- 6DoF 套件手柄电量解析与华为官方助手对齐：每手数据块末尾 `buf[72]`/`buf[108]` 用于在位判断（控制器活动时为 100，卸电池或休眠时为 0），`buf[73]`/`buf[109]` 为剩余电量百分比（90）。控制中心显示「左 90% / 右 90%」，某侧卸电池或休眠时该侧显示「未连接」，不再把 `buf[72]`/`buf[108]` 误报为 100%。
+- 默认运行时自愈：启动时若系统 OpenXR 运行时指向的不是本副本，`hwrx-switch --sync-openxr` 将其改回本副本的 manifest，并按本副本 `openxr.target` 校验；避免旧目录残留 manifest 被误判为“已是本运行时”。
+- 会话看门狗：运行时启动后由 `hwrx-watch.exe` 独立进程监测主进程是否挂死，超时按开关结束挂死进程并在 `watch.log` 留痕；退出时随会话一起回收。
+- 运行时关闭时优雅停止 `hwrx-watch` 等附属进程，避免残留。
+- 切换、停止与卸载改为“先请求关闭，超时再强制结束”：`hwrx-switch --to-official`（控制中心 X 与 `stop.ps1` 共用）先置位 `Local\HwrxServiceCloseRequest` 让 `monado-service` 在主循环里按序收尾（最多等 5 s，超时才结束），再停止桌面镜像、控制中心、overlay、3DoF、CF20 fusion 与看门狗，并补上 `Local\HwrxHandover` 互斥判断避免并发二次切换；卸载器 `StopProcesses` 同样先发 `HuaweiXR_DesktopQuit` / `HwrxServiceCloseRequest` 事件并等待，再对仍存活的进程兜底结束；控制中心「停止运行时」「切到官方助手」不再对 `monado-service` 直接强杀。
+- 卸载器修复：运行中直接卸载时不再向控制中心发送 `WM_CLOSE`（该消息会触发“切回官方助手”，拉起官方助手与侧栏切换器并占用安装目录），改为随其余辅助进程在兜底阶段结束；运行中卸载可完整清理目录 / 快捷方式 / 计划任务 / PATH，无残留进程与临时文件。
+
+### 工具与文档
+
+- 新增 `tools\selfcheck\hwrx-selfcheck.exe`（运行环境自检，导出 `hwrx_selfcheck.txt`）与 `tools\watch\hwrx-watch.exe`，纳入 `build_tools.cmd`，生成的报告文件已加入 `.gitignore`。
+- 控制中心新增「导出自检报告」按钮。
+- 日志限容：启动时把 `panel_guard.log`、`watch.log`、`hwrx-switch.log`、`panel_pose.log`、`oxr_err.log`、`panel_cf20.log` 等诊断日志按“超过 1 MB 只留尾部 256 KB”裁剪，首行写裁剪说明；只裁自己产生的文件名，用户放的日志不动，写入方零改动。
+- `README.md` / `README.txt` 增补「日志与磁盘占用」「姿态链路上的定时器精度」与可选测量环境变量说明，并更新目录结构。
+- 新增英文版说明 `README_EN.md`（与 `README.md` 同目录），并在中文主 README 顶部提供链接；项目名更名为 `Huawei-Vrglass-Runtime`，V1.1 发布附件文件名与默认安装目录保持不变。
+- 新增中文使用说明 PDF `Huawei-Vrglass-Runtime-V1.1-使用说明.pdf`，随 V1.1 下载包发布；内容覆盖安装 / 启动 / 卸载、VR 主菜单与校准空间、控制中心逐页设置、全部配置项、命令行脚本与故障排查。
+
 ## V1.0 — 2026-12-23
 
 首个公开源码与便携包版本，基于 Monado 25.1.0，为 HUAWEI VR Glass CV10 提供原生 OpenXR 运行时。
 
 ### 运行时
 
-- 支持眼镜单体 3DoF 与 6DoF 套件（不支持热插拔：从 3DoF 换回 6DoF 需重新连接官方助手恢复）。
+- 支持眼镜单体 3DoF 与 6DoF 套件（支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF 并重新定位）。
 - 官方投影 / FOV / eye-to-head 光学参数对齐（eye-to-head 偏置并入 head/view 位姿质心，CTS `xrLocateSpace_xrLocateViews` 一致性检查通过）。
 - 固定 90 Hz、全分辨率直通路径；未启用刷新率切换、FFR、多屏、截图录屏。
 - D3D11 / D3D12 / Vulkan，OpenXR API 1.0.65；已广告扩展 24 条。
 - 3DoF、6DoF 位姿与参考空间（LOCAL / STAGE / LOCAL_FLOOR）、手动重钉、安全区。
 - 手柄 `Generic` / `Touch` 交互档、扳机 5 档、摇杆死区可调、触觉。
 - 控制中心、三合一 overlay（菜单 / 桌面 / 校准）、桌面模式、相机透视、切换器与辅助工具。
+- 合成器输出窗口默认不占任务栏：按工具窗口创建，任务栏只留「HUAWEI XR 控制中心」，也不进 Alt+Tab；需要时在控制中心「桌面」页 → 开发者选项打开「输出窗口显示在任务栏」（`compositor.window_taskbar`，默认 false，保存后重启运行时生效）。
+- 修复控制中心长页面（如「桌面」页）向下滚动时滚不到底部、最后一两张卡片被截断的问题。
 
 ### 构建与发布
 

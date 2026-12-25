@@ -42,6 +42,8 @@
 #ifdef XRT_FEATURE_WINDOW_PEEK
 #include "main/comp_window_peek.h"
 #endif
+#include "main/comp_desktop_preview.h"
+#include "main/comp_gamewin.h"
 
 #include "vk/vk_helpers.h"
 #include "vk/vk_cmd.h"
@@ -461,6 +463,19 @@ calc_pose_data(struct comp_renderer *r,
 		out_world_scanout_begin[i] = result_scanout_start.pose;
 		out_world_scanout_end[i] = result_scanout_end.pose;
 		out_eye[i] = eye_pose_scanout_start;
+
+		if (i == 0) {
+			// Temporary diag while validating the 3DoF POSITION_VALID fix.
+			static int eye_dbg = 0;
+			if ((eye_dbg++ % 300) == 0) {
+				COMP_INFO(r->c, "hwrx-eye world=(%.3f %.3f %.3f) head=(%.3f %.3f %.3f) flags=0x%x",
+				          (double)out_world_scanout_begin[0].position.x,
+				          (double)out_world_scanout_begin[0].position.y,
+				          (double)out_world_scanout_begin[0].position.z, (double)head_relation[0].pose.position.x,
+				          (double)head_relation[0].pose.position.y, (double)head_relation[0].pose.position.z,
+				          (unsigned)head_relation[0].relation_flags);
+			}
+		}
 
 		// For remote rendering targets.
 		r->c->base.frame_params.fovs[i] = fov;
@@ -1383,6 +1398,10 @@ comp_renderer_draw(struct comp_renderer *r)
 	struct comp_target *ct = r->c->target;
 	struct comp_compositor *c = r->c;
 
+	int64_t ui_now_ns = os_monotonic_get_ns();
+	comp_desktop_preview_poll(c->preview, ui_now_ns);
+	comp_gamewin_tick(c->gamewin, true, ui_now_ns);
+
 	// Check that we don't have any bad data.
 	assert(!comp_frame_is_invalid_locked(&c->frame.waited));
 	assert(comp_frame_is_invalid_locked(&c->frame.rendering));
@@ -1467,6 +1486,9 @@ comp_renderer_draw(struct comp_renderer *r)
 
 	// HWRX-DUMP: copy the finished frame back once if a request file is present.
 	renderer_dump_target_once(r, (uint32_t)r->acquired_buffer);
+
+	// Flat right-eye preview from the app's submitted projection layer.
+	comp_desktop_preview_blit(c->preview, &c->base.layer_accum, os_monotonic_get_ns());
 
 #ifdef XRT_FEATURE_WINDOW_PEEK
 	if (c->peek) {

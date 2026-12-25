@@ -34,6 +34,25 @@
 #endif
 #include <windows.h>
 #endif
+
+/* 1225-opt3 r3 (D2): optional max_lead relaxation. Default 1.0 frame, which
+ * caps the extrapolation at one refresh interval. With the developer-only
+ * switch HWRX_RELAX_MAX_LEAD=1 the cap becomes 1.5 frames (16.7 ms at 90 Hz),
+ * so a sample whose honest timestamp is older than one frame can still be
+ * compensated. Read once per process; logs the chosen cap once. */
+static float
+hwrx_max_lead_frames(struct huawei_hmd *hx)
+{
+	static int cached = -1;
+	if (cached < 0) {
+		const char *v = getenv("HWRX_RELAX_MAX_LEAD");
+		cached = (v != NULL && v[0] != '\0' && atoi(v) != 0) ? 1 : 0;
+		HMD_INFO(hx, "pose max_lead cap: %.1f frame (HWRX_RELAX_MAX_LEAD=%d)",
+		         cached ? 1.5 : 1.0, cached);
+	}
+	return cached ? 1.5f : 1.0f;
+}
+
 xrt_result_t
 huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
                             enum xrt_input_name name,
@@ -283,12 +302,14 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 	hx->pose = pose;
 
 	// OpenXR-style extrapolation from the sample timestamp to the requested
-	// display time, using only the vendor's own IMU velocity. At most one frame.
+	// display time, using only the vendor's own IMU velocity. Normally at most
+	// one frame; HWRX_RELAX_MAX_LEAD=1 (developer only) raises the cap to 1.5.
 	struct xrt_pose out_pose_local = pose;
 	float lead_s = 0.0f;
 	if (tracked && !from3d && sample_ns > 0 && hx->vendor_vel_valid) {
 		lead_s = (float)(at_timestamp_ns - sample_ns) / 1e9f;
-		float max_lead = 1.0f / (hx->refresh_hz > 1.0f ? hx->refresh_hz : HW_REFRESH_HZ);
+		float max_lead = hwrx_max_lead_frames(hx) /
+		                 (hx->refresh_hz > 1.0f ? hx->refresh_hz : HW_REFRESH_HZ);
 		if (lead_s < 0.0f) {
 			lead_s = 0.0f;
 		}
@@ -316,6 +337,34 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 		}
 	}
 
+	// 1225-opt3 C5: 3DoF has no linear velocity, but the glasses IMU already
+	// reports an angular velocity (ang3, rotated into the calibrated frame by
+	// huawei_dof3_read), so give it the same one-frame rotation lead as 6DoF.
+	// Without this the whole sample age stayed uncompensated in 3DoF (up to
+	// ~15.6 ms before the 1 ms timer fix, a few ms after it). Position stays as
+	// is: 3DoF has nothing to extrapolate it with.
+	if (from3d && tracked && ang3_valid && sample_ns > 0) {
+		lead_s = (float)(at_timestamp_ns - sample_ns) / 1e9f;
+		float max_lead = hwrx_max_lead_frames(hx) /
+		                 (hx->refresh_hz > 1.0f ? hx->refresh_hz : HW_REFRESH_HZ);
+		if (lead_s < 0.0f) {
+			lead_s = 0.0f;
+		}
+		if (lead_s > max_lead) {
+			lead_s = max_lead;
+		}
+		float wm = sqrtf(ang3.x * ang3.x + ang3.y * ang3.y + ang3.z * ang3.z);
+		if (lead_s > 1e-5f && wm > 1e-4f) {
+			float ap = wm * lead_s * 0.5f;
+			float s = sinf(ap);
+			struct xrt_quat qstep = {ang3.x / wm * s, ang3.y / wm * s, ang3.z / wm * s, cosf(ap)};
+			struct xrt_quat qnew;
+			hw_quat_mul(&qstep, &pose.orientation, &qnew);
+			math_quat_normalize(&qnew);
+			out_pose_local.orientation = qnew;
+		}
+	}
+
 	// OpenXR VIEW space (and the head pose) is the centroid of the two eye
 	// origins. The vendor eye-to-head puts the eyes 11.1 mm above the vendor
 	// head origin, so the head pose is shifted by the same centroid;
@@ -334,9 +383,11 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 
 	{
 		// Diagnostic: what we hand to the runtime, plus how much lead was applied.
+		// HWRX_DIAG_RAW=1 only (OPT-006/OPT-007, 1225-opt3 C3): this used to
+		// print to stderr with fflush every 500 ms during a shipped session.
 		static uint64_t diag_ms;
 		uint64_t now_ms = GetTickCount64();
-		if (now_ms - diag_ms > 500) {
+		if (hwrx_diag_raw() && now_ms - diag_ms > 500) {
 			diag_ms = now_ms;
 			float vm = sqrtf(hx->vendor_vel.x * hx->vendor_vel.x + hx->vendor_vel.y * hx->vendor_vel.y +
 			                 hx->vendor_vel.z * hx->vendor_vel.z);
@@ -366,8 +417,15 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 	out_relation->angular_velocity.z = 0.0f;
 	enum xrt_space_relation_flags flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
 	if (from3d) {
+		/* 3DoF has no positional tracking, but the head position is still a
+		 * valid constant (seated eye height from the floor/eye calibration).
+		 * Without POSITION_VALID the compositor and xrLocateViews drop it and
+		 * render views at y=0 while layers stay at y≈1.62, i.e. every overlay
+		 * ends up ~1.6 m above the eyes. */
+		flags = (enum xrt_space_relation_flags)(flags | XRT_SPACE_RELATION_POSITION_VALID_BIT);
 		if (tracked) {
-			flags = (enum xrt_space_relation_flags)(flags | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+			flags = (enum xrt_space_relation_flags)(
+			    flags | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
 		}
 		if (ang3_valid) {
 			flags = (enum xrt_space_relation_flags)(flags | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
@@ -388,11 +446,13 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 	out_relation->relation_flags = flags;
 
 	{
-		// Temporary: what the application actually receives, next to the floor
-		// the compositor is told about. Rate limited to one line per second.
+		// What the application actually receives, next to the floor the
+		// compositor is told about. Rate limited to one line per second, and
+		// HWRX_DIAG_RAW=1 only (OPT-006/OPT-007, 1225-opt3 C3): the fflush
+		// alone was a synchronous write from the frame thread every second.
 		static uint64_t last_ms;
 		uint64_t now_ms = GetTickCount64();
-		if (now_ms - last_ms > 1000) {
+		if (hwrx_diag_raw() && now_ms - last_ms > 1000) {
 			last_ms = now_ms;
 			fprintf(stderr,
 			        "HWAPP head local=(%.3f %.3f %.3f) q=(%.3f %.3f %.3f %.3f) floor_y=%.3f ready=%d offset=%.3f ref_y=%.3f vel=(%.2f %.2f %.2f)/(%.1f %.1f %.1f) velbits=%d\n",

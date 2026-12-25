@@ -16,6 +16,8 @@
     "null_compositor": false,
     "log": "info",
     "print_modes": false,
+    "window_taskbar": false,
+    "window_peek": null,
     "output_mode": "direct"
   },
   "render": {
@@ -35,7 +37,9 @@
     "ca_right": false,
     "ca_sign": null,
     "fov_left": null,
-    "fov_right": null
+    "fov_right": null,
+    "pose_honest_ts": false,
+    "pose_lead_relax": false
   },
   "driver": {
     "_note": "huawei_hmd.c side.",
@@ -44,6 +48,7 @@
     "autorecenter": true,
     "vendor_frame": true,
     "origin_from_vendor": true,
+    "seated_app_mode": "auto",
     "pose_axis": null,
     "pose_offset": null
   },
@@ -109,14 +114,39 @@
     "pixel1to1": false,
     "distort": true,
     "enlarge": 1.6,
-    "ss": 2.5,
+    "ss": 2.0,
     "free": true
   },
   "runtime": {
     "idle_session": true
   },
+  "menu": {
+    "_note": "runtime overlay menu guard. require_input_device=true ignores the menu key and auto-closes the menu when no fresh controller/remote input exists (glasses-only 3DoF without a usable controller). Set false to allow the menu with no device (debug only).",
+    "require_input_device": true
+  },
+  "preview": {
+    "_note": "In-compositor flat desktop preview window (monado-service, not a separate exe, not Monado window_peek). Shows the app's right-eye projection texture center-cropped to aspect; aspect+resolution are linked presets (max 1600x1600 right-eye). Live values are mirrored into hwrx.desktop.state keys preview_* and hot-reloaded by the compositor.",
+    "enabled": true,
+    "aspect": "16:9",
+    "width": 960,
+    "height": 540,
+    "fps": 30
+  },
+  "window": {
+    "_note": "Session-only foreground game desktop window handling. shrink_game=true resizes the game's desktop window to 320x180 at the top-left with SWP_NOACTIVATE, keeps focus, restores original rect/style on session end, and restores residual state on next runtime start after a crash.",
+    "shrink_game": true
+  },
   "developer": {
     "enabled": false
+  },
+  "cf20": {
+    "_note": "CF20 BLE fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe). Only used while the 6DoF kit is absent; kit wins. enabled is read at runtime start; offsets/deadzone are pushed live to Local\\HuaweiXR_ExtInput on save by the control centre.",
+    "enabled": false,
+    "profile": 0,
+    "offset_right_m": 0.16,
+    "offset_up_m": -0.15,
+    "offset_forward_m": 0.35,
+    "deadzone": 0.15
   },
   "passthrough": {
     "camera": 0

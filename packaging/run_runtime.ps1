@@ -90,6 +90,184 @@ function Write-Guard([string]$msg) {
 	Write-Host $line
 }
 
+# ---------------------------------------------------------------------------
+# 日志容量上限
+#
+# 诊断日志（panel_guard / watch / switch / crash / oxr_err ...）都是"追加写、
+# 永不轮转"的风格：一次运行几 KB，量不大，但没有上界就是长期隐患——尤其
+# oxr_err.log，一旦开着 HWRX_OXR_DIAG 又有应用每帧报错，能到几 MB/分钟。
+#
+# 这里只在启动前做一次"超限就只留尾部"，不动任何写入方：写日志的进程
+# 一行代码都不用改。裁剪时从第一个换行之后切，避免留下半行；被裁剪的文件
+# 首行会写一条说明，排障时能看出"前面的内容被丢过"。
+# ---------------------------------------------------------------------------
+function Limit-Log([string]$path, [int]$maxKB = 1024, [int]$keepKB = 256) {
+	if ([string]::IsNullOrEmpty($path)) { return }
+	$item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+	if ($null -eq $item) { return }
+	if ($item.Length -le ([int64]$maxKB * 1024)) { return }
+
+	$len = $item.Length
+	$start = [Math]::Max([int64]0, $len - ([int64]$keepKB * 1024))
+	$buf = $null
+	$read = 0
+	$fs = $null
+	try {
+		# 读的时候允许别人继续写（supervise 可能在别的会话里还开着这个文件）
+		$fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+		[void]$fs.Seek($start, [IO.SeekOrigin]::Begin)
+		$buf = New-Object byte[] ([int]($len - $start))
+		while ($read -lt $buf.Length) {
+			$k = $fs.Read($buf, $read, $buf.Length - $read)
+			if ($k -le 0) { break }
+			$read += $k
+		}
+	} catch {
+		return
+	} finally {
+		if ($null -ne $fs) { $fs.Dispose() }
+	}
+
+	if ($read -le 0) { return }
+	# 跳到第一个换行之后：0x0A 是单字节，从这里开始的 UTF-8 解码不会切坏汉字
+	$off = 0
+	for ($i = 0; $i -lt $read; $i++) {
+		if ($buf[$i] -eq 10) { $off = $i + 1; break }
+	}
+	$body = [Text.Encoding]::UTF8.GetString($buf, $off, $read - $off)
+	$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+	$head = '===== 日志已裁剪 ' + $stamp + '：原 ' + [math]::Round($len / 1KB, 0) + ' KB，仅保留尾部 ' + [math]::Round($keepKB / 1, 0) + ' KB =====' + "`r`n"
+	try {
+		[IO.File]::WriteAllText($path, ($head + $body), (New-Object Text.UTF8Encoding($false)))
+	} catch {
+		# 文件被独占（例如另一个会话正在写）就放弃这次裁剪，下次启动再试
+	}
+}
+
+# 启动前统一过一遍。按"文件名 + 已知目录"找，而不是写死每个路径：这些日志
+# 有的落在包根，有的落在自己 exe 旁边（hwrx-switch、hwrx-pcmode、hwrx-3dof），
+# 目录列表取包根 + runtime\ + tools\ 及 tools\ 下每个工具目录，一次列目录就够，
+# 不做全树递归（那要多花 100 ms 以上，直通运行时不值得）。
+function Trim-Logs([string]$root) {
+	# 需要限容的日志文件名。都在这里显式列出：不去猜"哪个 .log 是垃圾"，
+	# 因为用户自己放的日志不该被我们裁掉。
+	$logNames = @('panel_guard.log', 'watch.log', 'panel_pose.log', 'panel_runtime.log',
+	              'panel_supervisor.log', 'panel_supervisor.err.log', 'panel_cf20.log',
+	              'openxr_target.log', 'display_reset.log', 'hwrx_space.log',
+	              'hwrx-pcmode.log', 'hwrx-3dof.log', 'hwrx-switch.log')
+	$logDirs = New-Object System.Collections.Generic.List[string]
+	foreach ($d in @($root, (Join-Path $root 'runtime'), (Join-Path $root 'tools'))) {
+		if (Test-Path -LiteralPath $d) { $logDirs.Add($d) }
+	}
+	$toolDir = Join-Path $root 'tools'
+	if (Test-Path -LiteralPath $toolDir) {
+		foreach ($td in @(Get-ChildItem -LiteralPath $toolDir -Directory -ErrorAction SilentlyContinue)) {
+			$logDirs.Add($td.FullName)
+		}
+	}
+	foreach ($d in $logDirs) {
+		foreach ($f in @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue)) {
+			if ($logNames -contains $f.Name) { Limit-Log $f.FullName }
+		}
+	}
+}
+
+# Note: Trim-Logs runs AFTER stopping the old instance (below). Several logs
+# (watch.log, panel_runtime.log, panel_pose.log) are held open by the running
+# processes, so trimming before they exit silently fails on every restart.
+
+# ---------------------------------------------------------------------------
+# OpenXR 默认运行时自愈
+#
+# Steam 直接启动的 OpenXR 游戏不看我们的环境变量，只看
+# HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime。装了另一个运行时后，那个值
+# 会被它们改走，于是「运行时明明起来了，游戏却进了别人家」。
+#
+# 每次启动本运行时都读一遍 64 位与 32 位两个视图：
+#   - 两个都是我们：什么都不做；
+#   - 有一个不是我们：记日志，然后交给 hwrx-switch --sync-openxr 通过提权计划任务
+#     写回（用户刚刚主动启动了我们的运行时，这一下属于「自愈」，不是抢）；
+#   - 想关掉这个行为：hwrx.config.json 里写 "reclaim_on_openxr_start": false。
+# 32 位视图是另一份物理键（WOW6432Node），只写 64 位时 32 位游戏仍旧进别人家。
+# 开发树（没有 runtime\monado-service.exe）只报告，不写系统默认值。
+# ---------------------------------------------------------------------------
+function Read-ActiveRuntimeView([string]$view) {
+	try {
+		$base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+			[Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+		$k = $base.OpenSubKey('SOFTWARE\Khronos\OpenXR\1')
+		if (-not $k) { $base.Close(); return '' }
+		$v = $k.GetValue('ActiveRuntime', '')
+		$k.Close(); $base.Close()
+		if ($null -eq $v) { return '' }
+		return [string]$v
+	} catch { return '' }
+}
+
+function Test-IsOurs([string]$p, [string]$want) {
+	if (-not $p) { return $false }
+	try { return ([IO.Path]::GetFullPath($p) -ieq [IO.Path]::GetFullPath($want)) } catch { return $false }
+}
+
+function Get-LocalFlag {
+	param([string]$key, [bool]$default)
+	# 从 hwrx.config.json 里按名字找开关，不依赖它的层级结构：面板保存时会
+	# 重写整个文件，把不认识的结构当成不存在比猜结构更安全。
+	$f = Join-Path $M 'hwrx.config.json'
+	if (-not (Test-Path $f)) { return $default }
+	try {
+		$txt = Get-Content -LiteralPath $f -Raw
+		$cfgMatch = [regex]::Match($txt, '"' + [regex]::Escape($key) + '"\s*:\s*(true|false)')
+		if ($cfgMatch.Success) { return ($cfgMatch.Groups[1].Value -eq 'true') }
+	} catch { }
+	return $default
+}
+
+function Invoke-OpenXrSelfHeal {
+	$want = [IO.Path]::GetFullPath($manifest)
+	$v64 = Read-ActiveRuntimeView 'Registry64'
+	$v32 = Read-ActiveRuntimeView 'Registry32'
+	$o64 = Test-IsOurs $v64 $want
+	$o32 = Test-IsOurs $v32 $want
+	if ($o64 -and $o32) {
+		Write-Guard 'openxr: 64/32 两个视图都指向本副本，无需处理'
+		return
+	}
+	Write-Guard ("openxr: 被改走 64={0} 32={1}" -f `
+		$(if ($v64) { $v64 } else { '<未设置>' }), $(if ($v32) { $v32 } else { '<未设置>' }))
+
+	if (-not $portable) {
+		Write-Guard 'openxr: 开发树不写系统默认运行时（只报告），需要时用 hwrx-switch --sync-openxr 手动写'
+		return
+	}
+	if (-not (Get-LocalFlag 'reclaim_on_openxr_start' $true)) {
+		Write-Guard 'openxr: reclaim_on_openxr_start=false，按配置不自动改回'
+		return
+	}
+	$sw = Join-Path $M 'tools\hwrx-switch.exe'
+	if (-not (Test-Path $sw)) { $sw = Join-Path $M 'tools\switch\hwrx-switch.exe' }
+	if (-not (Test-Path $sw)) {
+		Write-Guard 'openxr: 找不到 hwrx-switch.exe，无法自愈（控制中心里有一键恢复按钮）'
+		return
+	}
+	# GUI 子系统的 exe 用 & 调用不会等待，$LASTEXITCODE 也取不到本次的值；
+	# 必须 Start-Process -Wait 后读 ExitCode。
+	try {
+		$sp = Start-Process -FilePath $sw -ArgumentList '--sync-openxr' -WindowStyle Hidden -PassThru -Wait
+		$rc = $sp.ExitCode
+	} catch {
+		Write-Guard ("openxr: 启动 hwrx-switch 失败: {0}" -f $_.Exception.Message)
+		return
+	}
+	$n64 = Read-ActiveRuntimeView 'Registry64'
+	$n32 = Read-ActiveRuntimeView 'Registry32'
+	Write-Guard ("openxr: 自愈 rc={0} 64={1} 32={2}" -f $rc,
+		$(if ($n64) { $n64 } else { '<未设置>' }), $(if ($n32) { $n32 } else { '<未设置>' }))
+	if ($rc -ne 0) {
+		Write-Guard 'openxr: 自愈失败，多半是提权计划任务 HwrxSetOpenXR 不在；控制中心点「恢复为 VRGlass」'
+	}
+}
+
 function Get-PanelState {
 	# Returns a small object describing whether the glasses panel is a normal
 	# monitor right now. tech=10 = external DisplayPort, which is what a working
@@ -148,14 +326,20 @@ if (-not $SkipGuard) {
 # Stop the old instance politely. The compositor releases the panel on a clean
 # shutdown; TerminateProcess does not.
 Stop-Graceful 'hwrx-desktop'
+Stop-Graceful 'hwrx-watch' 800
 Stop-Graceful 'hwrx-overlay'
 Stop-Graceful 'monado-service' 2000
 Stop-Graceful 'posehost' 1200
 Stop-Graceful 'hwrx-3dof' 900
+Stop-Graceful 'hwrx-fusion' 900
 # One control centre only: a survivor from the previous session would sit next
 # to the new one (two "OpenVR" windows on the desktop at the same time).
 Stop-Graceful 'hwrx-panel' 1500
 Start-Sleep -Milliseconds 400
+
+# The old instance has let go of its logs by now; trim before the new one opens
+# them again.
+Trim-Logs $M
 
 # Killing the previous instance is exactly the moment the panel can go phantom.
 # Check, and recover instead of starting blind.
@@ -379,11 +563,54 @@ if (Test-Path $dof3) {
 	Write-Guard '3dof: hwrx-3dof.exe missing, glasses-only 3DoF falls back to legacy block'
 }
 
+# Optional CF20 BLE fixed-position 3DoF helper. Starts only when cf20.enabled
+# was mapped to HWRX_CF20_ENABLE=1 by hwrx_config.py / envmap.txt; default off.
+$fusionProc = $null
+$cf20Enabled = ($env:HWRX_CF20_ENABLE -eq '1' -or $env:HWRX_CF20_ENABLE -eq 'true')
+if ($cf20Enabled) {
+	$fusion = Join-Path $M 'tools\fusion\hwrx-fusion.exe'
+	if (Test-Path $fusion) {
+		$fusionProc = Start-Process -FilePath $fusion -WorkingDirectory (Split-Path $fusion) `
+			-WindowStyle Hidden -RedirectStandardError (Join-Path $M 'panel_cf20.log') -PassThru
+		Write-Guard ("cf20: hwrx-fusion started pid={0}" -f $fusionProc.Id)
+	} else {
+		Write-Guard ("cf20: enabled but helper missing: {0}" -f $fusion)
+	}
+}
+
 Write-Guard ("service env: HUAWEI_DISABLE={0} XRT_COMPOSITOR_COMPUTE={1} svc={2}" -f `
 	$env:HUAWEI_DISABLE, $env:XRT_COMPOSITOR_COMPUTE, ($svc -replace '.*\\monado\\', ''))
 
+# 默认运行时被改走过，游戏就进别人家；用户按下「OpenXR」这一下顺手自愈。
+Invoke-OpenXrSelfHeal
+
 $svcProc = Start-Process -FilePath $svc -WorkingDirectory $rtdir -WindowStyle Hidden `
 	-RedirectStandardError (Join-Path $M 'panel_runtime.log') -PassThru
+
+# 会话看门狗：应用挂死/崩溃时，运行时本身不该跟着背锅。它只做两件事——把
+# 「谁在什么时候不响应了」写进 watch.log，以及在配置允许时结束那个挂死的应用，
+# 让用户回到能按键的空闲视图。它不重启运行时、不抢默认运行时。
+$watchProc = $null
+$watchExe = Join-Path $M 'tools\hwrx-watch.exe'
+if (-not (Test-Path $watchExe)) { $watchExe = Join-Path $M 'tools\watch\hwrx-watch.exe' }
+if ((Get-LocalFlag 'watch_enabled' $true) -and (Test-Path $watchExe)) {
+	$wArgs = @('--service-pid', $svcProc.Id, '--log', (Join-Path $M 'watch.log'))
+	$stallMs = 3000
+	$cf = Join-Path $M 'hwrx.config.json'
+	if (Test-Path $cf) {
+		# Note: PowerShell variables are case-insensitive - do NOT name this $m,
+		# it would overwrite $M (the package root) and break every later path.
+		$watchMatch = [regex]::Match((Get-Content -LiteralPath $cf -Raw), '"watch_stall_ms"\s*:\s*(\d+)')
+		if ($watchMatch.Success) { $stallMs = [int]$watchMatch.Groups[1].Value }
+	}
+	$wArgs += @('--stall-ms', "$stallMs")
+	if (Get-LocalFlag 'watch_kill_hung_app' $false) { $wArgs += '--kill-hung-app' }
+	$watchProc = Start-Process -FilePath $watchExe -ArgumentList $wArgs -WindowStyle Hidden -PassThru
+	Write-Guard ("watch: 已启动 pid={0} stall={1}ms kill_hung={2}" -f $watchProc.Id, $stallMs,
+		(Get-LocalFlag 'watch_kill_hung_app' $false))
+} else {
+	Write-Guard ("watch: 未启动（exe={0} enabled={1}）" -f (Test-Path $watchExe), (Get-LocalFlag 'watch_enabled' $true))
+}
 
 # Control centre: the runtime side has exactly one way out - the "OpenVR" row
 # in this window, which stops the runtime and brings the assistant back. Without
@@ -417,7 +644,7 @@ Write-Guard 'started posehost + monado-service + overlay desktop/menu'
 # 按 PID 收掉——服务被点 X 优雅退出时也不会留下残留。只认自己的 PID。
 if ($svcProc) {
 	$sup = Join-Path $PSScriptRoot 'supervise_runtime.ps1'
-	$extra = @($poseProc, $dof3Proc, $ovlDeskProc, $ovlMenuProc, $panelProc) | Where-Object { $_ } | ForEach-Object { $_.Id }
+	$extra = @($poseProc, $dof3Proc, $fusionProc, $ovlDeskProc, $ovlMenuProc, $panelProc, $watchProc) | Where-Object { $_ } | ForEach-Object { $_.Id }
 	if (Test-Path $sup) {
 		# 守护进程必须用「当前这个 PowerShell 宿主」启动：机器上不一定装了
 		# PowerShell 7（pwsh 不在系统 PATH 里），写死 pwsh 会启动失败，留下

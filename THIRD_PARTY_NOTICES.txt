@@ -11,6 +11,7 @@
 - **nanopb** — zlib License。
 - **Catch2** — Boost Software License 1.0。
 - **stb、tinyceres、flexkalman、Tracy、Vulkan headers 及其他 Monado 内置组件** — 见 `monado/LICENSES/` 及各源文件头部许可声明。
+- **CF20-Controller** — MIT License，Copyright (c) 2026 CF20 Controller contributors，来源 https://github.com/AntennaBaobao/CF20-Controller 。本项目参考其 BLE 服务/通知 UUID、20 字节通知报文格式、按键位、姿态轴换算与固定位置驱动写法，用于 `tools/fusion/` 的 `hwrx-fusion.exe` 与 `huawei_ctrl.c` 的外部 3DoF 手柄分支；没有复用其 Python、SteamVR 驱动、ViGEm 或 GUI 代码。许可全文见 `third_party/licenses/CF20-Controller-MIT.txt`。
 
 ## Windows Release 包附带的运行时 DLL
 

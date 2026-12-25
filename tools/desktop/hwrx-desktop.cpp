@@ -1916,6 +1916,13 @@ wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	}
 	logf("=== desktop mode start ===");
 
+	// 1225-opt3 C1 (same treatment as posehost / hwrx-3dof / hwrx-fusion): the
+	// 90 Hz pacer below calls Sleep(11), which Windows otherwise rounds up to
+	// the 15.6 ms tick (about 64 Hz). Requesting 1 ms lets Sleep(11) land near
+	// 11.5 ms so the desktop window keeps pace with the 90 Hz panel.
+	// Released by the OS at process exit.
+	timeBeginPeriod(1);
+
 	/* Namespaced stop signal. Created here so the handle dies with us; a stale
 	 * left-over from an earlier run cannot exist, and it starts unset. */
 	g_quit_ev = CreateEventW(nullptr, TRUE, FALSE, L"Local\\HuaweiXR_DesktopQuit");

@@ -54,6 +54,10 @@ struct comp_window_mswin
 	bool want_exclusive;
 	//! True when the user asked to stay windowed during bring-up.
 	bool want_windowed;
+	//! True when the output window should keep a taskbar entry (HWRX_WINDOW_TASKBAR=1).
+	//! Default off: the window is created as a tool window so it stays out of the
+	//! taskbar and Alt+Tab; it is the glasses output, not a window the user clicks.
+	bool want_taskbar;
 	//! True when we actually switched the display mode and must restore it.
 	bool display_mode_changed;
 };
@@ -287,6 +291,8 @@ mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
  *                             substring such as HWV0003 or DISPLAY2
  *   XRT_COMPOSITOR_EXCLUSIVE  1 = try an exclusive fullscreen mode switch
  *   XRT_COMPOSITOR_WINDOWED   1 = stay a normal window, no fullscreen
+ *   HWRX_WINDOW_TASKBAR       1 = keep a taskbar / Alt+Tab entry for the output
+ *                             window (default 0: tool window, no taskbar entry)
  */
 static void
 comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
@@ -329,6 +335,10 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
 
 	w->want_exclusive = excl_env != NULL && excl_env[0] == '1';
 	w->want_windowed = win_env != NULL && win_env[0] == '1';
+	{
+		const char *tb_env = getenv("HWRX_WINDOW_TASKBAR");
+		w->want_taskbar = tb_env != NULL && tb_env[0] == '1';
+	}
 }
 
 /*!
@@ -561,7 +571,17 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 	// cover is composed by DWM at a reduced rate, which shows up as present
 	// blocking for several vblanks. Keeping it topmost lets the flip reach the
 	// display directly.
-	const DWORD exstyle = fullscreen ? WS_EX_TOPMOST : 0;
+	//
+	// Tool window by default: the output window is the glasses picture, not
+	// something the user clicks, so it must not add a second taskbar entry
+	// (or an Alt+Tab slot) next to the control centre. compositor.window_taskbar
+	// (HWRX_WINDOW_TASKBAR=1) brings the taskbar entry back for developer use.
+	DWORD exstyle = fullscreen ? WS_EX_TOPMOST : 0;
+	if (!cwm->want_taskbar) {
+		exstyle |= WS_EX_TOOLWINDOW;
+	}
+	COMP_INFO(ct->c, "HWRX output window taskbar entry=%d (exstyle=0x%lx)", (int)cwm->want_taskbar,
+	          (unsigned long)exstyle);
 	cwm->window = CreateWindowExW(exstyle, szWindowClass, L"Monado", style, init_x, init_y, init_w, init_h, NULL, NULL,
 	                              cwm->instance, NULL);
 	if (cwm->window == NULL) {

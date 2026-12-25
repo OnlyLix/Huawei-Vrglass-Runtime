@@ -464,13 +464,22 @@ huawei_hmd_create(void)
 	// answer that without a few real samples, so wait here (bounded) instead of
 	// letting the first client fail with XR_ERROR_RUNTIME_FAILURE.
 	if (hx->shm6_view == NULL) {
-		huawei_ensure_agent(hx);
+		// With the kit absent the runtime runs glasses-only 3DoF and
+		// huawei_read_shm6() refuses to read the stale 6DoF block, so there is
+		// nothing to warm up (and no posehost to ask for). Skip instead of
+		// spinning for the full 10 s deadline.
+		const bool kit_at_create = huawei_kit_connected();
+		if (kit_at_create) {
+			huawei_ensure_agent(hx);
+		} else {
+			HMD_INFO(hx, "pose warm up: skipped (3DoF glasses-only, 6DoF kit absent)");
+		}
 		// The headset is usually still lying on the desk while the service
 		// starts, so the warm up samples must not become the reference.
 		hx->warmup = true;
 		const uint64_t warm_deadline = GetTickCount64() + 10000;
 		int got_samples = 0;
-		while (GetTickCount64() < warm_deadline) {
+		while (kit_at_create && GetTickCount64() < warm_deadline) {
 			struct xrt_pose p = hx->pose;
 			uint32_t res = 0;
 			bool valid = false;
@@ -482,7 +491,9 @@ huawei_hmd_create(void)
 			}
 			Sleep(100);
 		}
-		HMD_INFO(hx, "pose warm up: samples=%d attached=%d", got_samples, hx->shm6_view != NULL);
+		if (kit_at_create) {
+			HMD_INFO(hx, "pose warm up: samples=%d attached=%d", got_samples, hx->shm6_view != NULL);
+		}
 		hx->warmup = false;
 	}
 #endif

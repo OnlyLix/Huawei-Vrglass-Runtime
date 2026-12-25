@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "name": "cf20-default",
+  "match": {
+    "source": "cf20_ble",
+    "names": ["testmotion", "huawei controller", "huawei cf20", "cf20"]
+  },
+  "role": "right",
+  "capabilities": ["buttons", "orientation"],
+  "fixed_offset_m": {
+    "right": 0.16,
+    "up": -0.15,
+    "forward": 0.35
+  },
+  "deadzone": 0.15,
+  "buttons": {},
+  "axes": {
+    "invert_x": false,
+    "invert_y": false,
+    "swap_xy": false
+  },
+  "imu": {
+    "order": [0, 1, 2, 3],
+    "sign": [1, 1, 1, 1]
+  }
+}

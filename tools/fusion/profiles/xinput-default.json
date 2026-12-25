@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "name": "xinput-default",
+  "match": {
+    "source": "xinput",
+    "names": []
+  },
+  "role": "right",
+  "capabilities": ["buttons"],
+  "fixed_offset_m": {
+    "right": 0.16,
+    "up": -0.15,
+    "forward": 0.35
+  },
+  "deadzone": 0.15,
+  "buttons": {
+    "0": "trigger",
+    "1": "secondary",
+    "2": "primary",
+    "3": "recenter",
+    "4": "grip",
+    "5": "grip",
+    "6": "menu",
+    "7": "system",
+    "8": "stick_click",
+    "14": "trigger",
+    "15": "trigger"
+  },
+  "axes": {
+    "invert_x": false,
+    "invert_y": false,
+    "swap_xy": false
+  },
+  "imu": {
+    "order": [0, 1, 2, 3],
+    "sign": [1, 1, 1, 1]
+  }
+}

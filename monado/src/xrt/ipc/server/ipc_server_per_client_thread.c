@@ -23,6 +23,7 @@
 #include "server/ipc_server.h"
 #include "server/ipc_server_thread_shutdown.h"
 #include "ipc_server_generated.h"
+#include "../../compositor/main/comp_gamewin.h"
 
 #ifndef XRT_OS_WINDOWS
 
@@ -102,6 +103,8 @@ common_shutdown(volatile struct ipc_client_state *ics)
 
 	// Multiple threads might be looking at these fields.
 	os_mutex_lock(&ics->server->global_state.lock);
+	bool had_session = ics->xs != NULL;
+	bool was_overlay_session = ics->client_state.session_overlay;
 
 	ipc_message_channel_close((struct ipc_message_channel *)&ics->imc);
 
@@ -116,6 +119,11 @@ common_shutdown(volatile struct ipc_client_state *ics)
 	ics->server->global_state.connected_client_count--;
 
 	os_mutex_unlock(&ics->server->global_state.lock);
+
+	if (had_session && !was_overlay_session) {
+		// App crashed or closed without destroying its session cleanly.
+		comp_gamewin_set_active_app_pid(0);
+	}
 
 
 	/*

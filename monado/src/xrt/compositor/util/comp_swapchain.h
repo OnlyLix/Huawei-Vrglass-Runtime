@@ -112,6 +112,10 @@ struct comp_swapchain
 	//! Virtual real destroy function.
 	comp_swapchain_destroy_func_t real_destroy;
 
+	//! Dimensions the swapchain was created/imported with (for preview crop).
+	uint32_t width;
+	uint32_t height;
+
 	//! Diagnostic: approximate imported bytes, only used for HWRX leak accounting.
 	uint64_t hwrx_bytes;
 };

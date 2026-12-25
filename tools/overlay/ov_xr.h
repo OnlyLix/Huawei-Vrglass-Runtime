@@ -26,6 +26,7 @@ struct OvXr
 	XrSystemId system = XR_NULL_SYSTEM_ID;
 	XrSession session = XR_NULL_HANDLE;
 	XrSpace stage_space = XR_NULL_HANDLE;
+	XrSpace view_space = XR_NULL_HANDLE;
 	ID3D11Device *dev = NULL;
 	ID3D11DeviceContext *ctx = NULL;
 	bool sessionBegun = false;
@@ -75,3 +76,37 @@ ov_xr_stop(OvXr *x);
 
 const char *
 ov_xr_result_str(XrResult r);
+
+/*! Locate the head (VIEW space) inside STAGE space, the same frame that every
+ *  overlay quad layer is expressed in. Returns false when the runtime cannot
+ *  locate it right now. */
+bool
+ov_xr_view_in_stage(OvXr *x,
+                    XrTime display_time,
+                    float *px,
+                    float *py,
+                    float *pz,
+                    float *qx,
+                    float *qy,
+                    float *qz,
+                    float *qw);
+
+/*! Result of comparing the shared-memory head pose with the OpenXR VIEW pose in
+ *  STAGE space. The layer quad coordinates are in STAGE space while the shared
+ *  head pose is what the compositor renders from; their difference is the
+ *  correction that must be applied to shm-derived positions so they land on the
+ *  real eyes. */
+struct OvStageFix
+{
+	bool have = false;
+	float dx = 0.0f;
+	float dy = 0.0f;
+	float dz = 0.0f;
+	/* Head pose already expressed in STAGE space (falls back to shm pose). */
+	hwrx_shm_pose head = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+/*! Compute the stage-space correction from the shm head pose and the current
+ *  frame time. Safe to call every frame; logs the raw poses occasionally. */
+void
+ov_stage_fix_compute(OvXr *x, XrTime display_time, const hwrx_shm_pose *shm_head, struct OvStageFix *out);

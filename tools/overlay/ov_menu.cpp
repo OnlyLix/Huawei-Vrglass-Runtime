@@ -11,6 +11,7 @@
  *         Local\HuaweiXR_Ctrl.
  */
 #include "ov_roles.h"
+#include "ov_menu_guard.h"
 #include "ov_gun.h"
 #include "ov_eagle_mesh.h"
 #include "ov_hand_mesh.h"
@@ -23,7 +24,7 @@
 using Microsoft::WRL::ComPtr;
 
 #define SU_W 640
-#define SU_H 670
+#define SU_H 750
 
 /* Geometry in the world. */
 #define SU_DIST 0.70f
@@ -36,7 +37,7 @@ using Microsoft::WRL::ComPtr;
 #define SU_ROW_Y0 64
 #define SU_ROW_H 40
 #define SU_ROW_MAX 16
-#define SU_CALIB_ROW_COUNT 9
+#define SU_CALIB_ROW_COUNT 11
 
 /* Step buttons inside the value rows. */
 #define SU_BTN_W 44
@@ -65,6 +66,8 @@ enum
 	SU_K_HEIGHT,
 	SU_K_GUNYAW,
 	SU_K_GUNPITCH,
+	SU_K_CF20_YAW,
+	SU_K_CF20_PITCH,
 	SU_K_DONE,
 	SU_K_CLOSE,
 };
@@ -83,18 +86,23 @@ struct su_row
 	int arg = 0;
 };
 
-/* Calibration space page (kept identical; 瞳距 stays here, removed from the main menu). */
+/* Calibration space page (kept identical; 瞳距 stays here, removed from the main menu).
+ * 枪口偏航/俯仰 trim the 6DoF kit hand frame; CF20 偏航/俯仰 do the same job for the
+ * fixed-position 3DoF hand pose (its -Z is already the aiming direction, so the
+ * default is 0/0 instead of the kit's 35 deg grip tilt). */
 static const su_row SU_CALIB_ROWS[SU_CALIB_ROW_COUNT] = {
     {SU_K_IPD, L"瞳距"},          {SU_K_DIST, L"桌面距离"},   {SU_K_SIZE, L"桌面大小"},
     {SU_K_CURV, L"曲率"},         {SU_K_HEIGHT, L"高度"},     {SU_K_GUNYAW, L"枪口偏航"},
-    {SU_K_GUNPITCH, L"枪口俯仰"}, {SU_K_DONE, L"校准完成"},   {SU_K_CLOSE, L"关闭"},
+    {SU_K_GUNPITCH, L"枪口俯仰"}, {SU_K_CF20_YAW, L"CF20 偏航"}, {SU_K_CF20_PITCH, L"CF20 俯仰"},
+    {SU_K_DONE, L"校准完成"},     {SU_K_CLOSE, L"关闭"},
 };
 
 static bool
 kind_has_steps(int kind)
 {
 	return kind == SU_K_IPD || kind == SU_K_DIST || kind == SU_K_SIZE || kind == SU_K_CURV || kind == SU_K_HEIGHT ||
-	       kind == SU_K_GUNSOUND || kind == SU_K_GUNVIB || kind == SU_K_GUNYAW || kind == SU_K_GUNPITCH;
+	       kind == SU_K_GUNSOUND || kind == SU_K_GUNVIB || kind == SU_K_GUNYAW || kind == SU_K_GUNPITCH ||
+	       kind == SU_K_CF20_YAW || kind == SU_K_CF20_PITCH;
 }
 
 /* ------------------------------------------------------------------ D2D */
@@ -266,9 +274,13 @@ struct Menu
 	float c_snd = -1, c_vib = -1;
 	long long last_cfg_ms = 0;
 
-	/* Grip aim offset (degrees) applied on top of the hand pose, for the gun
-	 * model, the laser and the menu ray.  Live setting: gun_yaw / gun_pitch. */
+	/* Grip aim offset (degrees) applied on top of the 6DoF hand pose, for the gun
+	 * model, the laser and the menu ray.  Live setting: gun_yaw / gun_pitch.
+	 * Fixed-position 3DoF hands (CF20) use their own trim, cf20_gun_yaw /
+	 * cf20_gun_pitch (default 0/0: their -Z is already the pointing direction). */
 	float gun_yaw = 0.0f, gun_pitch = 35.0f;
+	float cf20_gun_yaw = 0.0f, cf20_gun_pitch = 0.0f;
+	bool hand_fixed[2] = {false, false};
 	hwrx_shm_pose aim[2];
 	bool aim_valid[2] = {false, false};
 	long long last_aim_ms = 0;
@@ -309,6 +321,7 @@ struct Menu
 		cur_rows.push_back(su_row{SU_K_DIST, L"桌面距离", 0});
 		cur_rows.push_back(su_row{SU_K_SIZE, L"桌面大小", 0});
 		cur_rows.push_back(su_row{SU_K_PASSTHRU, L"相机透视", 0});
+		/* 桌面预览窗的设置不在这里：预览窗由控制中心/配置管理，呼出菜单只留显示与输入。 */
 		cur_rows.push_back(su_row{SU_K_HEADER, L"输入", 0});
 		cur_rows.push_back(su_row{SU_K_GUNSOUND, L"开枪声音", 0});
 		cur_rows.push_back(su_row{SU_K_GUNVIB, L"开枪震感", 0});
@@ -351,6 +364,8 @@ struct Menu
 		case SU_K_GUNVIB: return getf("gun_vib", 70.0f);
 		case SU_K_GUNYAW: return getf("gun_yaw", 0.0f);
 		case SU_K_GUNPITCH: return getf("gun_pitch", 35.0f);
+		case SU_K_CF20_YAW: return getf("cf20_gun_yaw", 0.0f);
+		case SU_K_CF20_PITCH: return getf("cf20_gun_pitch", 0.0f);
 		default: return 0.0f;
 		}
 	}
@@ -371,7 +386,9 @@ struct Menu
 		case SU_K_CURV: swprintf(buf, n, L"%.0f", (double)v); break;
 		case SU_K_HEIGHT: swprintf(buf, n, L"%.0f%%", (double)v); break;
 		case SU_K_GUNYAW:
-		case SU_K_GUNPITCH: swprintf(buf, n, L"%.0f°", (double)v); break;
+		case SU_K_GUNPITCH:
+		case SU_K_CF20_YAW:
+		case SU_K_CF20_PITCH: swprintf(buf, n, L"%.0f°", (double)v); break;
 		case SU_K_GUNSOUND:
 		case SU_K_GUNVIB:
 			if (v < 0.5f) {
@@ -611,28 +628,40 @@ activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
 		break;
 	}
 	case SU_K_GUNYAW:
-	case SU_K_GUNPITCH: {
-		const char *key = (kind == SU_K_GUNYAW) ? "gun_yaw" : "gun_pitch";
-		bool is_yaw = (kind == SU_K_GUNYAW);
-		float v = m.getf(key, is_yaw ? 0.0f : 35.0f);
+	case SU_K_GUNPITCH:
+	case SU_K_CF20_YAW:
+	case SU_K_CF20_PITCH: {
+		bool is_cf20 = (kind == SU_K_CF20_YAW || kind == SU_K_CF20_PITCH);
+		bool is_yaw = (kind == SU_K_GUNYAW || kind == SU_K_CF20_YAW);
+		const char *key = is_cf20 ? (is_yaw ? "cf20_gun_yaw" : "cf20_gun_pitch")
+		                          : (is_yaw ? "gun_yaw" : "gun_pitch");
+		float def = is_cf20 ? 0.0f : (is_yaw ? 0.0f : 35.0f);
+		float v = m.getf(key, def);
 		if (part == SU_PART_MINUS) v -= 5.0f;
 		else if (part == SU_PART_PLUS) v += 5.0f;
 		else break;
 		if (is_yaw) {
 			if (v < -180.0f) v = -180.0f;
 			if (v > 180.0f) v = 180.0f;
-			m.gun_yaw = v;
 		} else {
 			if (v < -90.0f) v = -90.0f;
 			if (v > 90.0f) v = 90.0f;
-			m.gun_pitch = v;
+		}
+		if (is_cf20) {
+			if (is_yaw) m.cf20_gun_yaw = v;
+			else m.cf20_gun_pitch = v;
+		} else {
+			if (is_yaw) m.gun_yaw = v;
+			else m.gun_pitch = v;
 		}
 		hwrx_settings_set(key, v);
 		ov_log("menu: %s=%.0f", key, (double)v);
 		/* re-aim the guns right now so the user sees the change while clicking */
 		for (int i = 0; i < 2; i++) {
 			if (m.aim_valid[i]) {
-				m.aim[i] = aim_pose_of(m.last_in.hand[i], m.gun_yaw, m.gun_pitch);
+				bool fx = m.hand_fixed[i];
+				m.aim[i] = aim_pose_of(m.last_in.hand[i], fx ? m.cf20_gun_yaw : m.gun_yaw,
+				                       fx ? m.cf20_gun_pitch : m.gun_pitch);
 			}
 		}
 		m.mark_dirty();
@@ -767,14 +796,33 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		m.have_head = true;
 	}
 
+	bool guard_enabled = ov_menu_require_input_device() && !ov_gun_test_mode();
+	bool input_ok = ov_menu_input_present(&in);
+
+	// A menu opened while an input device was present must not stay stuck if
+	// the device disappears (e.g. kit unplugged into glasses-only 3DoF).
+	if (guard_enabled && !input_ok && m.state != SU_CLOSED) {
+		ov_log("menu: auto closed (no valid input device)");
+		m.state = SU_CLOSED;
+		m.hover_item = -1;
+		m.ray_hit = false;
+		m.pending_click = false;
+		m.status[0] = 0;
+		m.mark_dirty();
+	}
+
 	bool fresh = in.source_seq != m.last_seq;
 	m.last_seq = in.source_seq;
 
 	if (fresh) {
-		bool menu_edge = in.menu && !m.prev_menu;
+		bool prev_menu = m.prev_menu;
+		bool menu_edge = in.menu && !prev_menu;
 		m.prev_menu = in.menu;
 		if (ov_gun_test_mode() && m.state == SU_CLOSED) {
 			menu_edge = true;
+		}
+		if (guard_enabled && !input_ok) {
+			menu_edge = false;
 		}
 
 		if (menu_edge) {
@@ -799,6 +847,8 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 				m.state = SU_CLOSED;
 				m.mark_dirty();
 			}
+		} else if (in.menu && !prev_menu && guard_enabled && !input_ok) {
+			ov_log("menu: menu key ignored (no valid input device)");
 		}
 
 		bool edge[2] = {in.trigger[0] && !m.prev_trigger[0], in.trigger[1] && !m.prev_trigger[1]};
@@ -841,7 +891,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	/* --- menu key held for 1.5 s: reset the gaze centre (recenter) --- */
 	{
 		long long now_ms = (long long)GetTickCount64();
-		if (in.menu) {
+		if (in.menu && (!guard_enabled || input_ok)) {
 			if (!m.menu_hold_active) {
 				m.menu_hold_active = true;
 				m.menu_long_done = false;
@@ -858,15 +908,22 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		}
 	}
 
-	/* --- per-hand aim poses (grip + gun_yaw / gun_pitch), refreshed with the settings --- */
+	/* --- per-hand aim poses (hand frame + its own yaw/pitch trim), refreshed with
+	 *     the settings: gun_yaw/gun_pitch for the 6DoF kit hand, cf20_gun_yaw/
+	 *     cf20_gun_pitch for the fixed-position 3DoF (CF20) hand --- */
 	if (ov_due(&m.last_aim_ms, 150)) {
 		m.gun_yaw = m.getf("gun_yaw", 0.0f);
 		m.gun_pitch = m.getf("gun_pitch", 35.0f);
+		m.cf20_gun_yaw = m.getf("cf20_gun_yaw", 0.0f);
+		m.cf20_gun_pitch = m.getf("cf20_gun_pitch", 0.0f);
 	}
 	for (int i = 0; i < 2; i++) {
 		m.aim_valid[i] = in.hand_valid[i] != 0;
+		m.hand_fixed[i] = in.hand_fixed[i] != 0;
 		if (m.aim_valid[i]) {
-			m.aim[i] = aim_pose_of(in.hand[i], m.gun_yaw, m.gun_pitch);
+			bool fx = m.hand_fixed[i];
+			m.aim[i] = aim_pose_of(in.hand[i], fx ? m.cf20_gun_yaw : m.gun_yaw,
+			                       fx ? m.cf20_gun_pitch : m.gun_pitch);
 		}
 	}
 
@@ -878,7 +935,8 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		return;
 	}
 
-	/* --- menu quad in front of the head, facing its yaw --- */
+	/* --- menu quad in front of the head, facing its yaw (kept level so it is
+	 *     always in front of the eyes regardless of head pitch) --- */
 	hwrx_shm_pose head = in.head;
 	float yaw = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
 	float yq_x, yq_y, yq_z, yq_w;
@@ -1036,9 +1094,14 @@ ov_run_menu(OvXr *x)
 			return;
 		}
 
-		/* Recompute the pose for this frame (the tick uses the same head). */
+		/* Recompute the pose for this frame (the tick uses the same head).
+		 * Quad layer coordinates live in STAGE space; locate the eyes there so
+		 * the menu lands in front of the real head even if the shm head pose is
+		 * expressed in another origin. */
 		const hwrx_shm_pose *headp = m->have_input ? &m->last_in.head : &m->last_head;
-		hwrx_shm_pose head = *headp;
+		struct OvStageFix fix;
+		ov_stage_fix_compute(x, fs.predictedDisplayTime, headp, &fix);
+		hwrx_shm_pose head = fix.head;
 		float yaw = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
 		float yq_x, yq_y, yq_z, yq_w;
 		ov_quat_yaw_pitch(yaw, 0.0f, &yq_x, &yq_y, &yq_z, &yq_w);
@@ -1127,8 +1190,19 @@ ov_run_menu(OvXr *x)
 
 		/* Guns + SteamVR-like lasers (one gun per tracked hand), drawn on top of the menu. */
 		if (m->gun != NULL) {
-			const hwrx_shm_pose *gl = m->aim_valid[0] ? &m->aim[0] : NULL;
-			const hwrx_shm_pose *gr = m->aim_valid[1] ? &m->aim[1] : NULL;
+			hwrx_shm_pose aim_l = m->aim[0], aim_r = m->aim[1];
+			/* Hand poses come from the runtime control block (same origin as
+			 * the shm head); move them into the STAGE frame used by the layers. */
+			if (fix.have) {
+				aim_l.px += fix.dx;
+				aim_l.py += fix.dy;
+				aim_l.pz += fix.dz;
+				aim_r.px += fix.dx;
+				aim_r.py += fix.dy;
+				aim_r.pz += fix.dz;
+			}
+			const hwrx_shm_pose *gl = m->aim_valid[0] ? &aim_l : NULL;
+			const hwrx_shm_pose *gr = m->aim_valid[1] ? &aim_r : NULL;
 			if (gl != NULL || gr != NULL || ov_gun_test_mode()) {
 				static int test_frames = 0;
 				if (ov_gun_test_mode() && test_frames++ == 30) {
@@ -1136,7 +1210,7 @@ ov_run_menu(OvXr *x)
 				}
 				float bl = (m->ray_hand == 0) ? m->beam_len : OV_GUN_RAY_LEN;
 				float br = (m->ray_hand == 1) ? m->beam_len : OV_GUN_RAY_LEN;
-				ov_gun_frame(m->gun, x, fs.predictedDisplayTime, gl, gr, bl, br, &m->last_in.head, m->ipd_mm * 0.001f, layers);
+				ov_gun_frame(m->gun, x, fs.predictedDisplayTime, gl, gr, bl, br, &fix.head, m->ipd_mm * 0.001f, layers);
 			}
 		}
 	});

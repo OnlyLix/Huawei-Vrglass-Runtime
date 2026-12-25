@@ -394,7 +394,7 @@ ov_run_calib(OvXr *x)
 				ay = in.head.py;
 				az = in.head.pz;
 				ayaw = ov_yaw_of(in.head.qx, in.head.qy, in.head.qz, in.head.qw);
-				apitch = ov_pitch_of(in.head.qx, in.head.qy, in.head.qz, in.head.qw) * dcfg.pitch_follow;
+				apitch = 0.0f; /* level straight ahead, same as the desktop anchor */
 			}
 		}
 		/* Live desktop settings (distance/width/curvature/height_pct are read
@@ -408,6 +408,19 @@ ov_run_calib(OvXr *x)
 		float apos[3] = {ax, ay, az};
 		ov_layer_geom g;
 		ov_desktop_geom(apos, ayaw, apitch, &dcfg, (float)CB_H / (float)CB_W, &g);
+		struct OvStageFix fix;
+		{
+			const struct hwrx_shm_input_block *ib2 = hwrx_shm_get_input();
+			hwrx_shm_input in2;
+			if (ib2 != NULL && hwrx_shm_input_read(ib2, &in2) && in2.head_valid) {
+				ov_stage_fix_compute(x, fs.predictedDisplayTime, &in2.head, &fix);
+			}
+		}
+		if (fix.have) {
+			g.px += fix.dx;
+			g.py += fix.dy;
+			g.pz += fix.dz;
+		}
 
 		uint32_t idx = 0;
 		XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};

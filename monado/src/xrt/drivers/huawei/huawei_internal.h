@@ -197,6 +197,16 @@ extern bool g_last_head_valid;
 void
 hw_ref_p(struct huawei_hmd *hx, struct xrt_vec3 *out);
 
+/*!
+ * "Temporary probe" master switch, implemented in huawei_shm.c.
+ *
+ * Returns 1 only when HWRX_DIAG_RAW=1. Every always-on debug probe in the
+ * driver should be guarded by this, so a normal run produces no per-second
+ * stderr traffic and no growing log (see OPT-006 in the project doc).
+ */
+int
+hwrx_diag_raw(void);
+
 /*
  *
  * Internal module entry points.

@@ -28,10 +28,21 @@ struct hwrx_sysui_input
 
 	bool hand_valid[2]; //!< 0 = left, 1 = right
 	struct xrt_pose hand[2];
+	//! True when the hand comes from a fixed-position 3DoF source (CF20) whose
+	//! pose orientation is already the aiming direction, not a 6DoF grip frame.
+	bool hand_fixed[2];
 
 	bool menu;       //!< menu button, either hand
 	bool trigger[2]; //!< trigger, per hand
 	bool grip[2];    //!< squeeze, per hand
+	//! 6DoF battery percentage; valid is false until the HID field is proven.
+	bool battery_valid[2];
+	uint8_t battery_level[2];
+
+	//! True when a real controller/remote or test injection is actively
+	//! reporting fresh state. Used by the overlay menu guard to ignore stale
+	//! or phantom menu bits in glasses-only 3DoF sessions.
+	bool input_valid;
 
 	struct xrt_vec2 stick[2]; //!< thumbstick, already deadzoned and scaled
 

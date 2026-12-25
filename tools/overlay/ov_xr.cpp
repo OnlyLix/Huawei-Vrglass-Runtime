@@ -179,6 +179,11 @@ ov_xr_init(OvXr *x, const char *role, uint32_t z_order)
 	rsci.poseInReferenceSpace.orientation.w = 1.0f;
 	XR_CHK(space, xrCreateReferenceSpace(x->session, &rsci, &x->stage_space));
 
+	XrReferenceSpaceCreateInfo vsci = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+	vsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+	vsci.poseInReferenceSpace.orientation.w = 1.0f;
+	XR_CHK(space, xrCreateReferenceSpace(x->session, &vsci, &x->view_space));
+
 	ov_log("overlay session ready (role=%s z=%u cylinder=%d)", role, z_order, (int)x->enabled_cylinder);
 	return true;
 }
@@ -197,6 +202,10 @@ ov_xr_fini(OvXr *x)
 	if (x->stage_space != XR_NULL_HANDLE) {
 		xrDestroySpace(x->stage_space);
 		x->stage_space = XR_NULL_HANDLE;
+	}
+	if (x->view_space != XR_NULL_HANDLE) {
+		xrDestroySpace(x->view_space);
+		x->view_space = XR_NULL_HANDLE;
 	}
 	if (x->instance != XR_NULL_HANDLE) {
 		xrDestroyInstance(x->instance);
@@ -414,4 +423,78 @@ ov_xr_create_swapchain(OvXr *x,
 	out_images->resize(count);
 	ov_log("swapchain created %ux%u fmt=%lld images=%u", w, h, (long long)format, (unsigned)count);
 	return true;
+}
+
+bool
+ov_xr_view_in_stage(OvXr *x,
+                    XrTime display_time,
+                    float *px,
+                    float *py,
+                    float *pz,
+                    float *qx,
+                    float *qy,
+                    float *qz,
+                    float *qw)
+{
+	if (x == NULL || x->view_space == XR_NULL_HANDLE || x->stage_space == XR_NULL_HANDLE) {
+		return false;
+	}
+	XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+	XrResult r = xrLocateSpace(x->view_space, x->stage_space, display_time, &loc);
+	const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+	if (r != XR_SUCCESS || (loc.locationFlags & need) != need) {
+		return false;
+	}
+	*px = loc.pose.position.x;
+	*py = loc.pose.position.y;
+	*pz = loc.pose.position.z;
+	*qx = loc.pose.orientation.x;
+	*qy = loc.pose.orientation.y;
+	*qz = loc.pose.orientation.z;
+	*qw = loc.pose.orientation.w;
+	return true;
+}
+
+void
+ov_stage_fix_compute(OvXr *x, XrTime display_time, const hwrx_shm_pose *shm_head, struct OvStageFix *out)
+{
+	if (out == NULL) {
+		return;
+	}
+	memset(out, 0, sizeof(*out));
+	if (shm_head != NULL) {
+		out->head = *shm_head;
+	}
+	out->have = false;
+	out->dx = out->dy = out->dz = 0.0f;
+	if (shm_head == NULL) {
+		return;
+	}
+	float px, py, pz, qx, qy, qz, qw;
+	if (!ov_xr_view_in_stage(x, display_time, &px, &py, &pz, &qx, &qy, &qz, &qw)) {
+		return;
+	}
+	/* Same orientation, different origin: the stage-space VIEW pose is where
+	 * the compositor actually puts the eyes, the shm pose is what the driver
+	 * reports. Keep the shm orientation (it carries roll/yaw the menu uses). */
+	out->head.px = px;
+	out->head.py = py;
+	out->head.pz = pz;
+	out->dx = px - shm_head->px;
+	out->dy = py - shm_head->py;
+	out->dz = pz - shm_head->pz;
+	out->have = true;
+
+	static uint64_t last_ms = 0;
+	uint64_t now_ms = GetTickCount64();
+	if (now_ms - last_ms > 5000) {
+		last_ms = now_ms;
+		/* delta stays 0 when the compositor eye frame and the shm/driver frame
+		 * agree; only speak up when they actually diverge. */
+		if (fabsf(out->dx) + fabsf(out->dy) + fabsf(out->dz) > 0.02f) {
+			ov_log("stage frame: shm head=(%.3f %.3f %.3f) stage view=(%.3f %.3f %.3f) delta=(%.3f %.3f %.3f)",
+			       (double)shm_head->px, (double)shm_head->py, (double)shm_head->pz, (double)px, (double)py,
+			       (double)pz, (double)out->dx, (double)out->dy, (double)out->dz);
+		}
+	}
 }

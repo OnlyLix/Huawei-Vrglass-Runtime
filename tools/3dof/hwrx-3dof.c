@@ -24,6 +24,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>          /* 1225-opt3 C1-b: timeBeginPeriod (WIN32_LEAN_AND_MEAN hides it) */
 #include <initguid.h>
 #include <setupapi.h>
 #include <hidsdi.h>
@@ -758,6 +759,13 @@ main(int argc, char **argv)
 	if (g_log == NULL) {
 		g_log = stderr;
 	}
+	/* 1225-opt3 C1-b: 1 ms timer resolution. This process polls the glasses IMU
+	 * (getRawPose, ~650 Hz) in a Sleep(1) loop; without timeBeginPeriod that
+	 * Sleep is one 15.6 ms tick (measured 15.77 ms = 63 Hz), so the AHRS was fed
+	 * ~63 samples per second and published at 63 Hz. Requesting 1 ms turns
+	 * Sleep(1) into ~2 ms (measured 2.04 ms = 489 Hz). Released by the OS at
+	 * process exit. */
+	timeBeginPeriod(1);
 	if (strcmp(mode, "simulate") == 0) {
 		return mode_simulate();
 	}

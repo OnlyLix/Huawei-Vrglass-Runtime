@@ -473,7 +473,7 @@ namespace HWvrglassSetup
     {
         const string Product = "HWvrglass Runtime";
         const string Version = "V1.0";
-        const string GitHubUrl = "https://github.com/OnlyLix/HWvrglass-Runtime";
+        const string GitHubUrl = "https://github.com/OnlyLix/Huawei-Vrglass-Runtime";
 
         Panel header;
         Label lblTitle, lblSub;

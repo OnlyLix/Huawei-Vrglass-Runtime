@@ -32,6 +32,8 @@
 #include "main/comp_renderer.h"
 
 struct comp_window_peek;
+struct comp_desktop_preview;
+struct comp_gamewin;
 struct comp_target_factory;
 
 #ifdef __cplusplus
@@ -129,6 +131,12 @@ struct comp_compositor
 
 	//! On screen window to display the content of the HMD.
 	struct comp_window_peek *peek;
+
+	//! In-compositor flat right-eye desktop preview window (preview.* settings).
+	struct comp_desktop_preview *preview;
+
+	//! Foreground game window shrink/restore helper (window.shrink_game).
+	struct comp_gamewin *gamewin;
 
 	/*!
 	 * @brief Data exclusive to the begin_frame/end_frame for computing an

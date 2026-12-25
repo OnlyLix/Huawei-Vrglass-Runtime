@@ -591,6 +591,8 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
 	}
 
 	set_common_fields(sc, destroy_func, vk, cscs, xsccp->image_count);
+	sc->width = info->width;
+	sc->height = info->height;
 
 	// Allocate images via the allocation collection helper.
 	xret = a_allocator_allocate(vk, info, xsccp->image_count, &sc->base.xac);
@@ -643,6 +645,8 @@ comp_swapchain_import_init(struct comp_swapchain *sc,
 	}
 
 	set_common_fields(sc, destroy_func, vk, cscs, native_image_count);
+	sc->width = info->width;
+	sc->height = info->height;
 
 	/*
 	 * Import images via the allocation collection helper. Only memory

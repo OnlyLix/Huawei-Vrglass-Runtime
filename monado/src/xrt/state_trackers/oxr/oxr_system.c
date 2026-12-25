@@ -49,14 +49,14 @@ DEBUG_GET_ONCE_NUM_OPTION(scale_percentage, "OXR_VIEWPORT_SCALE_PERCENTAGE", 100
 static double
 oxr_system_get_viewport_scale(struct oxr_logger *log)
 {
-	double scale = debug_get_num_option_scale_percentage() / 100.0;
-	if (scale > 1.5) {
-		scale = 1.5;
-		oxr_log(log, "Clamped viewport scale to 150%%\n");
-	}
-	if (scale < 0.5) {
-		scale = 0.5;
-		oxr_log(log, "Clamped viewport scale to 50%%\n");
+	double raw = debug_get_num_option_scale_percentage();
+	double scale = raw / 100.0;
+	/* Invalid values (0, negative, above the 150% ceiling or NaN) fall back to
+	 * 100% instead of clamping, so a bad config can never produce a zero-size
+	 * swapchain or black screen. */
+	if (!(raw >= 50.0 && raw <= 150.0)) {
+		oxr_log(log, "Invalid OXR_VIEWPORT_SCALE_PERCENTAGE=%.1f (valid 50..150), falling back to 100%%\n", raw);
+		scale = 1.0;
 	}
 	if (scale > 1.0) {
 		oxr_log(log,

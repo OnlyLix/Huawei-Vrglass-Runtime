@@ -1,0 +1,722 @@
+# Huawei-Vrglass-Runtime
+
+> 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
+
+![Version](https://img.shields.io/badge/version-V1.1-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+
+**V1.1** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+
+- 项目名称：`Huawei-Vrglass-Runtime`（V1.1 起启用；V1.0 发布包与 V1.1 安装器文件名沿用旧名 `HWvrglass-Runtime`）
+- 当前发布版本：`V1.1`
+- 仓库地址：`https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
+
+> V1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+
+> **非官方声明**
+> 本项目为个人 / 社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
+> “HUAWEI”“HUAWEI VR Glass”等名称与商标归其权利人所有，本仓库仅用于说明兼容设备。
+> 本项目不包含、不分发华为官方驱动、官方助手、`Hmd.dll`、`driver_huaweiVR.dll` 或任何厂商专有二进制文件。
+
+## 目录
+
+- [项目简介](#项目简介)
+- [核心功能特性](#核心功能特性)
+- [兼容性与验证](#兼容性与验证)
+- [架构与工作原理](#架构与工作原理)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [使用示例](#使用示例)
+- [配置说明](#配置说明)
+- [命令与接口参考](#命令与接口参考)
+- [开发指南](#开发指南)
+- [部署与发布说明](#部署与发布说明)
+- [FAQ 与故障排查](#faq-与故障排查)
+- [贡献指南](#贡献指南)
+- [License](#license)
+- [致谢与免责声明](#致谢与免责声明)
+
+---
+
+## 项目简介
+
+本项目让 HUAWEI VR Glass（CV10）在 Windows 上成为一名“原生 OpenXR 设备”：应用只调用标准 OpenXR API 即可直接使用眼镜，不依赖 SteamVR / OpenVR 翻译层，也不需要为单个游戏做适配。
+
+核心能力：
+
+- 提供基于 Monado 25.1.0 的 Windows 原生 OpenXR 运行时，API 版本 1.0.65，支持 D3D11 / D3D12 / Vulkan。
+- 支持眼镜单体 3DoF 与官方 6DoF 套件（头显 + 左右手柄），支持套件热插拔。
+- 以 Khronos 官方 OpenXR 一致性测试（CTS）为验收准绳：自动组 0 失败，扩展白名单只声明真正支持并验证过的扩展。
+- 保持轻量直通路径：固定 90 Hz、全分辨率、尽量低的延迟与开销，不叠加非必需的体验功能。
+- 附带控制中心、三合一 overlay（主菜单 / 桌面 / 校准空间）、切换器、OpenXR API Layer 管理器与单文件安装向导。
+
+### 适用场景
+
+- 希望在 Windows 上直接以 OpenXR 方式使用 HUAWEI VR Glass 的个人用户。
+- 需要在不启动 SteamVR 的前提下运行 OpenXR 应用或游戏的场景。
+- 希望对运行时进行二次开发、调试或贡献兼容性修复的开发者。
+
+### 不适用场景
+
+- 需要手部追踪、眼动追踪、平面检测、空间锚点、注视点渲染（FFR）等本项目未声明扩展的应用。
+- 依赖 SteamVR 专有接口（OpenVR 独占）且未经过外部转换层的应用。
+- 不具备官方驱动 / 官方助手环境的机器（本项目不提供这些厂商组件）。
+
+---
+
+## 核心功能特性
+
+### 运行时核心
+
+- 基于 Monado 25.1.0 的 Windows 原生 OpenXR 运行时，API 版本 1.0.65。
+- 图形后端：D3D11 / D3D12 / Vulkan（Vulkan 1.0 与 1.1 均可）。
+- 立体投影视图（Stereo），单眼 1600×1600，整屏 3200×1600 @ 90 Hz。
+- 图形线程走高速直通路径，不引入多余的中间层。
+
+### 显示与光学对齐
+
+- 真独占全屏（`VK_EXT_full_screen_exclusive`，日志 present ≈ 90 fps，合成耗时 mean ≈ 0.09 ms）。
+- 投影矩阵 / FOV 直接取官方驱动 `GetProjectionRaw`（±45° / 眼）。
+- eye-to-head 眼位偏置取官方值（y = 0.0111 m）；头部与左右眼视图位姿按“眼位质心”对齐，保证 VIEW 空间位姿与视图质心一致（CTS 检查通过）。
+- 默认 IPD 65 mm，支持多档 IPD（55 / 64 / 71 等实测）与离轴视角模型，面板调节实时生效。
+- 固定 90 Hz 单档（不广告刷新率切换扩展）。
+
+### 6DoF / 3DoF 追踪
+
+- 6DoF：`posehost.exe` 加载用户本机已安装的官方 `Hmd.dll`，读取头显位姿、速度与光学参数，经共享内存交给运行时驱动。
+- 3DoF：不接 6DoF 套件时可使用眼镜单体 3DoF 模式（自研 AHRS 姿态发布器 `hwrx-3dof`），运行时同步把 `positionTracking` 广告为不支持。
+- 位姿时效：用厂商速度按 `XrTime` 外推最多 1 帧，实测 age ≈ 7–12 ms。
+- 手柄丢失 / 遮挡时该手位姿变 invalid，恢复后自动重定位，不打断渲染。
+- 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF 并重新定位。
+- CF20 蓝牙手柄（可选，默认关）：BLE 直连，纯 3DoF 时作为右手固定位置兜底（只用朝向、位置 = 头显 + 固定偏移，不宣称 6DoF），6DoF 套件始终优先；控制中心「输入」页可启用、切换设备档案、调右 / 上 / 前偏移和触摸板死区、回正。
+- 外接手柄三层架构：
+  1. 共享内存 v3 多设备槽（source / role / caps / 逻辑按键、档案列表与热切换）；
+  2. `hwrx-fusion` 调度器 + 可插拔后端（当前 CF20 BLE 与 XInput，后续 BLE HID / Raw HID / 追踪器）；
+  3. `tools/fusion/profiles/*.json` 设备档案（按来源自动匹配，CF20 来源档案可在控制中心用“下一档案”切换；含按键映射、轴向 / 死区、IMU 轴向、左右手角色、默认固定偏移）。CF20 BLE 地址会缓存以便下次直连。
+
+> **限制**
+> 面板点亮（`hwrx-light` / `hwrx-pcmode`）有一定概率失败，需要重新连接官方助手后重试。
+
+### 空间参考、地面与校准
+
+- 参考空间：VIEW / LOCAL / STAGE，支持 LOCAL_FLOOR（`XR_EXT_local_floor`）。
+- 地面高度：站立模式默认 175 cm、坐姿模式默认 130 cm，可在控制中心调整。
+- 手动重钉：长按菜单键可把当前朝向重新定为正前方（含空间位置 / 地面）。
+- 座位型应用（如 ETS2）：重钉时刷新 per-app LOCAL / LOCAL_FLOOR 快照并推送 reference space change，画面回正、位置不偏移。
+- 安全区：STAGE 边界查询 + 合成器自绘可见围栏；跑远时窗口化防失控。
+
+### 手柄与输入
+
+- 交互档位：Generic（`khr/generic_controller` 重绑定）与 Touch（`oculus/touch_controller`）两种，主菜单可切换。
+- 扳机 5 档；主菜单可选“第几档起算按下”，适配不同游戏。
+- 握把、摇杆、按键（A/B/X/Y 等）完整映射；摇杆死区可调。
+- 触觉反馈（haptic）。
+- 手柄唤醒后的 HID 报告布局与驱动位定义核对过（键位帧 / 休眠兜底）。
+
+### 运行时界面与桌面
+
+- 控制中心 / 参数面板（`hwrx-panel`）：IPD、身高、输入、桌面、预览窗等设置。
+- 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。
+- 桌面镜像窗（`hwrx-desktop`）：三种模式——放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）；切换模式后其他模式设置自动变暗不可调。桌面纹理超采样倍率 `desktop.ss` 默认 2.0（1.0–2.5，步进 0.5）。
+- 合成器内置桌面预览窗口（`preview.*`）：在 VR 画面中显示应用右眼投影纹理的裁剪画面，仅 VR 运行时可用，支持运行中开关与重置；游戏桌面窗口可缩小到右上角（`window.shrink_game`）。
+- OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关。下一个应用会话生效。
+- 三合一 overlay（`hwrx-overlay`）：主菜单 / 桌面 / 校准空间。
+  - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5。
+  - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航 / 俯仰。
+  - 相机透视开关（posehost 抓帧 + 合成器背景层）。
+- 一键切换器 `hwrx-switch`：官方助手 / OpenXR 运行时往返切换。
+- 辅助工具：`hwrx-light`（点亮面板）、`hwrx-pcmode`（切回 PC 模式）、`hwrx-display-reset.ps1`（面板异常恢复）。
+
+### 已广告的 OpenXR 扩展（24 项，全部可启用）
+
+| 扩展 | 扩展 |
+| --- | --- |
+| `XR_KHR_binding_modification` | `XR_KHR_locate_spaces` |
+| `XR_KHR_composition_layer_color_scale_bias` | `XR_KHR_maintenance1` |
+| `XR_KHR_composition_layer_cylinder` | `XR_KHR_visibility_mask` |
+| `XR_KHR_composition_layer_depth` | `XR_KHR_vulkan_enable` |
+| `XR_KHR_composition_layer_equirect2` | `XR_KHR_vulkan_enable2` |
+| `XR_KHR_D3D11_enable` | `XR_KHR_vulkan_swapchain_format_list` |
+| `XR_KHR_D3D12_enable` | `XR_KHR_win32_convert_performance_counter_time` |
+| `XR_KHR_extended_struct_name_lengths` | `XR_EXT_user_presence` |
+| `XR_KHR_generic_controller` | `XR_EXT_view_configuration_views_change` |
+| `XR_EXT_active_action_set_priority` | `XR_MNDX_system_buttons` |
+| `XR_EXT_enumerate_swapchain_formats2` | `XR_EXT_debug_utils` |
+| `XR_EXT_local_floor` | `XR_EXTX_overlay` |
+
+---
+
+## 兼容性与验证
+
+兼容性是本项目的首要目标。验收直接使用 Khronos 官方 OpenXR 一致性测试（OpenXR-CTS，`conformance_cli` v1.1.65），而非仅依赖自研测试。
+
+### Khronos OpenXR CTS 结果（开发阶段实测）
+
+| 日期 | 图形 API / 范围 | 结果 |
+| --- | --- | --- |
+| 2026-12-23（最终 V1.0） | D3D11，`exclude:[interactive]` 自动组（发布构建） | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败（XML tests=49473）；耗时 143.5 s；33 条跳过均为未广告扩展 |
+| 2026-12-23 | 已广告扩展启用审计 | 24 / 24 可启用，`ALL_ENABLED OK` |
+| 2026-12-22 | D3D11，`[composition]` `[interactive]` | 2465 条断言：0 失败，8 跳过（均为未广告扩展）；耗时 406.2 s |
+| 2026-12-22 | D3D12，`xrSyncActions*` + 虚拟手输入 | 815 条断言：0 失败，0 跳过 |
+
+- 以上均为开发阶段 CTS 原始输出的实测数据（用例数 / 断言数 / 耗时）。
+- 交互类（需要真人按键 / 转头）用例只做过可选的部分试跑，**没有**取得“全量含交互一次通过”的 CTS 报告，因此**不能宣称已通过 Khronos OpenXR 合规认证**。自动组（无需人操作的全部用例）当前 0 失败。
+
+### 真实应用实测
+
+| 应用 | 结果 |
+| --- | --- |
+| SUPERHOT VR | present ≈ 90–91.7 fps |
+| Beat Saber | 可正常进入并游玩 |
+| Euro Truck Simulator 2（ETS2） | ≈ 90.3 fps；座位型应用，重钉回正正常 |
+| hello_xr（Khronos 官方示例） | DX11 可跑 |
+| `pace/d3d11_pace_test` | 可跑 |
+
+### 兼容性设计上的取舍（刻意不做的事）
+
+- 不广告未实现的扩展：手部追踪、眼动、平面检测、空间锚点、FFR、空间扭曲、D3D12 导入型交换链以外的高级能力等——CTS 对这些自动跳过，应用也能正确地知道不支持。
+- 不做刷新率切换：只广告 90 Hz 单档，避免改显示模式带来的黑屏 / DXGI 重建 / 独占全屏失效风险。
+- 不做 FFR、多屏、截图录屏：保持直通路径简单、开销低。
+- 应用渲染分辨率按官方推荐值（单眼 1600×1600），不对应用做额外超采样；仅桌面镜像窗纹理使用独立的 `desktop.ss` 超采样（默认 2.0）。
+
+### 兼容性相关的关键修复（示例）
+
+- eye-to-head 官方眼位偏置并入 head / view 位姿质心，修复 CTS `xrLocateSpace_xrLocateViews` 一致性检查（VIEW 空间与视图质心差约 11 mm）。
+- 座位型应用（ETS2）重钉时刷新 per-app LOCAL 快照并推送 reference space change，修复转头后重钉位置错误。
+- 手柄交互档（Generic / Touch）与扳机有效档位可调，修复部分游戏键位错乱。
+
+---
+
+## 架构与工作原理
+
+```mermaid
+flowchart LR
+    App["OpenXR 应用 / 游戏"] --> Loader["openxr_loader.dll"]
+    Loader --> Runtime["monado-service.exe<br/>openxr_monado.dll（Monado 25.1.0 + huawei 驱动）"]
+    Runtime --> Panel["眼镜面板<br/>3200×1600 @ 90 Hz 直通输出"]
+    Pose["posehost.exe<br/>加载官方 Hmd.dll"] -- "共享内存（位姿 / 速度 / 光学参数）" --> Runtime
+    DOF3["hwrx-3dof.exe<br/>眼镜单体 3DoF"] -- "共享内存" --> Runtime
+    Fusion["hwrx-fusion.exe<br/>CF20 BLE / XInput 后端"] -- "共享内存 v3" --> Runtime
+    PanelUI["hwrx-panel.exe<br/>控制中心"] -- "hwrx.config.json / 共享内存" --> Runtime
+    Overlay["hwrx-overlay.exe<br/>主菜单 / 桌面 / 校准"] -- "OpenXR 会话" --> Runtime
+    Desktop["hwrx-desktop.exe<br/>桌面镜像窗"] --> Runtime
+    Switch["hwrx-switch.exe"] -- "启停 / 切换" --> Runtime
+```
+
+- **设备侧**：`posehost.exe` 通过用户本机安装的官方 `Hmd.dll` 获取头显位姿、速度与光学参数，写入共享内存；未接 6DoF 套件时由 `hwrx-3dof.exe` 发布纯 3DoF 姿态；外接 CF20 / XInput 手柄由 `hwrx-fusion.exe` 统一到共享内存 v3。
+- **运行时侧**：`monado-service.exe`（Monado 25.1.0 + `huawei` 驱动 + 合成器改动）读取共享内存，向 OpenXR 应用提供会话、交换链与输入，并以独占全屏直通输出到眼镜面板。
+- **界面与工具侧**：`hwrx-panel` 为设置入口，`hwrx-overlay` 提供 VR 内菜单 / 桌面 / 校准，`hwrx-desktop`、`hwrx-switch`、`hwrx-light`、`hwrx-pcmode` 为独立辅助工具；配置统一由 `hwrx.config.json` 经 `tools/hwrx_config.py` 映射为环境变量。
+
+---
+
+## 目录结构
+
+```text
+Huawei-Vrglass-Runtime/
+├─ monado/                       Monado 25.1.0 源码、huawei 驱动与合成器改动
+│  └─ src/xrt/drivers/huawei/    驱动模块（头显 / 手柄 / 共享内存 / 地面 / 畸变 / 3DoF / 探测）
+├─ fakehost/                     posehost 源码（加载官方 Hmd.dll，发布位姿 / 速度 / 属性）
+├─ tools/
+│  ├─ panel/                     控制中心 / 参数面板（hwrx-panel.exe）
+│  ├─ overlay/                   主菜单 / 桌面 / 校准 overlay、手模与枪模
+│  ├─ desktop/                   桌面镜像窗（hwrx-desktop.exe）
+│  ├─ switch/                    官方助手 / OpenXR 运行时切换器（hwrx-switch.exe）
+│  ├─ 3dof/                      眼镜单体 3DoF 姿态发布器（hwrx-3dof.exe）
+│  ├─ fusion/                    外接 3DoF 手柄输入助手（hwrx-fusion.exe）与设备档案
+│  ├─ layer/                     OpenXR API Layer 管理器（hwrx-layer.exe）
+│  ├─ light/                     点亮面板 / 切回 PC 模式工具（hwrx-light.exe、hwrx-pcmode.exe）
+│  ├─ selfcheck/                 运行环境自检工具（hwrx-selfcheck.exe，导出 hwrx_selfcheck.txt）
+│  ├─ watch/                     会话看门狗（hwrx-watch.exe，独立进程监测挂死）
+│  └─ hwrx_config.py             配置 JSON → 环境变量映射工具
+├─ packaging/                    Release 用的启动 / 停止 / OpenXR 注册脚本与默认配置
+├─ installer/                    单文件安装向导源码（Installer.cs、Uninstaller.cs、build_installer.cmd）
+├─ third_party/                  OpenXR Loader 导出定义与第三方许可文本
+├─ build_env.cmd                 定位 Visual Studio Build Tools 并初始化 MSVC x64 环境
+├─ build_tools.cmd               一键构建 posehost 与全部独立工具
+├─ CHANGELOG.txt                 更新记录
+├─ LICENSE                       Boost Software License 1.0
+├─ THIRD_PARTY_NOTICES.txt       第三方组件许可说明
+└─ README.md                     本文件
+```
+
+> 仓库只包含源代码、脚本与文档，不包含编译产物与厂商专有文件。
+> 不包含：`HwPCVRAssistant` 官方助手；`Hmd.dll`、`driver_huaweiVR.dll`、`VR6DOF.dll` 等华为官方组件；`vrclient_x64.dll` 等 SteamVR / OpenComposite 文件；反汇编文本、逆向脚本、抓包、日志、设备序列化配置、截图和编译产物。
+
+---
+
+## 快速开始
+
+### 前置要求
+
+- Windows 10 / 11 x64。
+- 已安装华为官方助手（HwPCVR Assistant）、Steam、SteamVR、HUAWEI VR Glass 6DoF Driver（安装向导会自动检测并要求确认四项路径）。
+- HUAWEI VR Glass（CV10）及对应连接线 / 6DoF 套件（可选）。
+- 仅从源码构建时需要：Visual Studio Build Tools 2022（含“使用 C++ 的桌面开发” / MSVC x64 工具）与 Windows 10/11 SDK；构建 Monado 本体还需 CMake 与 vcpkg。
+
+### 方式 A：安装包安装（推荐）
+
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) 下载最新的 V1.1 安装包 `HWvrglass-Runtime-V1.1-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1-使用说明.pdf` 与安装说明 `README.txt`。
+2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.exe`，启动时会弹出 UAC 提权。
+3. 按中文四步向导完成：
+   - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
+   - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
+   - 安装位置页：默认安装到 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`，可更改；
+   - 点击「安装」释放文件并完成配置。
+4. 安装完成后，桌面与开始菜单会出现「VRGlass 助手」快捷方式（先启动官方助手，侧栏附带 OpenXR 切换按钮）。
+
+安装向导会写入 `assistant_dir.txt` 与 `env_paths.txt`，注册计划任务 `HwrxSetOpenXR`（用于免 UAC 切换 OpenXR 运行时），将本运行时设为系统 OpenXR 运行时（原设置自动备份），并把 `<安装目录>\tools` 加入用户 PATH。
+
+> 安装包与使用说明的校验和以 Release 页与 `SHA256SUMS.txt` 为准。
+
+### 方式 B：便携目录运行（从 Release 载荷目录）
+
+在发布目录中直接运行：
+
+```powershell
+.\start.ps1                # 启动运行时（守卫检查 → posehost → monado-service → overlay / 控制中心）
+.\start.ps1 -Game 620980   # 启动运行时并拉起指定 Steam AppID
+.\stop.ps1                 # 切回官方助手（与控制中心按钮同一条路径），停止运行时
+```
+
+如需把本运行时注册为系统默认 OpenXR 运行时（管理员 PowerShell）：
+
+```powershell
+.\install-openxr.ps1           # 写入 runtime\openxr_hwrx.json 并设置 HKLM ActiveRuntime
+.\install-openxr.ps1 -Uninstall  # 恢复之前的 ActiveRuntime
+```
+
+### 配置
+
+- 运行时配置位于发布目录根部的 `hwrx.config.json`，由 `tools/hwrx_config.py` 映射为环境变量；修改后重启运行时生效（`desktop.*` 中部分键保存时扁平化到 `hwrx.desktop.state`，桌面窗 0.5 s 内热加载）。
+- 详细配置项见[配置说明](#配置说明)。
+
+### 运行
+
+- 启动运行时后，在控制中心点击切换按钮（或在官方助手侧栏点击 OpenXR 按钮）即可在“官方助手 / 本运行时”之间切换。
+- 随后直接从 Steam 或命令行启动 OpenXR 应用，应用会使用本运行时（`install-openxr.ps1` 安装后由系统 `ActiveRuntime` 指向本运行时）。
+
+---
+
+## 使用示例
+
+### 最小可用示例：运行 Khronos 官方示例 `hello_xr`
+
+```powershell
+# 1. 启动运行时
+.\start.ps1
+
+# 2. 另一个终端运行 hello_xr（D3D11）
+.\hello_xr.exe -g D3D11
+
+# 3. 结束后切回官方助手
+.\stop.ps1
+```
+
+### 常见场景
+
+- **从 Steam 启动游戏**：安装向导已将本运行时设为系统 OpenXR 运行时；启动运行时后直接启动游戏即可（SteamVR 独占游戏需要外部转换层）。
+- **切换运行时**：使用控制中心的“OpenXR / OpenVR”切换按钮，或运行 `tools\hwrx-switch.exe --to-runtime` / `--to-official`。
+- **VR 内操作**：长按菜单键呼出主菜单，可调重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式下手模与枪模缩放为 0.5。
+- **使用 OpenXR API Layer（如 OpenXR Toolkit）**：在控制中心「层管理」页启用对应层，或使用 `hwrx-layer.exe --run <exe>` 为单个应用注入；默认全关，下一个应用会话生效。
+- **3DoF 无套件使用**：仅连接眼镜即可，`hwrx-3dof` 自动发布姿态；如需外接手柄，在控制中心「输入」页启用 CF20 蓝牙手柄并完成蓝牙连接。
+
+---
+
+## 配置说明
+
+配置文件：发布目录根部的 `hwrx.config.json`（`version: 2`）。所有键由 `tools/hwrx_config.py` 映射为环境变量；**shell 中已设置的同名环境变量优先**，`tools/hwrx_config.py --force` 可让配置文件优先。值为 `null` 表示不设置该环境变量，交由 Monado 或驱动使用内部默认。
+
+### `compositor`（合成器 / 运行时）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `gpu_index` | 整数 \| null | `null` | 强制合成器使用的 GPU 索引（`XRT_COMPOSITOR_FORCE_GPU_INDEX`） |
+| `client_gpu_index` | 整数 \| null | `null` | 强制客户端（应用）使用的 GPU 索引 |
+| `desired_mode` | 整数 \| null | `null` | 期望的显示模式索引 |
+| `present_mode` | 字符串 | `"fifo"` | 呈现模式 |
+| `exclusive` | 布尔 | `false` | 是否请求独占全屏（`output_mode` 会派生 `XRT_COMPOSITOR_EXCLUSIVE` / `XRT_COMPOSITOR_WINDOWED`） |
+| `preferred_image_count` | 整数 \| null | `null` | 首选交换链图像数 |
+| `use_display_timing` | 布尔 | `true` | 是否使用显示时序 |
+| `scale_percent` | 整数 | `100` | 合成缩放百分比 |
+| `mesh_size` | 整数 \| null | `null` | 畸变网格尺寸 |
+| `compute` | 布尔 | `false` | 是否使用计算着色器路径 |
+| `null_compositor` | 布尔 | `false` | 空合成器（调试用） |
+| `log` | 字符串 | `"info"` | 合成器日志级别 |
+| `print_modes` | 布尔 | `false` | 启动时打印显示模式列表 |
+| `window_taskbar` | 布尔 | `false` | 合成器输出窗口是否占任务栏 / 进入 Alt+Tab（对应控制中心「输出窗口显示在任务栏」，保存后重启生效） |
+| `window_peek` | 字符串 \| null | `null` | Monado 自带桌面窥视窗口（`both` / `left` / `right`）；本项目预览窗见 `preview.*` |
+| `output_mode` | 字符串 | `"direct"` | 输出方式：`direct`（眼镜独占直通）/ `extended`（眼镜作为扩展显示器窗口） |
+
+### `render`（渲染策略与画面校正）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `viewport_scale_percent` | 整数 | `100` | 告知应用的视口缩放百分比 |
+| `ipd_mm` | 数值 | `65` | IPD（毫米） |
+| `origin_offset_x` / `origin_offset_y` / `origin_offset_z` | 数值 \| null | `null` | 追踪原点偏移 |
+| `predict` | 布尔 | `true` | 位姿预测开关 |
+| `predict_gain` | 数值 | `1.0` | 预测增益 |
+| `predict_extra_ms` | 数值 | `0` | 额外预测时长（毫秒） |
+| `distortion_off` | 布尔 | `false` | 关闭畸变校正 |
+| `dist_gain` | 数值 | `1.0` | 畸变增益 |
+| `dist_edge` | 数值 \| null | `null` | 边缘畸变参数 |
+| `ca_left` / `ca_right` | 布尔 | `false` | 左 / 右眼色差校正 |
+| `ca_sign` | 数值 \| null | `null` | 色差符号 |
+| `fov_left` / `fov_right` | 字符串 \| null | `null` | 左 / 右眼 FOV 覆盖值 |
+| `pose_honest_ts` | 布尔 | `false` | 开发者选项专用（调试页）：`posehost` 仅在厂商位姿数值变化时推进采样时间戳，取轮询窗中点；重复的同值样本沿用旧时间戳。保存后重启运行时生效 |
+| `pose_lead_relax` | 布尔 | `false` | 开发者选项专用（调试页）：每帧位姿外推的时长上限由 1 个刷新周期（90 Hz 约 11.1 ms）放宽到 1.5 个（约 16.7 ms）。保存后重启运行时生效 |
+
+### `driver`（huawei 驱动侧）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `disable` | 布尔 | `false` | 禁用 huawei 驱动 |
+| `log` | 字符串 | `"info"` | 驱动日志级别 |
+| `autorecenter` | 布尔 | `true` | 自动回正 |
+| `vendor_frame` | 布尔 | `true` | 使用厂商帧数据 |
+| `origin_from_vendor` | 布尔 | `true` | 原点取自厂商数据 |
+| `seated_app_mode` | 字符串 | `"auto"` | 座位型应用兼容模式（`auto` 等） |
+| `pose_axis` | 字符串 \| null | `null` | 位姿轴向覆盖 |
+| `pose_offset` | 字符串 \| null | `null` | 位姿偏移覆盖 |
+
+### `input`（手柄、射线与光标）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `hands` | 布尔 | `true` | 显示手模 |
+| `stick_deadzone_center` | 数值 \| null | `null` | 摇杆中心死区 |
+| `stick_deadzone_outer` | 数值 \| null | `null` | 摇杆外圈死区 |
+| `trigger_threshold` | 整数 | `2` | 扳机有效档位（5 档中的第几档起算按下） |
+| `ray_start` | 数值 | `0.04` | 射线起点 |
+| `ray_len` | 数值 | `1.6` | 射线长度 |
+| `ray_width` | 数值 | `0.014` | 射线宽度 |
+| `ray_clip` | 布尔 | `true` | 射线裁剪 |
+| `hit_z` | 数值 | `-1.2` | 命中平面 Z |
+| `cursor` | 布尔 | `true` | 显示光标 |
+| `cursor_size` | 数值 | `0.05` | 光标大小 |
+| `aim_q` | 字符串 \| null | `null` | 瞄准姿态覆盖 |
+
+### `play_area`（安全区 / STAGE 边界）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `width` | 数值 | `2.0` | 边界宽度 X（米） |
+| `depth` | 数值 | `2.0` | 边界深度 Z（米） |
+| `radius` | 数值 | `1.0` | 圆柱边界半径（> 0 时优先于宽 / 深） |
+| `warn` | 数值 | `0.3` | 边界内警示带宽度 |
+| `center_x` / `center_z` | 数值 | `0.0` | 边界中心（追踪空间，米） |
+| `floor` | 数值 \| null | `null` | 地面高度覆盖 |
+| `eye` | 数值 | `1.2` | 视线高度参数 |
+
+### `desktop`（桌面镜像窗）
+
+保存时这些键扁平化为 `hwrx.desktop.state`，桌面窗 0.5 s 内热加载，无需重启运行时。
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | 布尔 | `true` | 是否启用桌面镜像窗 |
+| `auto` | 布尔 | `true` | 自动启动 |
+| `mode` | 字符串 | `"放在眼前"` | 桌面窗模式（放在眼前 / 固定位置 / 开发者模式下的平移到眼前） |
+| `compositor` | 布尔 | `false` | 是否由合成器绘制桌面（默认关闭，保持原始 1:1 窗口） |
+| `distance_m` | 数值 | `1.3` | 距离（米） |
+| `width_m` | 数值 | `1.8` | 宽度（米） |
+| `curvature_deg` | 数值 | `0` | 曲率（度） |
+| `opacity` | 数值 | `1.0` | 不透明度 |
+| `follow` | 布尔 | `true` | 跟随头部 |
+| `deadzone_deg` | 数值 | `6` | 跟随死区（度） |
+| `hold_deg` | 数值 | `2` | 保持角（度） |
+| `tau_s` | 数值 | `1.0` | 跟随时间常数（秒） |
+| `max_speed_deg` | 数值 | `100` | 最大跟随角速度（度/秒） |
+| `pitch_follow` | 数值 | `0.6` | 俯仰跟随系数 |
+| `brightness` | 数值 | `50` | 亮度 |
+| `distance_pct` | 数值 | `50` | 距离档位百分比 |
+| `height_pct` | 数值 | `50` | 高度档位百分比 |
+| `render_opt` | 布尔 | `true` | 渲染优化 |
+| `lock_view` | 布尔 | `false` | 锁定视角 |
+| `multiscreen` | 布尔 | `false` | 多屏模式 |
+| `rot_left` / `rot_right` | 字符串 | `"90 逆"` / `"90 顺"` | 左 / 右屏旋转 |
+| `pixel1to1` | 布尔 | `false` | 像素 1:1 显示 |
+| `distort` | 布尔 | `true` | 畸变校正 |
+| `enlarge` | 数值 | `1.6` | 放大倍数 |
+| `ss` | 数值 | `2.0` | 桌面镜像窗纹理超采样倍率（1.0–2.5，步进 0.5；V1.1 起默认 2.0，V1.0 为 2.5） |
+| `free` | 布尔 | `true` | 自由摆放 |
+
+### `runtime` / `menu` / `preview` / `window` / `developer`
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `runtime.idle_session` | 布尔 | `true` | 无应用时保持空闲会话 |
+| `menu.require_input_device` | 布尔 | `true` | 无有效手柄输入时忽略菜单键并自动关闭菜单（纯 3DoF 无手柄防误弹）；`false` 仅用于调试 |
+| `preview.enabled` | 布尔 | `true` | 合成器内置桌面预览窗口开关（仅 VR 运行时可用，默认打开，可在运行中开关 / 重置） |
+| `preview.aspect` | 字符串 | `"16:9"` | 预览窗宽高比预设 |
+| `preview.width` / `preview.height` | 整数 | `960` / `540` | 预览窗分辨率（右眼纹理裁剪，最大 1600×1600） |
+| `preview.fps` | 整数 | `30` | 预览窗刷新率 |
+| `window.shrink_game` | 布尔 | `true` | 会话期间把游戏桌面窗口缩小到右上角，退出时恢复原窗口位置与样式，异常退出后下次启动恢复 |
+| `developer.enabled` | 布尔 | `false` | 开发者模式（开放隐藏的桌面模式等选项） |
+
+### `cf20` / `passthrough`
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `cf20.enabled` | 布尔 | `false` | 启用 CF20 BLE 固定位置 3DoF 手柄（仅 6DoF 套件缺席时生效，套件优先；运行时启动时读取） |
+| `cf20.profile` | 整数 | `0` | 设备档案索引（控制中心“下一档案”切换） |
+| `cf20.offset_right_m` | 数值 | `0.16` | 右手固定偏移：右（米） |
+| `cf20.offset_up_m` | 数值 | `-0.15` | 右手固定偏移：上（米） |
+| `cf20.offset_forward_m` | 数值 | `0.35` | 右手固定偏移：前（米） |
+| `cf20.deadzone` | 数值 | `0.15` | 触摸板 / 摇杆死区 |
+| `passthrough.camera` | 整数 | `0` | 相机透视使用的摄像头索引 |
+
+### `debug`（调试）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `hud` | 布尔 | `true` | 显示 HUD |
+| `grid` | 布尔 | `true` | 网格测试 |
+| `client_cheap` | 布尔 | `false` | 轻量客户端模式 |
+| `debug_gui` | 布尔 | `false` | 调试 GUI |
+| `print_options` | 布尔 | `false` | 打印选项 |
+| `debug_entrypoints` | 布尔 | `false` | 打印 OpenXR 入口 |
+| `csv` | 字符串 \| null | `null` | CSV 输出路径 |
+
+---
+
+## 命令与接口参考
+
+### `tools\hwrx-switch.exe`
+
+官方助手与本运行时之间的切换器（图形界面为官方助手侧栏按钮）。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--to-runtime` | 无窗口切换：停止官方助手并启动本运行时 |
+| `--to-official` | 无窗口切换：停止本运行时并恢复官方助手 |
+| `--launch` | 启动官方助手并在其侧栏绘制 OpenXR 切换按钮（`--target`、`--assistant`、`--anchor`、`--btn-x/y/w/h`、`--bg/--fg/--hot` 可定制） |
+| `--official` | 确保只有一个官方助手实例在运行 |
+| `--paths` | 打印本机解析到的工具 / 运行时 / 官方助手路径 |
+| `--no-handover` / `--debug` | 仅显示按钮不做切换 / 调试日志 |
+
+### `tools\hwrx-layer.exe`
+
+OpenXR API Layer 管理器命令行（同一功能可在控制中心「层管理」页使用）。
+
+| 命令 | 说明 |
+| --- | --- |
+| `--list` | 列出显式 / 隐式层并预检 |
+| `--enable <layer>` | 全局启用指定层（写入 HKLM 隐式层时自动申请管理员） |
+| `--disable <layer>` | 全局禁用指定层 |
+| `--disable-all` | 禁用所有由本工具管理的层 |
+| `--app <exe> --layer <name> --enable\|--disable\|--delete` | 按应用规则添加 / 切换 / 删除层 |
+| `--rules` | 列出按应用规则 |
+| `--show-env <exe>` | 显示对指定 exe 生效的层环境变量 |
+| `--run <exe> [args...]` | 以注入层的方式启动指定 exe（默认全关） |
+
+### `tools\hwrx_config.py`
+
+```powershell
+python tools\hwrx_config.py            # 输出 PowerShell 形式的 $env:NAME='value'
+python tools\hwrx_config.py --format cmd  # 输出 cmd 形式 set NAME=value
+python tools\hwrx_config.py --dump     # 列出 key / value / 来源
+python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell 已有变量
+```
+
+### 脚本
+
+| 脚本 | 参数 | 说明 |
+| --- | --- | --- |
+| `start.ps1` | `-Game <AppID>`；`-NoDesktop` | 调用 `run_runtime.ps1` 启动运行时；可附带启动 Steam 游戏 |
+| `run_runtime.ps1` | `-SkipGuard`；`-Force` | 守卫检查（面板是否为 DisplayPort 显示器、官方助手是否占用）→ 停旧实例 → 启动 posehost / monado-service / 3dof / fusion / 桌面 / overlay / 控制中心 |
+| `stop.ps1` | — | 调用 `hwrx-switch.exe --to-official` 切回官方助手并停止运行时 |
+| `install-openxr.ps1` | `-Uninstall` | 以管理员身份写入 / 恢复系统 OpenXR `ActiveRuntime` |
+| `apply-openxr.ps1` | — | 由计划任务 `HwrxSetOpenXR` 调用，按 `openxr.target` 切换 `ActiveRuntime` |
+| `register-openxr-task.ps1` | — | 注册计划任务 `HwrxSetOpenXR` |
+| `tools\hwrx-display-reset.ps1` | `-Quiet` | 面板异常（黑屏 / 未作为显示器挂载）时恢复显示输出 |
+
+### 安装程序
+
+```text
+HWvrglass-Runtime-Setup-V1.1.exe                       # 图形向导（默认）
+  --check <输出文件>                                          # 检测本机组件并输出结果
+  --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
+```
+
+安装目录内的 `uninstall.exe` 负责卸载：停止运行时进程、恢复原 OpenXR 设置、删除计划任务 `HwrxSetOpenXR` 与 PATH 项、删除桌面 / 开始菜单快捷方式并删除整个安装目录。
+
+---
+
+## 开发指南
+
+### 环境
+
+- Visual Studio Build Tools 2022（MSVC x64）与 Windows 10/11 SDK；`build_env.cmd` 通过 `vswhere.exe` 自动定位并调用 `vcvars64.bat`。
+- CMake 与 vcpkg（仅构建 Monado 时需要）。
+
+### 构建独立工具与 posehost
+
+```cmd
+build_tools.cmd
+```
+
+将依次构建：`tools\panel\hwrx-panel.exe`、`tools\overlay\hwrx-overlay.exe`、`tools\3dof\hwrx-3dof.exe`、`tools\fusion\hwrx-fusion.exe`、`tools\desktop\hwrx-desktop.exe`、`tools\switch\hwrx-switch.exe`、`tools\light\hwrx-light.exe`、`tools\light\hwrx-pcmode.exe`、`tools\selfcheck\hwrx-selfcheck.exe`、`tools\watch\hwrx-watch.exe`、`fakehost\posehost.exe`。
+
+`tools\layer\hwrx-layer.exe` 单独使用 `tools\layer\build.cmd` 构建。overlay 的 OpenXR 导入库在 `tools\overlay\obj\openxr_loader.lib` 现场生成（使用 `third_party\openxr_loader\openxr_loader.def`），无需提交 `.lib` / `.dll`。
+
+运行 overlay / OpenXR 客户端时，需要把 OpenXR Loader 的 `openxr_loader.dll` 放到 `tools\` 目录（Release 包已自带）。可从 OpenXR-SDK-Source 官方项目构建，或从官方 Release 获取对应的 Windows x64 版本。
+
+### 构建 Monado 运行时
+
+`monado/` 为 Monado 25.1.0 源码树，按 Monado 的 CMake 流程以 Windows x64 配置构建，启用 `huawei` 驱动与本项目的合成器改动，产物 `monado-service.exe`、`openxr_monado.dll` 及其依赖 DLL 放入发布目录的 `runtime\`。上游文档见 `monado/README.txt`、`monado/CMakePresets.json` 与 `monado/vcpkg.json`。`build_tools.cmd` 不构建 Monado 本体。
+
+### 测试
+
+```cmd
+tools\fusion\build_test.cmd   :: 协议、档案与缓存离线单测
+tools\layer\build_test.cmd    :: 隔离 HKCU 注册表根与临时目录的离线单测
+```
+
+一致性测试使用 Khronos OpenXR-CTS（`conformance_cli` v1.1.65），结果见[兼容性与验证](#兼容性与验证)。
+
+### 日志与磁盘占用
+
+运行时会在安装目录写几份诊断日志，均为追加写：`panel_guard.log`（启动与自愈 / 看门狗事件）、`watch.log`、`hwrx-switch.log`（切换与自愈）、`openxr_target.log`、`display_reset.log`，以及 `tools\` 下各工具自己的一份。事件级日志一次启动量级在 1 KB 以内。
+
+启动时会把上述日志裁到上限：超过 1 MB 只保留尾部 256 KB，被裁过的文件首行会写一条「日志已裁剪 …」说明。只裁本运行时自己产生的文件名，用户放置的其他日志不动。需要全清时，退出运行时后直接删除这些 `.log` 文件即可，不影响任何功能。
+
+驱动中的逐秒调试探针（共享内存原始值、手柄位姿、槽位扫描、`HUAWEI_DIAG`、`HWAPP` 等）默认关闭，排障时用环境变量打开，不要写进默认启动脚本：
+
+```cmd
+set HWRX_DIAG_RAW=1
+```
+
+另外 `HWRX_OXR_DIAG=1` 时 OpenXR 校验输出追加到 `oxr_err.log`，`HWRX_SPACE_LOG` 可指定空间校准日志位置。
+
+### 姿态链路上的定时器精度
+
+`posehost.exe` 每 5 ms 轮询一次厂商驱动位姿，`hwrx-3dof.exe` 每 1 ms 轮询一次眼镜 IMU，`hwrx-fusion.exe` 每 8 ms 轮询一次外接手柄。Windows 默认把 `Sleep` 量化到 15.6 ms（Win10 2004 之后按进程生效，别的进程调过不会生效），因此这几个进程都在启动时调用一次 `timeBeginPeriod(1)`：实测 `Sleep(5)` 从 15.79 ms（约 63 Hz）降到 5.98 ms（约 167 Hz），`Sleep(1)` 从 15.77 ms 降到 2.04 ms（约 489 Hz）。不调用时发布节拍只有 63 Hz、位姿最高滞后约 15.6 ms，外推补不回来。
+
+核实方式：看 `fakehost.log` 最后一行 `done, polls=N elapsed=…ms avg=… Hz`，正常应 ≥ 150 Hz；`hwrx-3dof.exe simulate` 的发布节拍实测约 450~480 Hz。3DoF 姿态与 6DoF 一样从采样时间外推到显示时刻（上限一帧，角速度取眼镜 IMU，位置不外推）。
+
+`hwrx-fusion.exe` 与上述两个进程同法处理：可在日志中观察其 `Sleep(8)` 轮询节拍（此项待真机验收）。桌面模式窗口 `hwrx-desktop.exe` 同样调用 `timeBeginPeriod(1)`，使其按 90 Hz 排程的 `Sleep(11)` 从约 64 Hz 恢复到约 11.5 ms 节拍。
+
+### 可选的位姿测量与调优环境变量
+
+以下环境变量默认均不设置，行为与默认一致：
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `HWRX_PROFILE_OUT=<csv>` | 为 `posehost` 开启分段计时（`RunFrame` / `GetPose` / `shm_publish`）与轮询节拍，写入 CSV（默认关闭，循环内不调用计时） |
+| `HWRX_POSEHOST_PRIO=0` | 关闭 `posehost` 轮询线程默认的 `ABOVE_NORMAL` 优先级提权 |
+| `HWRX_POSEHOST_CORE=<n>` | 将 `posehost` 轮询线程绑定到指定 CPU 核心（默认不绑） |
+| `HWRX_HONEST_TS=1` | 对应配置 `render.pose_honest_ts` |
+| `HWRX_RELAX_MAX_LEAD=1` | 对应配置 `render.pose_lead_relax` |
+
+---
+
+## 部署与发布说明
+
+仓库不包含编译好的二进制。发布时将自行编译的 exe / dll 与 `packaging/` 组合为如下目录（**不得**放入任何华为官方文件、SteamVR 文件、日志或个人配置）：
+
+```text
+HWvrglass-Runtime-V1.1/
+├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
+├─ install-openxr.ps1
+├─ uninstall.exe                    # build_installer.cmd 编译后放入
+├─ hwrx.config.json / hwrx.desktop.state / LICENSE
+├─ THIRD_PARTY_NOTICES.txt
+├─ third_party_licenses/
+├─ runtime/
+│  ├─ monado-service.exe / openxr_monado.dll / posehost.exe
+│  ├─ openxr_hwrx.json（首次启动或 install-openxr 时生成）
+│  ├─ envmap.txt
+│  └─ cjson.dll / hidapi.dll / libusb-1.0.dll / pthreadVCE3.dll / SDL2.dll / vulkan-1.dll
+└─ tools/
+   ├─ hwrx-switch.exe / hwrx-panel.exe / hwrx-overlay.exe
+   ├─ hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe / hwrx-layer.exe
+   ├─ hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
+   ├─ apply-openxr.ps1 / register-openxr-task.ps1
+   ├─ hwrx.desktop.state
+   ├─ 3dof/hwrx-3dof.exe
+   └─ fusion/hwrx-fusion.exe、fusion/profiles/*.json
+```
+
+`packaging/` 中的启动脚本假设发布根目录布局；`run_runtime.ps1` 优先读取安装程序写入的 `assistant_dir.txt`（官方助手目录）与 `env_paths.txt`（四项组件路径，含 `6dof=` / `assistant=`），其次查找用户本机的标准华为官方安装路径，找不到时提示用户自行安装官方驱动。
+
+### 打包单文件安装程序
+
+用系统自带的 .NET Framework 4.x 编译器生成安装向导（无额外依赖）：
+
+```cmd
+installer\build_installer.cmd <发布目录> <输出exe>
+```
+
+脚本把发布目录打成 zip（并临时编译 `Uninstaller.cs` 为 `uninstall.exe` 放入根目录）嵌入 exe 作为资源；`installer\README.txt` 随安装包一起发布。
+
+### 发布附件
+
+- 当前对外版本：`V1.1`
+  - 下载包 `HWvrglass-Runtime-V1.1-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1-使用说明.pdf` 与安装速查 `README.txt`。
+  - SHA256 见 Release 页 `SHA256SUMS.txt`。
+- 历史版本：V1.0（发布附件沿用旧项目名 `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`，不再更名）
+
+---
+
+## FAQ 与故障排查
+
+**Q：启动运行时后眼镜黑屏，或 `run_runtime.ps1` 报“面板没有作为显示器挂在桌面上”？**
+A：先运行 `tools\hwrx-display-reset.ps1` 恢复显示输出，或断开眼镜 USB-C 10 秒再插上；面板点亮（`hwrx-light` / `hwrx-pcmode`）有概率失败，失败时重新连接官方助手后重试。
+
+**Q：`run_runtime.ps1` 提示官方助手正在运行并拒绝启动？**
+A：官方助手占用面板时本运行时不启动。先在顶栏 / 控制中心切换到 OpenXR，或关闭官方助手后再启动。
+
+**Q：OpenXR 应用找不到本运行时？**
+A：确认已运行 `install-openxr.ps1`（管理员）或安装向导已将 `ActiveRuntime` 指向 `runtime\openxr_hwrx.json`；也可以直接运行 `tools\hwrx-switch.exe --to-runtime` 切换。
+
+**Q：SteamVR 独占游戏无法直接运行？**
+A：本运行时只支持声明了所需扩展的 OpenXR 应用；SteamVR 独占游戏需要外部转换层。
+
+**Q：手柄按键错乱或扳机不触发？**
+A：在控制中心 / 主菜单切换交互档（Generic / Touch），调整扳机有效档位与摇杆死区。
+
+**Q：层管理器中添加的 OpenXR API Layer 不生效？**
+A：层设置在下一个应用会话生效；确认层对应扩展已被本运行时声明，且 `hwrx-layer.exe --show-env <exe>` 输出正确。
+
+**Q：外接 CF20 手柄无法连接？**
+A：在控制中心「输入」页启用 CF20 并连接蓝牙（已连接过的地址会缓存用于直连）；6DoF 套件在位时套件始终优先。
+
+---
+
+## 贡献指南
+
+欢迎 fork、开 Issue、提 Pull Request：修 bug、加功能、补文档、反馈兼容问题均可。
+
+可以从以下方向入手：
+
+- 新游戏 / 新应用兼容：带日志开 Issue（请先移除设备序列号和个人路径）。
+- 手柄与输入：新的交互档 / 映射方案。
+- 3DoF / 6DoF 追踪与位姿：更稳的姿态、延迟优化、丢追踪恢复策略。
+- 显示与光学：畸变、投影、IPD 模型、更广 FOV 尝试。
+- 运行时界面与工具：主菜单、桌面模式、校准流程、控制中心体验。
+- 扩展支持：新增扩展广告请在 PR 中附 CTS 验证结果。
+- 文档与翻译：README、排障手册、英文版文档。
+
+提 PR 前：
+
+1. 先开 Issue 说明要改什么（尤其是较大改动），避免重复或方向不一致；
+2. 改完自测并保留可复现的证据（日志、CTS 结果等）；
+3. 不要提交任何厂商专有文件、官方 DLL、反汇编 / 逆向产物或个人日志；
+4. 遵循仓库现有的代码风格与文件布局。
+
+---
+
+## License
+
+- 本仓库自有代码采用 **Boost Software License 1.0**，见根目录 [`LICENSE`](LICENSE)。
+- 上游组件及 Release 运行时 DLL 的许可说明见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt)；完整文本见 `monado/LICENSES/` 与 `third_party/licenses/`。
+- 官方驱动及其接口的使用受华为许可协议约束；本项目不提供、不托管官方驱动。
+
+---
+
+## 致谢与免责声明
+
+- 感谢 Monado、OpenXR-SDK-Source、OpenComposite 等开源项目的贡献者（详见 `THIRD_PARTY_NOTICES.txt`）。
+- 本项目按“现状”提供，不对兼容性、稳定性或特定用途适用性作任何保证。
+- 使用前请自行确认符合当地法律、设备许可协议和第三方软件许可。
+- “HUAWEI”“HUAWEI VR Glass”等名称与商标归其权利人所有，本项目与华为及其关联公司无关。

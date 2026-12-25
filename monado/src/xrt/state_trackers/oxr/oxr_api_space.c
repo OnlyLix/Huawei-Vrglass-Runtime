@@ -240,6 +240,16 @@ oxr_xrCreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *
 		return ret;
 	}
 
+	// Seated-app compatibility: remember which reference space types this app
+	// actually asked for. AUTO treats "only LOCAL/VIEW, never STAGE/LOCAL_FLOOR"
+	// as a seated-style app; see oxr_session_begin().
+	if (createInfo->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL ||
+	    createInfo->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW) {
+		sess->hwrx_saw_local_space = true;
+	} else {
+		sess->hwrx_saw_nonlocal_space = true;
+	}
+
 	*out_space = oxr_space_to_openxr(spc);
 
 	return oxr_session_success_result(sess);

@@ -51,10 +51,27 @@ MAPPING = [
     ("compositor", "null_compositor", "XRT_COMPOSITOR_NULL", "flag"),
     ("compositor", "log", "XRT_COMPOSITOR_LOG", "str"),
     ("compositor", "print_modes", "XRT_COMPOSITOR_PRINT_MODES", "flag"),
+    # Output window (glasses picture) taskbar entry. Default off: the window is
+    # created as a tool window so only the control centre sits in the taskbar.
+    ("compositor", "window_taskbar", "HWRX_WINDOW_TASKBAR", "bool"),
+    # Desktop preview window: "both" mirrors the exact frame sent to the
+    # glasses panel (both eyes, lens pre-distortion), "left"/"right" mirrors a
+    # single eye. null leaves the variable unset, which means no preview window.
+    ("compositor", "window_peek", "XRT_WINDOW_PEEK", "str"),
     # ---- runtime lifetime ----
     # "bool": 0 must reach the service as a real value, otherwise the idle
     # session silently stays on and the display is never released.
     ("runtime", "idle_session", "HWRX_IDLE_SESSION", "bool"),
+    # ---- runtime overlay menu guard ----
+    ("menu", "require_input_device", "HWRX_MENU_REQUIRE_INPUT", "bool"),
+    # ---- in-compositor desktop preview window + game window shrink ----
+    ("preview", "enabled", "HWRX_PREVIEW_ENABLE", "bool"),
+    ("preview", "aspect", "HWRX_PREVIEW_ASPECT", "str"),
+    ("preview", "width", "HWRX_PREVIEW_W", "num"),
+    ("preview", "height", "HWRX_PREVIEW_H", "num"),
+    ("preview", "fps", "HWRX_PREVIEW_FPS", "num"),
+    ("window", "shrink_game", "HWRX_SHRINK_GAME", "bool"),
+    ("driver", "seated_app_mode", "HWRX_SEATED_APP_MODE", "str"),
     # ---- rendering policy / picture ----
     ("render", "viewport_scale_percent", "OXR_VIEWPORT_SCALE_PERCENTAGE", "num"),
     ("render", "ipd_mm", "OXR_DEBUG_IPD_MM", "num"),
@@ -72,6 +89,9 @@ MAPPING = [
     ("render", "ca_sign", "HUAWEI_CA_SIGN", "num"),
     ("render", "fov_left", "HUAWEI_FOV_L", "str"),
     ("render", "fov_right", "HUAWEI_FOV_R", "str"),
+    # 1225改进3 r3 (D1/D2): developer-only pose timing switches, default off.
+    ("render", "pose_honest_ts", "HWRX_HONEST_TS", "flag"),
+    ("render", "pose_lead_relax", "HWRX_RELAX_MAX_LEAD", "flag"),
     # ---- driver ----
     ("driver", "disable", "HUAWEI_DISABLE", "bool"),
     ("driver", "log", "HUAWEI_LOG", "str"),
@@ -93,6 +113,13 @@ MAPPING = [
     ("input", "cursor", "HUAWEI_NO_CURSOR", "flag_inv"),
     ("input", "cursor_size", "HUAWEI_CURSOR_SIZE", "num"),
     ("input", "aim_q", "HWRX_AIM_Q", "str"),
+    # ---- CF20 fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe) ----
+    ("cf20", "enabled", "HWRX_CF20_ENABLE", "bool"),
+    ("cf20", "profile", "HWRX_CF20_PROFILE", "num"),
+    ("cf20", "offset_right_m", "HWRX_CF20_OFFSET_RIGHT", "num"),
+    ("cf20", "offset_up_m", "HWRX_CF20_OFFSET_UP", "num"),
+    ("cf20", "offset_forward_m", "HWRX_CF20_OFFSET_FORWARD", "num"),
+    ("cf20", "deadzone", "HWRX_CF20_DEADZONE", "num"),
     # ---- play area (chaperone / STAGE bounds) ----
     ("play_area", "width", "HUAWEI_PLAY_W", "num"),
     ("play_area", "depth", "HUAWEI_PLAY_H", "num"),

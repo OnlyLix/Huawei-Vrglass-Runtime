@@ -67,6 +67,8 @@ csv_row(int dev, const struct hwrx_dev_pose* d, uint64_t qpc)
             d->angvel[2], d->pto, d->flags, d->result, d->packet);
 }
 
+static bool honest_ts_on(void);
+
 void host_shm_open(void)
 {    g_shm = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, HWRX_SHM_SIZE, HWRX_SHM_NAME);
     if (!g_shm) { logf_("SHM CreateFileMapping failed %lu", GetLastError()); return; }
@@ -94,6 +96,50 @@ void host_shm_open(void)
     logf_("SHM ready %s size=%d v2", HWRX_SHM_NAME, HWRX_SHM_SIZE);
     shm_flush_vendor();
     csv_open();
+    logf_("pose timestamp: honest=%d lead_relax(service)=%s", (int)honest_ts_on(),
+          getenv("HWRX_RELAX_MAX_LEAD") ? getenv("HWRX_RELAX_MAX_LEAD") : "(unset)");
+}
+
+// 1225-opt3 r3 (D1): optional honest sample timestamp. Default off; developer
+// only switch HWRX_HONEST_TS=1 (panel debug page "honest timestamp").
+// The vendor driver only changes its pose about every 10 ms while posehost
+// polls faster and re-publishes the same values several times. Stamping every
+// publish "now" tells the runtime a repeated sample is fresh, so its
+// extrapolation gets the wrong sample age. With the switch on ts_qpc only
+// advances when the pose value actually changes, and sits at the middle of
+// the poll window in which that change was observed.
+static bool
+honest_ts_on(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        char b[16] = {0};
+        size_t l = 0;
+        cached = (getenv_s(&l, b, sizeof(b), "HWRX_HONEST_TS") == 0 && l > 0 && atoi(b) != 0) ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+// True when the vendor handed over a different pose value than the last one we
+// accepted as new. q and -q are the same orientation, so align the sign first.
+static bool
+pose_changed(const vr::DriverPose_t& p, const float last_pos[3], const float last_quat[4])
+{
+    for (int i = 0; i < 3; i++) {
+        float d = (float)p.vecPosition[i] - last_pos[i];
+        if (d < 0.0f) d = -d;
+        if (d > 1e-4f) return true;
+    }
+    double dot = (double)p.qRotation.x * last_quat[0] + (double)p.qRotation.y * last_quat[1] +
+                 (double)p.qRotation.z * last_quat[2] + (double)p.qRotation.w * last_quat[3];
+    double s = dot < 0.0 ? -1.0 : 1.0;
+    const double q[4] = {p.qRotation.x * s, p.qRotation.y * s, p.qRotation.z * s, p.qRotation.w * s};
+    for (int i = 0; i < 4; i++) {
+        float d = (float)(q[i] - last_quat[i]);
+        if (d < 0.0f) d = -d;
+        if (d > 1e-4f) return true;
+    }
+    return false;
 }
 
 // Copies every field the vendor handed over. Nothing is interpreted here: this
@@ -166,6 +212,16 @@ void shm_publish(const vr::DriverPose_t& p)
     LARGE_INTEGER now, freq;
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&freq);
+    // r3 (D1): the previous poll's time is the lower edge of the window in
+    // which a pose change could have arrived. Kept up to date even when this
+    // poll is skipped below, so the window stays continuous.
+    static uint64_t prev_poll_qpc = 0;
+    static float last_pos[3];
+    static float last_quat[4];
+    static bool have_last = false;
+    static uint64_t last_ts_qpc = 0;
+    const uint64_t poll_prev = prev_poll_qpc;
+    prev_poll_qpc = (uint64_t)now.QuadPart;
     if (!p.poseIsValid) {
         uint64_t age_ns = last_valid_qpc ? (uint64_t)((now.QuadPart - (LONGLONG)last_valid_qpc) *
                                                       1000000000.0 / (double)freq.QuadPart)
@@ -177,6 +233,32 @@ void shm_publish(const vr::DriverPose_t& p)
         last_valid_qpc = (uint64_t)now.QuadPart;
     }
     shm_fill_dev(&g_shm_view->hmd, p, 0);
+    if (honest_ts_on()) {
+        if (p.poseIsValid && have_last && !pose_changed(p, last_pos, last_quat)) {
+            // Repeated sample: keep the timestamp of the change that produced it.
+            // seq still bumps below, so the reader's state machine is untouched.
+            g_shm_view->hmd.ts_qpc = last_ts_qpc;
+        } else {
+            uint64_t ts = (uint64_t)now.QuadPart;
+            const uint64_t win = (uint64_t)now.QuadPart - poll_prev;
+            // Midpoint of the poll window, only when the loop is running at its
+            // normal cadence (a stall longer than 100 ms falls back to "now").
+            if (p.poseIsValid && poll_prev != 0 && win > 0 && win <= (uint64_t)freq.QuadPart / 10) {
+                ts = poll_prev + win / 2;
+            }
+            g_shm_view->hmd.ts_qpc = ts;
+            last_ts_qpc = ts;
+            last_pos[0] = (float)p.vecPosition[0];
+            last_pos[1] = (float)p.vecPosition[1];
+            last_pos[2] = (float)p.vecPosition[2];
+            last_quat[0] = p.qRotation.x;
+            last_quat[1] = p.qRotation.y;
+            last_quat[2] = p.qRotation.z;
+            last_quat[3] = p.qRotation.w;
+            // An invalid sample resets the memory, so the next valid one is new.
+            have_last = p.poseIsValid;
+        }
+    }
     g_shm_view->ts_qpc = g_shm_view->hmd.ts_qpc;
     csv_row(0, &g_shm_view->hmd, g_shm_view->hmd.ts_qpc);
     _ReadWriteBarrier();

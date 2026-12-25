@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +36,18 @@ hwrx_tune_ipd_m(void);
  */
 void
 hwrx_tune_set_ipd_m(float ipd_m);
+
+/*!
+ * Seated-app compatibility (driver.seated_app_mode): when true the driver
+ * reference is placed at the current eye height instead of the floor, so the
+ * application sees head y ~ 0 (OpenXR LOCAL origin at eye level) and no
+ * standing eye-height / floor translation is baked into app poses.
+ */
+bool
+hwrx_tune_seated_app(void);
+
+void
+hwrx_tune_set_seated_app(bool active);
 
 #ifdef __cplusplus
 }

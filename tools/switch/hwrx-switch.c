@@ -79,6 +79,7 @@ static const wchar_t *k_assistant_task_marker =
 	L"D:\\huawei\\suite\\tools\\assistant-task.enabled";
 static int g_assistant_override = 0;
 static int g_show_paths = 0;
+static int g_sync_openxr = 0;   /* --sync-openxr: only make ActiveRuntime ours */
 
 /* Where this exe lives, and the folder it belongs to. Everything else is
  * derived from here, so the same binary works from the dev tree
@@ -1049,6 +1050,21 @@ openxr_value_is_ours(const wchar_t *v)
 	       (wcsstr(v, L"openxr_hwrx") != NULL || wcsstr(v, L"openxr_monado-dev") != NULL);
 }
 
+/* Strict: does v name a manifest of THIS copy (not another HWvrglass-Runtime
+ * folder on the same machine)? sync_active_runtime("runtime") uses this so a
+ * stale value left by an old/removed copy is repaired instead of accepted. */
+static int
+openxr_value_is_this_copy(const wchar_t *v)
+{
+	if (v == NULL || v[0] == 0) return 0;
+	wchar_t own[600];
+	swprintf_s(own, _countof(own), L"%ls\\build\\openxr_monado-dev.json", g_root);
+	if (_wcsicmp(v, own) == 0) return 1;
+	swprintf_s(own, _countof(own), L"%ls\\runtime\\openxr_hwrx.json", g_root);
+	if (_wcsicmp(v, own) == 0) return 1;
+	return 0;
+}
+
 /* The manifest this tree provides: dev build tree keeps build\openxr_monado-dev.json,
  * an installed copy runtime\openxr_hwrx.json (created from the dll when missing). */
 static int
@@ -1173,7 +1189,7 @@ sync_active_runtime(const wchar_t *mode)
 	for (int i = 0; i < 12; i++) {
 		Sleep(250);
 		read_active_runtime(now, sizeof(now));
-		ok = want_runtime ? openxr_value_is_ours(now) : !openxr_value_is_ours(now);
+		ok = want_runtime ? openxr_value_is_this_copy(now) : !openxr_value_is_ours(now);
 		if (ok) break;
 	}
 	if (!ok && is_elevated()) {
@@ -1182,7 +1198,7 @@ sync_active_runtime(const wchar_t *mode)
 			for (int i = 0; i < 4; i++) {
 				Sleep(150);
 				read_active_runtime(now, sizeof(now));
-				ok = want_runtime ? openxr_value_is_ours(now) : !openxr_value_is_ours(now);
+				ok = want_runtime ? openxr_value_is_this_copy(now) : !openxr_value_is_ours(now);
 				if (ok) break;
 			}
 		}
@@ -1208,6 +1224,23 @@ signal_desktop_quit(void)
 		logline("desktop quit signalled");
 	} else {
 		logline("desktop quit: no event (desktop not running)");
+	}
+}
+
+/* monado-service's own orderly exit: its compositor window and this event both
+ * land in the service main loop, which then asks XR apps to quit and tears the
+ * compositor down from one thread. The old crash came from WM_CLOSE tearing the
+ * compositor down inside the window thread; the event path does not do that. */
+static void
+signal_service_close(void)
+{
+	HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\HwrxServiceCloseRequest");
+	if (ev != NULL) {
+		SetEvent(ev);
+		CloseHandle(ev);
+		logline("service close requested");
+	} else {
+		logline("service close: no event (monado-service not running)");
 	}
 }
 
@@ -1260,15 +1293,20 @@ stop_our_runtime(void)
 	/* posehost goes first: it is the process that holds the assistant guard
 	 * mutex, and the hand-over cannot finish while that lock is still owned.
 	 *
-	 * monado-service is terminated rather than asked to close. Its graceful
-	 * path tears the compositor down from two threads at once (the window
-	 * thread handling the close and the service teardown) and dies with an
-	 * access violation while committing a frame, which is exactly the kind of
-	 * half-finished teardown that leaves the panel unrecoverable. The display
-	 * reset below is what gives the DP output back either way. */
+	 * monado-service is asked to close first through its own event (the same
+	 * path the compositor window's close request takes) so the compositor and
+	 * the panel output are released in order. It is only terminated if it is
+	 * still alive after the bounded wait (its client shutdown itself waits up
+	 * to 3 s for XR apps to leave). The display reset below is what gives the
+	 * DP output back either way. */
 	run_blocking(L"taskkill.exe", L"/im posehost.exe", 5000);
-	kill_by_name(L"monado-service.exe");
-	wait_process_gone(L"monado-service.exe", 3000);
+	signal_service_close();
+	wait_process_gone(L"monado-service.exe", 5000);
+	if (proc_alive(L"monado-service.exe")) {
+		logline("monado-service did not exit in time, terminating");
+		kill_by_name(L"monado-service.exe");
+		wait_process_gone(L"monado-service.exe", 3000);
+	}
 	run_blocking(L"taskkill.exe", L"/im hwrx-desktop.exe", 6000);
 	/* The control centre belongs to the runtime side: leaving it on screen next
 	 * to the assistant page is exactly the "two interfaces at once" we promised
@@ -1280,6 +1318,10 @@ stop_our_runtime(void)
 	 * runtime cannot be removed or upgraded. */
 	run_blocking(L"taskkill.exe", L"/im hwrx-overlay.exe", 4000);
 	run_blocking(L"taskkill.exe", L"/im hwrx-3dof.exe", 3000);
+	run_blocking(L"taskkill.exe", L"/im hwrx-fusion.exe", 3000);
+	/* The watchdog ends by itself once the service is gone; asking it to close
+	 * covers the case where it missed the exit and keeps no background stray. */
+	run_blocking(L"taskkill.exe", L"/im hwrx-watch.exe", 2000);
 
 	kill_by_name(L"posehost.exe");
 	kill_by_name(L"monado-service.exe");
@@ -1287,6 +1329,8 @@ stop_our_runtime(void)
 	kill_by_name(L"hwrx-panel.exe");
 	kill_by_name(L"hwrx-overlay.exe");
 	kill_by_name(L"hwrx-3dof.exe");
+	kill_by_name(L"hwrx-fusion.exe");
+	kill_by_name(L"hwrx-watch.exe");
 
 	/* Losing the compositor is exactly when the panel can go phantom; the reset
 	 * script is the only thing that both waits and recovers it. */
@@ -1336,6 +1380,10 @@ static int
 handover_to_official(void)
 {
 	HANDLE mark = handover_mark();
+	if (mark == NULL) {
+		logline("to-official: another hand-over is already running, skipping");
+		return 0;
+	}
 	logline("to-official: stopping our runtime");
 
 	stop_our_runtime();
@@ -1622,6 +1670,8 @@ parse_args(int argc, wchar_t **argv)
 			g_mode_to = 2;
 		} else if (wcscmp(argv[i], L"--paths") == 0) {
 			g_show_paths = 1;
+		} else if (wcscmp(argv[i], L"--sync-openxr") == 0) {
+			g_sync_openxr = 1;
 		} else if (wcscmp(argv[i], L"--debug") == 0) {
 			g_debug = 1;
 		} else {
@@ -1700,6 +1750,15 @@ run_main(int argc, wchar_t **argv)
 		logline("paths: reset     %ls", g_reset_ps1[0] ? g_reset_ps1 : L"(not found)");
 		logline("paths: assistant %ls", g_assistant_exe);
 		return 0;
+	}
+
+	/* --sync-openxr: start-time self-heal helper for run_runtime.ps1 - write
+	 * openxr.target=runtime and let the elevated task (or this process when
+	 * already elevated) put ActiveRuntime back to this copy. No hand-over. */
+	if (g_sync_openxr) {
+		int ok = sync_active_runtime(L"runtime");
+		logline("--sync-openxr finished rc=%d", ok);
+		return ok ? 0 : 1;
 	}
 
 	/* Headless modes: the control centre's single OpenXR/OpenVR button runs the

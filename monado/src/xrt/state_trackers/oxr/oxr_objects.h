@@ -1371,6 +1371,12 @@ struct oxr_session
 	bool compositor_visible;
 	bool compositor_focused;
 
+	//! Seated-app compatibility detection (driver.seated_app_mode).
+	bool hwrx_saw_local_space;
+	bool hwrx_saw_nonlocal_space;
+	//! True while this session is the one that requested seated mode from the service.
+	bool hwrx_seated_owner;
+
 	// the number of xrWaitFrame calls that did not yet have a corresponding
 	// xrEndFrame or xrBeginFrame (discarded frame) call
 	int active_wait_frames;

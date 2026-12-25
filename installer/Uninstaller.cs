@@ -63,25 +63,85 @@ namespace HWvrglassUninstall
             catch { }
         }
 
+        static bool SignalEvent(string name)
+        {
+            try
+            {
+                using (System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting(name))
+                {
+                    return ev.Set();
+                }
+            }
+            catch { return false; }
+        }
+
         static void StopProcesses()
         {
-            string[] names = new string[] { "monado-service", "posehost", "hwrx-panel", "hwrx-overlay",
-                "hwrx-desktop", "hwrx-3dof", "hwrx-switch", "hwrx-pcmode", "hwrx-light" };
+            // Orderly first, force second. hwrx-desktop and monado-service both
+            // watch a named event and shut down on their own; the service then
+            // asks connected XR apps to leave (up to 3 s) and tears the
+            // compositor down from its main loop. Give them a bounded grace
+            // period so uninstall looks like a normal exit, then terminate
+            // whatever is still alive.
+            bool desktopAsked = SignalEvent(@"Local\HuaweiXR_DesktopQuit");
+            bool serviceAsked = SignalEvent(@"Local\HwrxServiceCloseRequest");
+            Console.WriteLine(string.Format("[uninstall] graceful stop: desktop={0} service={1}",
+                desktopAsked ? "event" : "none", serviceAsked ? "event" : "none"));
+
+            string[] names = new string[] { "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
+                "hwrx-overlay", "hwrx-3dof", "hwrx-fusion", "hwrx-switch", "hwrx-pcmode", "hwrx-light" };
+            List<Process> live = new List<Process>();
             foreach (string n in names)
             {
                 try
                 {
-                    Process[] ps = Process.GetProcessesByName(n);
-                    foreach (Process p in ps)
-                    {
-                        try { p.CloseMainWindow(); } catch { }
-                    }
-                    foreach (Process p in ps)
-                    {
-                        try { if (!p.HasExited && !p.WaitForExit(800)) p.Kill(); } catch { }
-                    }
+                    foreach (Process p in Process.GetProcessesByName(n)) live.Add(p);
                 }
                 catch { }
+            }
+
+            // Window close requests are safe for every helper except:
+            //  - monado-service / hwrx-desktop are already driven by events above;
+            //  - hwrx-panel treats WM_CLOSE as "hand back to official assistant"
+            //    and would spawn hwrx-switch --to-official (which launches the
+            //    assistant and a detached sidebar switch) while we are deleting
+            //    the install tree. Kill it directly in the fallback pass instead.
+            foreach (Process p in live)
+            {
+                try
+                {
+                    string n = p.ProcessName;
+                    if (string.Equals(n, "monado-service", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(n, "hwrx-desktop", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(n, "hwrx-panel", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow();
+                }
+                catch { }
+            }
+
+            // Wait for the event-driven part first: monado-service can take up
+            // to ~3 s for XR clients plus its own teardown.
+            foreach (Process p in live)
+            {
+                try
+                {
+                    string n = p.ProcessName;
+                    int grace = (string.Equals(n, "monado-service", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(n, "hwrx-watch", StringComparison.OrdinalIgnoreCase)) ? 6000 : 1800;
+                    int waited = 0;
+                    while (!p.HasExited && waited < grace) { System.Threading.Thread.Sleep(100); waited += 100; }
+                }
+                catch { }
+            }
+
+            foreach (Process p in live)
+            {
+                try { if (!p.HasExited) p.Kill(); } catch { }
+            }
+            foreach (Process p in live)
+            {
+                try { if (!p.HasExited) p.WaitForExit(2000); } catch { }
+                try { p.Dispose(); } catch { }
             }
             System.Threading.Thread.Sleep(600);
         }

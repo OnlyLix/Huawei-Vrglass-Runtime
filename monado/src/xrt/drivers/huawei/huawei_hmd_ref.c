@@ -13,6 +13,8 @@
 
 #include "util/u_misc.h"
 
+#include "util/hwrx_tune.h"
+
 #include "huawei_interface.h"
 #include "huawei_math.h"
 #include "huawei_internal.h"
@@ -33,7 +35,7 @@ hw_ref_p(struct huawei_hmd *hx, struct xrt_vec3 *out)
 		// Floor stays at y=0 (vendor origin), but X/Z are moved under the wearer
 		// so the session starts at (0, 0) instead of wherever the vendor put him.
 		out->x = hx->base_p.x;
-		out->y = hx->floor_ready ? hx->floor_y : 0.0f;
+		out->y = hwrx_tune_seated_app() ? hx->base_p.y : (hx->floor_ready ? hx->floor_y : 0.0f);
 		out->z = hx->base_p.z;
 	} else {
 		// Delta mode: no floor reference at all, so the vendor's raw y is what
@@ -41,7 +43,10 @@ hw_ref_p(struct huawei_hmd *hx, struct xrt_vec3 *out)
 		// metres, never a standing height, so the floor reference is used here
 		// too whenever it is known.
 		out->x = hx->base_p.x;
-		out->y = hx->floor_ready ? hx->floor_y : hx->base_p.y;
+		out->y = hx->base_p.y;
+		if (!hwrx_tune_seated_app() && hx->floor_ready) {
+			out->y = hx->floor_y;
+		}
 		out->z = hx->base_p.z;
 	}
 }

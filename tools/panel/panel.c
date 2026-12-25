@@ -22,6 +22,8 @@
 #include <setupapi.h>
 #include <hidsdi.h>
 #include <tlhelp32.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -32,6 +34,8 @@
 /* Controller profile / button map contract shared with the runtime
  * (Local\HuaweiXR_Ctrl). Pure POD header, no runtime deps. */
 #include "../../monado/src/xrt/auxiliary/util/hwrx_ctrl_shm.h"
+#include "../../monado/src/xrt/auxiliary/util/hwrx_ext_shm.h"
+#include "../layer/hwrx_layer.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -57,6 +61,7 @@ static wchar_t g_run_ps1[600];
 static wchar_t g_light_ps1[600];
 static wchar_t g_switch_exe[600];
 static wchar_t g_assistant_exe[600];
+static wchar_t g_selfcheck_exe[600];
 
 #define CONFIG_PATH g_cfg_path
 #define FLOOR_PATH g_floor_path
@@ -162,6 +167,15 @@ resolve_layout(void)
 		wcscpy_s(tmp, _countof(tmp), L"D:\\Program Files (x86)\\HwPCVR Assistant\\HwPCVRAssistant.exe");
 	}
 	wcscpy_s(g_assistant_exe, _countof(g_assistant_exe), tmp);
+
+	/* Same three places as the switcher: next to the panel, tools\selfcheck in
+	 * the dev tree, tools in the package. */
+	if (!p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\hwrx-selfcheck.exe", self), tmp)) &&
+	    !p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\selfcheck\\hwrx-selfcheck.exe", root), tmp)) &&
+	    !p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\hwrx-selfcheck.exe", root), tmp))) {
+		tmp[0] = 0;
+	}
+	wcscpy_s(g_selfcheck_exe, _countof(g_selfcheck_exe), tmp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -196,6 +210,8 @@ enum page
 	P_INPUT,
 	P_AREA,
 	P_DESKTOP,
+	P_PREVIEW,
+	P_LAYERS,
 	P_CALIB,
 	P_DEBUG,
 	P_COUNT,
@@ -205,6 +221,7 @@ enum page
 	P_DPAGE_SPACE,
 	P_DPAGE_PERF,
 	P_DPAGE_SHARED,
+	P_DPAGE_DEV, /* 开发者选项（仅开发者模式显示）：合成器输出窗口任务栏开关 */
 };
 
 static const wchar_t *PAGE_NAMES[P_COUNT] = {
@@ -214,6 +231,8 @@ static const wchar_t *PAGE_NAMES[P_COUNT] = {
         L"\x8F93\x5165",                 /* input */
         L"\x5B89\x5168\x533A",           /* play area */
         L"\x684C\x9762",                 /* desktop */
+        L"预览窗",                       /* preview */
+        L"层管理",                       /* OpenXR API layers */
         L"\x6821\x51C6",                 /* calibration */
         L"\x8C03\x8BD5",                 /* debug */
 };
@@ -237,6 +256,7 @@ static const struct
         {"compositor.compute", L"用计算着色器做畸变，省采样器但吃 GPU 计算队列。"},
         {"compositor.null_compositor", L"只跑空合成器，不出图，用于排查驱动链路。"},
         {"compositor.print_modes", L"启动时把可用显示模式打印到日志。"},
+        {"compositor.window_taskbar", L"合成器输出窗口（把画面送到眼镜的那块窗口）是否在任务栏显示图标。默认关：按工具窗口创建，不占任务栏也不进 Alt+Tab，任务栏只留「控制中心」；打开则恢复任务栏条目。只在开发者选项打开时显示，保存后重启运行时生效。"},
         {"render.viewport_scale_percent", L"应用推荐渲染尺寸的缩放（50–150%）。默认 100%；超过 100% 会让推荐尺寸大于原生面板（受设备最大尺寸限制），部分应用可能出现交换链分配失败或掉帧等兼容问题，运行时会在日志里记兼容性提醒，遇到就调回 100%。"},
         {"render.ipd_mm", L"软件瞳距（55–71 mm），只改左右眼视图位姿。镜片机械中心固定 64 mm，畸变/色差校正仍按 64 mm；设成与眼睛实际瞳距接近的值，偏离大时边缘可能彩边或重影。"},
         {"runtime.idle_session", L"待机会话。开启时最后一个应用退出后仍占着显示，眼镜不黑、桌面镜像继续在；关掉则随最后一个客户端一起收工。改动需要重启运行时生效。"},
@@ -258,11 +278,19 @@ static const struct
         {"render.predict", L"位姿预测开关。开：更跟手但有抖动；关：稳但拖影。"},
         {"render.predict_gain", L"预测增益，1.0 按厂商速度外推，>1 更激进。"},
         {"render.predict_extra_ms", L"在运行时按 predictedDisplayTime 给的位姿上再多推的毫秒数。非 0 等于二次预测，应用若也外推会过冲、静止时呼吸；只用来测延迟，平时留 0。"},
+	{"render.pose_honest_ts", L"（1225改进3·D1，开发者选项专用）诚实时间戳：posehost 只有在厂商位姿数值真的变化时才推进采样时间戳，取轮询窗中点；重复的同值样本沿用旧时间戳。默认关（与旧行为一致）。打开后请配合「放宽外推上限」一起看，否则外推仍会被 1 帧上限卡住。保存并重启运行时生效。"},
+	{"render.pose_lead_relax", L"（1225改进3·D2，开发者选项专用）把每帧位姿外推的时长上限从 1 个刷新周期（90 Hz 时约 11.1 ms）放宽到 1.5 个（约 16.7 ms），让偏旧的诚实时间戳样本也能补齐。默认关；快速转头若见过冲就关回去。保存并重启运行时生效。"},
         {"play_area.eye", L"合成器认定的眼高，米。地面 = 眼高取负。"},
         {"input.hands", L"手柄总开关，关掉只剩头显。"},
         {"input.stick_deadzone_center", L"摇杆中心死区半径，低于此值视为不动；自动表示用驱动默认。"},
         {"input.stick_deadzone_outer", L"摇杆外圈死区，超过此值直接算满量程；自动表示用驱动默认。"},
         {"input.trigger_threshold", L"扳机有效档位（0~4）：扳机原始档位达到该档及以上时，二值扳机才算按下。默认 2 与旧行为一致；0 最灵敏（始终有效），4 要压到底才有效。保存后重启运行时生效。"},
+        {"cf20.enabled", L"启用 CF20 蓝牙手柄（3DoF 固定位置）。只在纯 3DoF（未接 6DoF 套件）时作为兜底，套件优先。保存后重启运行时生效。默认关。"},
+        {"cf20.profile", L"设备档案序号：对应 tools\\fusion\\profiles 目录下按文件名排序的 JSON 档案，0=cf20-default.json。决定按键映射、轴向、IMU 轴向和左右手角色；保存后立即切换，不用重启运行时。"},
+        {"cf20.offset_right_m", L"CF20 手柄相对头显的右偏移，米。默认 0.16（右手）。保存后立即生效，不用重启运行时。"},
+        {"cf20.offset_up_m", L"CF20 手柄相对头显的上下偏移，米，上正下负。默认 -0.15（下方 15 cm）。保存后立即生效。"},
+        {"cf20.offset_forward_m", L"CF20 手柄相对头显的前偏移，米，默认 0.35（前方 35 cm）。沿头显水平朝向前推，不含俯仰。保存后立即生效。"},
+        {"cf20.deadzone", L"CF20 触摸板中心死区（径向 0~0.5），默认 0.15。保存后立即生效。"},
         {"play_area.radius", L"圆柱安全区半径，米，0 表示按矩形宽深自动取。圆柱只作可视围栏：上报给应用的 STAGE 边界永远是矩形，半径模式下发的是内接正方形（边长 = 1.414 × 半径）。"},
         {"play_area.warn", L"警告带宽度，米。离边界小于这个距离就亮围栏。"},
         {"play_area.width", L"矩形安全区宽，米，半径不为 0 时忽略。"},
@@ -280,7 +308,7 @@ static const struct
         {"desktop.curvature_deg", L"屏幕弯曲角度：0 是平面，越大越像影院环幕。官方默认 20°，先在眼镜里看边缘是否平直再动。"},
         {"desktop.distort", L"镜片畸变校正：按出厂 c0..c5 曲线做反向预畸变，抵消镜片桶形畸变，画面才是平的、四边才看得全。默认开；关掉就是原始直出（会看到鼓起来的画面、边缘被裁）。"},
         {"desktop.enlarge", L"畸变取样倍率：预畸变要从更宽的视场取样，默认 1.60 刚好够到四角；画面四角发糊或被裁就往大调（最多 2.0）。"},
-        {"desktop.ss", L"超采样倍率：中间眼图的分辨率=面板半边高×这个倍数。预畸变会把中心放大 1.4 倍，1.0 会明显发虚；默认 2.5（4000×4000）更锐但吃显存，2.0（3200×3200）更省。"},
+        {"desktop.ss", L"超采样倍率：中间眼图的分辨率=面板半边高×这个倍数。预畸变会把中心放大 1.4 倍，1.0 会明显发虚；默认 2.0（3200×3200）较均衡，2.5（4000×4000）更锐但吃显存。"},
         {"desktop.render_opt", L"渲染优化：桌面帧在显卡上直接搬，不过内存，省一大截带宽（1440p 每帧 14 MB）。建议开；个别显卡有兼容问题再关掉，关了会走老路。"},
         {"desktop.lock_view", L"视角锁定：在“跟随贴脸”的基础上再把双眼视差也去掉（纯 2D 画面），看久了更不容易晕。"},
         {"desktop.multiscreen", L"多屏模式：把每块显示器按桌面上的位置拼成一整张超宽屏。只有一块显示器时和不开启一样；需要“渲染优化”一起开着。"},
@@ -296,6 +324,7 @@ static const struct
         {"desktop.rot_right", L"右眼那半块屏的旋转，和左眼各管各的，刻度 90°，顺/逆都行。右面那颗「默认」回到当前这套眼镜上验证过的值。"},
         {"desktop.pixel1to1", L"开着：桌面的长边正好铺满单眼的一整幅画面，一个桌面像素对一个屏像素，文字最清楚（此时“屏幕宽度”由距离算出来，不再生效）。"},
         {"driver.log", L"驱动日志级别，查位姿与畸变问题用 debug。"},
+        {"driver.seated_app_mode", L"座位型应用兼容：auto（默认）应用只创建 LOCAL/VIEW、未创建 STAGE/LOCAL_FLOOR 时，或进程是欧卡/美卡时，按座位型把参考原点放在眼睛高度（应用看到头高约 0，不叠加站姿眼高与地面平移）；force 始终按座位型；off 关闭。控制中心里的站姿/坐姿手动档继续保留。"},
         {"debug.hud", L"头显里叠加的测试 HUD（YAW/PIT/ROL 与网格）。"},
         {"debug.csv", L"把采样数据写成 CSV，分析抖动时用。"},
         {"debug.grid", L"头显里叠加测试网格，用来目测畸变与跟随。"},
@@ -334,6 +363,7 @@ static const struct setting SETTINGS[] = {
         S("driver", "disable", "停用驱动", K_BOOL, NULL, 0, 0, 0, 0, P_TRACKING),
         S("driver", "origin_from_vendor", "以头显为原点", K_BOOL, NULL, 0, 0, 0, 0, P_TRACKING),
         S("driver", "vendor_frame", "厂商坐标系", K_BOOL, NULL, 0, 0, 0, 0, P_TRACKING),
+        S("driver", "seated_app_mode", "座位型应用兼容", K_ENUM, "auto|force|off", 0, 0, 0, 0, P_TRACKING),
         S("play_area", "eye", "合成器眼高", K_NUM, NULL, 0.9f, 2.0f, 0.01f, 2, P_TRACKING),
 
         /* input */
@@ -341,6 +371,16 @@ static const struct setting SETTINGS[] = {
         S("input", "stick_deadzone_center", "摇杆死区 内", K_NUM_NULL, NULL, 0, 0.4f, 0.01f, 2, P_INPUT),
         S("input", "stick_deadzone_outer", "摇杆死区 外", K_NUM_NULL, NULL, 0.5f, 1, 0.01f, 2, P_INPUT),
         S("input", "trigger_threshold", "扳机有效档位", K_NUM, NULL, 0, 4, 1, 0, P_INPUT),
+
+        /* CF20 BLE fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe).
+         * enabled is read at runtime start; offsets/deadzone are also pushed
+         * live to Local\HuaweiXR_ExtInput on save. */
+        S("cf20", "enabled", "启用 CF20 蓝牙手柄", K_BOOL, NULL, 0, 0, 0, 0, P_INPUT),
+        S("cf20", "profile", "设备档案序号", K_NUM, NULL, 0, 15, 1, 0, P_INPUT),
+        S("cf20", "offset_right_m", "CF20 右偏移 (m)", K_NUM, NULL, -0.5f, 0.5f, 0.01f, 2, P_INPUT),
+        S("cf20", "offset_up_m", "CF20 上下偏移 (m, 上正)", K_NUM, NULL, -0.5f, 0.3f, 0.01f, 2, P_INPUT),
+        S("cf20", "offset_forward_m", "CF20 前偏移 (m)", K_NUM, NULL, 0.0f, 0.8f, 0.01f, 2, P_INPUT),
+        S("cf20", "deadzone", "CF20 触摸板死区", K_NUM, NULL, 0.0f, 0.5f, 0.01f, 2, P_INPUT),
 
         /* play area */
         S("play_area", "radius", "半径", K_NUM, NULL, 0, 3, 0.05f, 2, P_AREA),
@@ -375,6 +415,17 @@ static const struct setting SETTINGS[] = {
         S("desktop", "rot_left", "左眼旋转", K_ENUM, "0|90 顺|180|90 逆", 0, 0, 0, 0, P_DPAGE_SHARED),
         S("desktop", "rot_right", "右眼旋转", K_ENUM, "0|90 顺|180|90 逆", 0, 0, 0, 0, P_DPAGE_SHARED),
 
+        /* 开发者选项（仅开发者模式）：合成器输出窗口（眼镜画面那块）是否占任务栏。
+         * 默认关 = WS_EX_TOOLWINDOW，不出现在任务栏/Alt+Tab；保存后重启运行时生效。 */
+        S("compositor", "window_taskbar", "输出窗口显示在任务栏", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_DEV),
+
+        /* 合成器内右眼平面桌面预览窗（预览页自定义绘制；width/height 联动比例）。 */
+        S("preview", "enabled", "桌面预览窗", K_BOOL, NULL, 0, 0, 0, 0, P_PREVIEW),
+        S("preview", "aspect", "画面比例", K_ENUM, "16:9|4:3|1:1", 0, 0, 0, 0, P_PREVIEW),
+        S("preview", "width", "预览分辨率宽", K_NUM, NULL, 640, 1600, 160, 0, P_PREVIEW),
+        S("preview", "height", "预览分辨率高", K_NUM, NULL, 360, 1600, 90, 0, P_PREVIEW),
+        S("preview", "fps", "预览帧率", K_ENUM, "15|30|60", 0, 0, 0, 0, P_PREVIEW),
+
         /* debug */
         S("compositor", "log", "合成器日志", K_ENUM, "info|warn|error|debug", 0, 0, 0, 0, P_DEBUG),
         S("driver", "log", "驱动日志", K_ENUM, "info|warn|error|debug", 0, 0, 0, 0, P_DEBUG),
@@ -385,6 +436,10 @@ static const struct setting SETTINGS[] = {
         S("debug", "debug_gui", "调试界面", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "print_options", "打印选项", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "debug_entrypoints", "调试入口", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
+
+        /* 1225改进3 r3 (D1/D2): pose timing switches, P_DEBUG = developer only. */
+        S("render", "pose_honest_ts", "诚实时间戳", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
+        S("render", "pose_lead_relax", "放宽外推上限", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
 
         /* developer switch: drawn on the home page, its own section so old
          * configs pick it up through ensure_developer_section(). */
@@ -804,6 +859,87 @@ ensure_desktop_keys(void)
 	free(t);
 }
 
+/* 1225改进3 r3: same rule for the two pose timing keys that live in "render"
+ * but are shown on the debug page. Configs written before r3 have no such
+ * keys; the byte-patch writer can only replace values of keys already in the
+ * file, so insert whatever is missing before the render object's closing
+ * brace, with the comma taken care of (same pattern as ensure_desktop_keys). */
+static void
+ensure_render_pose_keys(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"render\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = strchr(open, '}');
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	static const struct {
+		const char *probe;
+		const char *line;
+	} keys[] = {
+	    {"\"pose_honest_ts\"", "\"pose_honest_ts\": false"},
+	    {"\"pose_lead_relax\"", "\"pose_lead_relax\": false"},
+	};
+	/* Last value inside the object decides whether we need a leading comma. */
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	char add[512];
+	int o = 0;
+	o += snprintf(add + o, sizeof(add) - (size_t)o, "%s", had_comma ? "\n" : ",\n");
+	int first = 1;
+	size_t k;
+	for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+		if (strstr(t, keys[k].probe) != NULL) {
+			continue;
+		}
+		if (!first) {
+			o += snprintf(add + o, sizeof(add) - (size_t)o, ",\n");
+		}
+		o += snprintf(add + o, sizeof(add) - (size_t)o, "    %s", keys[k].line);
+		first = 0;
+	}
+	if (first) { /* nothing missing */
+		free(t);
+		return;
+	}
+	o += snprintf(add + o, sizeof(add) - (size_t)o, "\n  ");
+
+	/* Drop the whitespace between the last value and the closing brace, so
+	 * the original newline/indent does not turn into an empty line. */
+	int pre = (int)(p + 1 - t);
+	int suf = pre;
+	while (suf < n && (t[suf] == ' ' || t[suf] == '\n' || t[suf] == '\r' || t[suf] == '\t')) {
+		suf++;
+	}
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)pre, f);
+	fwrite(add, 1, (size_t)o, f);
+	fwrite(t + suf, 1, (size_t)(n - suf), f);
+	fclose(f);
+	free(t);
+}
+
 /* Configs written before the developer switch existed have no "developer"
  * section; the byte-patch writer can only replace values of keys that are
  * already in the file, so insert a default section once at startup. */
@@ -850,6 +986,170 @@ ensure_developer_section(void)
 	}
 	fwrite(t, 1, (size_t)root, f);
 	fwrite(blk, 1, blen, f);
+	fwrite(t + root, 1, (size_t)(n - root), f);
+	fclose(f);
+	free(t);
+}
+
+static void
+ensure_preview_section(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	if (strstr(t, "\"preview\"") != NULL) {
+		free(t);
+		return;
+	}
+	int root = -1;
+	for (int i = n - 1; i >= 0; i--) {
+		if (t[i] == '}') {
+			root = i;
+			break;
+		}
+	}
+	if (root < 0) {
+		free(t);
+		return;
+	}
+	static const char blk[] =
+	    ",\n  \"preview\": {\n"
+	    "    \"enabled\": true,\n"
+	    "    \"aspect\": \"16:9\",\n"
+	    "    \"width\": 960,\n"
+	    "    \"height\": 540,\n"
+	    "    \"fps\": 30\n"
+	    "  }";
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)root, f);
+	fwrite(blk, 1, sizeof(blk) - 1, f);
+	fwrite(t + root, 1, (size_t)(n - root), f);
+	fclose(f);
+	free(t);
+}
+
+/* Configs written before compositor.window_taskbar existed have no such key in
+ * the compositor object; the byte-patch writer can only replace values of keys
+ * already present, so insert the default (false) once at startup. */
+static void
+ensure_compositor_taskbar_key(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = strchr(open, '}');
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	char *have = strstr(open, "\"window_taskbar\"");
+	if (have != NULL && have < close) {
+		free(t);
+		return;
+	}
+	/* Last non-blank char before the closing brace decides the leading comma. */
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"window_taskbar\": false";
+	static const char blk_comma[] = "\n    \"window_taskbar\": false";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)cut, f);
+	fwrite(blk, 1, blen, f);
+	fwrite(t + cut, 1, (size_t)(n - cut), f);
+	fclose(f);
+	free(t);
+}
+
+/* Configs written before the CF20 card existed have no "cf20" section; the
+ * byte-patch writer can only replace existing keys, so insert the defaults
+ * once at startup. */
+static void
+ensure_cf20_section(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	if (strstr(t, "\"cf20\"") != NULL) {
+		free(t);
+		return;
+	}
+	int root = -1;
+	for (int i = n - 1; i >= 0; i--) {
+		if (t[i] == '}') {
+			root = i;
+			break;
+		}
+	}
+	if (root < 0) {
+		free(t);
+		return;
+	}
+	int p = root - 1;
+	while (p >= 0 && (t[p] == ' ' || t[p] == '\n' || t[p] == '\r' || t[p] == '\t')) {
+		p--;
+	}
+	bool had_comma = (p >= 0 && t[p] == ',');
+	static const char blk_nocomma[] =
+	    ",\n  \"cf20\": {\n"
+	    "    \"_note\": \"CF20 BLE fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe). "
+	    "Only used while the 6DoF kit is absent; kit wins.\",\n"
+	    "    \"enabled\": false,\n"
+	    "    \"profile\": 0,\n"
+	    "    \"offset_right_m\": 0.16,\n"
+	    "    \"offset_up_m\": -0.15,\n"
+	    "    \"offset_forward_m\": 0.35,\n"
+	    "    \"deadzone\": 0.15\n"
+	    "  }";
+	static const char blk_comma[] =
+	    "\n  \"cf20\": {\n"
+	    "    \"_note\": \"CF20 BLE fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe). "
+	    "Only used while the 6DoF kit is absent; kit wins.\",\n"
+	    "    \"enabled\": false,\n"
+	    "    \"profile\": 0,\n"
+	    "    \"offset_right_m\": 0.16,\n"
+	    "    \"offset_up_m\": -0.15,\n"
+	    "    \"offset_forward_m\": 0.35,\n"
+	    "    \"deadzone\": 0.15\n"
+	    "  }";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)root, f);
+	fwrite(blk, 1, strlen(blk), f);
 	fwrite(t + root, 1, (size_t)(n - root), f);
 	fclose(f);
 	free(t);
@@ -1090,6 +1390,19 @@ runtime_start(void)
 static void
 runtime_stop(void)
 {
+	/* Ask first, force second: taskkill without /F posts WM_CLOSE, which makes
+	 * hwrx-desktop exit through its own quit path and makes monado-service set
+	 * its close event and tear down from the main loop (up to ~3 s for XR
+	 * clients). Only what is still alive after that is terminated. */
+	system("taskkill /IM hwrx-desktop.exe >nul 2>&1");
+	system("taskkill /IM monado-service.exe >nul 2>&1");
+	system("taskkill /IM posehost.exe >nul 2>&1");
+	for (int i = 0; i < 50; i++) {
+		if (!proc_running(L"hwrx-desktop.exe") && !proc_running(L"monado-service.exe") &&
+		    !proc_running(L"posehost.exe"))
+			break;
+		Sleep(100);
+	}
 	system("taskkill /IM hwrx-desktop.exe /F >nul 2>&1");
 	system("taskkill /IM monado-service.exe /F >nul 2>&1");
 	system("taskkill /IM posehost.exe /F >nul 2>&1");
@@ -1189,6 +1502,7 @@ static ULONGLONG g_light_tick;
 /* Bumped by the "视角重置" button; the desktop program re-anchors whenever it
  * sees the value change, so no restart is needed. */
 static ULONGLONG g_recenter_stamp;
+static unsigned long long g_preview_reset_stamp;
 
 static void
 panel_light(void)
@@ -1419,6 +1733,7 @@ enum act
 	A_MODE,  /* the single OpenXR <-> OpenVR switch */
 	A_RECENTER,
 	A_LIGHT,
+	A_SELFCHECK,   /* write hwrx_selfcheck.txt for an issue report */
 	A_APPLY_FACTORY,
 	A_APPLY_CAL,
 	A_SAVE,
@@ -1428,6 +1743,23 @@ enum act
 	A_BTNMAP_DEC,  /* arg: button index, previous target */
 	A_BTNMAP_INC,  /* arg: button index, next target */
 	A_BTNMAP_RESET,/* restore the default button map */
+	A_CF20_RECENTER, /* ask hwrx-fusion.exe to reset the CF20 recenter origin */
+	A_CF20_CONNECT,  /* scan for an unknown CF20, connect and archive it */
+	A_CF20_FORGET,   /* disconnect current CF20 and remove it from the archive */
+	A_CF20_PROFILE_NEXT, /* cycle to the next CF20 profile in profiles/ */
+	A_CF20_PROFILES_OPEN, /* open the profiles directory in Explorer */
+	A_CF20_PROFILE_NEW,   /* duplicate the active CF20 profile as custom-N.json */
+	A_CF20_PROFILE_DELETE,/* delete the active non-default CF20 profile */
+	A_CF20_ROLE_TOGGLE,   /* flip active CF20 profile role left/right */
+	A_PREV_RES_DEC,      /* previous resolution preset for current preview aspect */
+	A_PREV_RES_INC,      /* next resolution preset for current preview aspect */
+	A_PREV_RESET,        /* ask the runtime to recreate/reshow the preview window */
+	A_LAYER_TOGGLE,      /* arg: layer index from last scan */
+	A_LAYER_DISABLE_ALL, /* restore default: all layers disabled, per-app rules cleared */
+	A_LAYER_ADD_APP,     /* arg: layer index; pick an exe and add an enable rule */
+	A_LAYER_RULE_TOGGLE, /* arg: per-app rule index from last scan */
+	A_LAYER_RULE_DELETE, /* arg: per-app rule index */
+	A_LAYER_RULES_CLEAR, /* clear per-app rules only */
 };
 
 struct hit
@@ -1626,6 +1958,599 @@ ctrl_panel_send(int kind, float f0, int i0, int i1)
 	return ok;
 }
 
+/* ------------------------------------------------------------------ */
+/* CF20 external-input live bridge (Local\HuaweiXR_ExtInput)           */
+/* ------------------------------------------------------------------ */
+
+static int
+setting_index_of(const char *section, const char *key)
+{
+	for (int i = 0; i < NSET; i++) {
+		if (strcmp(SETTINGS[i].section, section) == 0 && strcmp(SETTINGS[i].key, key) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static struct hwrx_ext_shm *
+cf20_panel_map(DWORD access)
+{
+	HANDLE h = OpenFileMappingA(access, FALSE, HWREXT_SHM_NAME);
+	if (h == NULL) {
+		return NULL;
+	}
+	struct hwrx_ext_shm *s =
+	    (struct hwrx_ext_shm *)MapViewOfFile(h, access, 0, 0, sizeof(*s));
+	CloseHandle(h); /* view keeps its own reference */
+	if (s == NULL) {
+		return NULL;
+	}
+	if (s->magic != HWREXT_SHM_MAGIC || s->version != HWREXT_SHM_VERSION) {
+		UnmapViewOfFile(s);
+		return NULL;
+	}
+	return s;
+}
+
+static bool
+cf20_panel_connected(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_READ);
+	if (s == NULL) {
+		return false;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	bool ok = false;
+	if ((uint32_t)(now - s->tick_ms) <= 3000u) {
+		for (int i = 0; i < HWREXT_MAX_DEVICES; i++) {
+			const struct hwrx_ext_device *d = &s->dev[i];
+			if (d->active && d->connected && d->source == HWREXT_SOURCE_CF20_BLE &&
+			    d->quat_valid && (uint32_t)(now - d->tick_ms) <= 3000u) {
+				ok = true;
+				break;
+			}
+		}
+	}
+	UnmapViewOfFile(s);
+	return ok;
+}
+
+/* Current CF20 hand role (HWREXT_ROLE_LEFT / RIGHT), right when unknown. */
+static uint32_t
+cf20_panel_role(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_READ);
+	if (s == NULL) {
+		return HWREXT_ROLE_RIGHT;
+	}
+	uint32_t role = HWREXT_ROLE_RIGHT;
+	for (int i = 0; i < HWREXT_MAX_DEVICES; i++) {
+		const struct hwrx_ext_device *d = &s->dev[i];
+		if (d->active && d->source == HWREXT_SOURCE_CF20_BLE) {
+			role = d->role;
+			break;
+		}
+	}
+	UnmapViewOfFile(s);
+	return role;
+}
+
+static const char *
+hwrx_source_name(uint32_t src)
+{
+	switch (src) {
+	case HWREXT_SOURCE_CF20_BLE: return "CF20";
+	case HWREXT_SOURCE_BLE_HID: return "BLE HID";
+	case HWREXT_SOURCE_XINPUT: return "XInput";
+	case HWREXT_SOURCE_RAW_HID: return "Raw HID";
+	case HWREXT_SOURCE_STEAMVR_TRACKER: return "Tracker";
+	default: return "Other";
+	}
+}
+
+static const char *
+hwrx_role_name(uint32_t role)
+{
+	switch (role) {
+	case HWREXT_ROLE_LEFT: return "左手";
+	case HWREXT_ROLE_RIGHT: return "右手";
+	case HWREXT_ROLE_HEAD: return "头部";
+	case HWREXT_ROLE_WAIST: return "腰部";
+	default: return "未知";
+	}
+}
+
+/* Summarize every active slot published by hwrx-fusion (not only CF20) so
+ * XInput and future backends are visible in the control centre too. */
+static void
+cf20_panel_device_summary(char *out, size_t n)
+{
+	if (out == NULL || n == 0) {
+		return;
+	}
+	out[0] = '\0';
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_READ);
+	if (s == NULL) {
+		snprintf(out, n, "未启动");
+		return;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	if ((uint32_t)(now - s->tick_ms) > 3000u) {
+		UnmapViewOfFile(s);
+		snprintf(out, n, "未启动或已停止");
+		return;
+	}
+	size_t used = 0;
+	int shown = 0;
+	for (int i = 0; i < HWREXT_MAX_DEVICES; i++) {
+		const struct hwrx_ext_device *d = &s->dev[i];
+		if (!d->active) {
+			continue;
+		}
+		bool fresh = (uint32_t)(now - d->tick_ms) <= 3000u;
+		char one[96];
+		snprintf(one, sizeof(one), "%s%s%s%s%s", shown > 0 ? " / " : "", hwrx_source_name(d->source),
+		         "(", hwrx_role_name(d->role), ")");
+		size_t len = strlen(one);
+		if (used + len + 12 >= n) {
+			break;
+		}
+		memcpy(out + used, one, len + 1);
+		used += len;
+		if (fresh && d->connected) {
+			char st[64];
+			if (d->source == HWREXT_SOURCE_CF20_BLE) {
+				if (d->battery_flags & 1u) {
+					snprintf(st, sizeof(st), "[在线 电量%u%%]", (unsigned)d->battery_level);
+				} else {
+					snprintf(st, sizeof(st), "[在线 电量未知]");
+				}
+			} else {
+				snprintf(st, sizeof(st), "[在线]");
+			}
+			size_t sl = strlen(st);
+			if (used + sl + 1 < n) {
+				memcpy(out + used, st, sl + 1);
+				used += sl;
+			}
+		} else {
+			const char *st = "[离线]";
+			size_t sl = strlen(st);
+			if (used + sl + 1 < n) {
+				memcpy(out + used, st, sl + 1);
+				used += sl;
+			}
+		}
+		shown++;
+	}
+	UnmapViewOfFile(s);
+	if (shown == 0) {
+		snprintf(out, n, "无");
+	}
+}
+
+static void
+kit_panel_battery_summary(char *out, size_t n)
+{
+	HANDLE map = OpenFileMappingA(FILE_MAP_READ, FALSE, HWRX_INPUT_SHM_NAME);
+	if (map == NULL) {
+		snprintf(out, n, "未连接 / 未启动");
+		return;
+	}
+	struct hwrx_shm_input_block *b = (struct hwrx_shm_input_block *)MapViewOfFile(
+	    map, FILE_MAP_READ, 0, 0, sizeof(*b));
+	CloseHandle(map);
+	if (b == NULL) {
+		snprintf(out, n, "未连接 / 未启动");
+		return;
+	}
+	{
+		char l[24] = "未连接", r[24] = "未连接";
+		if (b->in.battery_valid[0]) snprintf(l, sizeof(l), "%u%%", (unsigned)b->in.battery_level[0]);
+		if (b->in.battery_valid[1]) snprintf(r, sizeof(r), "%u%%", (unsigned)b->in.battery_level[1]);
+		snprintf(out, n, "左 %s / 右 %s", l, r);
+	}
+	UnmapViewOfFile(b);
+}
+
+#define PANEL_MAX_PROFILES 32
+
+static int __cdecl
+prof_name_cmp(const void *a, const void *b)
+{
+	return _stricmp((const char *)a, (const char *)b);
+}
+
+static bool
+fusion_profiles_dir(char *out, size_t n)
+{
+	const char *env = getenv("HWRX_FUSION_PROFILES");
+	if (env != NULL && env[0] != '\0' && GetFileAttributesA(env) != INVALID_FILE_ATTRIBUTES) {
+		snprintf(out, n, "%s", env);
+		return true;
+	}
+	char base[MAX_PATH];
+	GetModuleFileNameA(NULL, base, MAX_PATH);
+	char *slash = strrchr(base, '\\');
+	if (slash != NULL) {
+		*slash = '\0';
+	}
+	const char *rels[] = {"fusion\\profiles", "..\\fusion\\profiles", "profiles", "..\\..\\tools\\fusion\\profiles"};
+	for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); i++) {
+		char cand[MAX_PATH];
+		snprintf(cand, sizeof(cand), "%s\\%s", base, rels[i]);
+		DWORD attr = GetFileAttributesA(cand);
+		if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+			char full[MAX_PATH];
+			if (GetFullPathNameA(cand, MAX_PATH, full, NULL) > 0) {
+				snprintf(out, n, "%s", full);
+			} else {
+				snprintf(out, n, "%s", cand);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Sorted CF20-source profile file names (same ordering hwrx-fusion uses). */
+static int
+fusion_profile_files(const char *dir, char names[][MAX_PATH], int max)
+{
+	char pat[MAX_PATH];
+	snprintf(pat, sizeof(pat), "%s\\*.json", dir);
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(pat, &fd);
+	int n = 0;
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				continue;
+			}
+			char full[MAX_PATH];
+			snprintf(full, sizeof(full), "%s\\%s", dir, fd.cFileName);
+			FILE *f = fopen(full, "rb");
+			bool is_cf20 = false;
+			if (f != NULL) {
+				char buf[4096];
+				size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+				fclose(f);
+				buf[got] = '\0';
+				is_cf20 = strstr(buf, "\"cf20_ble\"") != NULL;
+			}
+			if (is_cf20 && n < max) {
+				snprintf(names[n], MAX_PATH, "%s", fd.cFileName);
+				n++;
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	if (n > 1) {
+		qsort(names, (size_t)n, MAX_PATH, prof_name_cmp);
+	}
+	return n;
+}
+
+static bool cf20_panel_profile_info(char *list, size_t n, uint32_t *count, uint32_t *req);
+
+/* Active CF20 profile index: live shared-memory value when the dispatcher is
+ * running, otherwise the saved config value (so file operations still target
+ * the profile the user selected). */
+static int
+cf20_panel_current_index(int count)
+{
+	uint32_t req = 0;
+	bool live = cf20_panel_profile_info(NULL, 0, NULL, &req);
+	int ip = setting_index_of("cf20", "profile");
+	int cur = 0;
+	if (live) {
+		cur = (int)req;
+	} else if (ip >= 0) {
+		cur = (int)lroundf(val_num(ip));
+	}
+	if (cur < 0 || cur >= count) {
+		cur = 0;
+	}
+	return cur;
+}
+
+static void
+fusion_profiles_touch_reload(const char *dir)
+{
+	char p[MAX_PATH];
+	snprintf(p, sizeof(p), "%s\\.reload", dir);
+	FILE *f = fopen(p, "wb");
+	if (f != NULL) {
+		fprintf(f, "%llu\n", (unsigned long long)GetTickCount64());
+		fclose(f);
+	}
+}
+
+/* Copy src to dst, replacing the top-level "name" string when possible so
+ * duplicated profiles do not show the same display name. */
+static bool
+copy_profile_renamed(const char *src, const char *dst, const char *newname)
+{
+	FILE *f = fopen(src, "rb");
+	if (f == NULL) {
+		return false;
+	}
+	static char buf[65536];
+	static char out[66000];
+	size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[got] = '\0';
+	const char *p = strstr(buf, "\"name\"");
+	size_t out_len = 0;
+	bool replaced = false;
+	if (p != NULL) {
+		const char *colon = strchr(p + 6, ':');
+		const char *a = colon != NULL ? strchr(colon, '"') : NULL;
+		const char *b = a != NULL ? strchr(a + 1, '"') : NULL;
+		if (b != NULL) {
+			size_t pre = (size_t)(a + 1 - buf);
+			size_t nn = strlen(newname);
+			size_t post = got - (size_t)(b - buf);
+			if (pre + nn + post + 1 < sizeof(out)) {
+				memcpy(out, buf, pre);
+				memcpy(out + pre, newname, nn);
+				memcpy(out + pre + nn, b, post);
+				out_len = pre + nn + post;
+				replaced = true;
+			}
+		}
+	}
+	if (!replaced) {
+		memcpy(out, buf, got);
+		out_len = got;
+	}
+	FILE *w = fopen(dst, "wb");
+	if (w == NULL) {
+		return false;
+	}
+	bool ok = fwrite(out, 1, out_len, w) == out_len;
+	fclose(w);
+	return ok;
+}
+
+/* Flip top-level "role" between left and right in a CF20 profile JSON.
+ * Returns true on success and reports whether the new role is left. */
+static bool
+profile_flip_role(const char *path, bool *now_left)
+{
+	FILE *f = fopen(path, "rb");
+	if (f == NULL) {
+		return false;
+	}
+	static char buf[65536];
+	static char out[66000];
+	size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[got] = '\0';
+	const char *p = strstr(buf, "\"role\"");
+	if (p == NULL) {
+		return false;
+	}
+	const char *colon = strchr(p + 6, ':');
+	const char *a = colon != NULL ? strchr(colon, '"') : NULL;
+	const char *b = a != NULL ? strchr(a + 1, '"') : NULL;
+	if (a == NULL || b == NULL) {
+		return false;
+	}
+	bool was_left = ((size_t)(b - a - 1) == 4 && _strnicmp(a + 1, "left", 4) == 0);
+	const char *nv = was_left ? "right" : "left";
+	size_t pre = (size_t)(a + 1 - buf);
+	size_t nn = strlen(nv);
+	size_t post = got - (size_t)(b - buf);
+	if (pre + nn + post + 1 >= sizeof(out)) {
+		return false;
+	}
+	memcpy(out, buf, pre);
+	memcpy(out + pre, nv, nn);
+	memcpy(out + pre + nn, b, post);
+	size_t out_len = pre + nn + post;
+	FILE *w = fopen(path, "wb");
+	if (w == NULL) {
+		return false;
+	}
+	bool ok = fwrite(out, 1, out_len, w) == out_len;
+	fclose(w);
+	if (ok && now_left != NULL) {
+		*now_left = !was_left;
+	}
+	return ok;
+}
+
+static void
+cf20_panel_profile(char *out, size_t n)
+{
+	if (out == NULL || n == 0) {
+		return;
+	}
+	out[0] = '\0';
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_READ);
+	if (s == NULL) {
+		return;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	if ((uint32_t)(now - s->tick_ms) <= 3000u && s->active_profile[0] != '\0') {
+		snprintf(out, n, "%s", s->active_profile);
+	}
+	UnmapViewOfFile(s);
+}
+
+static bool
+cf20_panel_profile_info(char *list, size_t n, uint32_t *count, uint32_t *req)
+{
+	if (list != NULL && n > 0) {
+		list[0] = '\0';
+	}
+	if (count != NULL) {
+		*count = 0;
+	}
+	if (req != NULL) {
+		*req = 0;
+	}
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_READ);
+	if (s == NULL) {
+		return false;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	bool ok = (uint32_t)(now - s->tick_ms) <= 3000u;
+	if (ok) {
+		if (count != NULL) {
+			*count = s->profile_count;
+		}
+		if (req != NULL) {
+			*req = s->profile_req;
+		}
+		if (list != NULL && n > 0) {
+			snprintf(list, n, "%s", s->profile_list);
+		}
+	}
+	UnmapViewOfFile(s);
+	return ok;
+}
+
+static bool
+cf20_panel_archive_path(char *out, size_t n)
+{
+	char buf[512] = {0};
+	DWORD len = GetEnvironmentVariableA("HWRX_FUSION_CACHE", buf, (DWORD)sizeof(buf));
+	if (len > 0 && len < sizeof(buf)) {
+		snprintf(out, n, "%s", buf);
+		return true;
+	}
+	len = GetEnvironmentVariableA("LOCALAPPDATA", buf, (DWORD)sizeof(buf));
+	if (len > 0 && len < sizeof(buf)) {
+		snprintf(out, n, "%s\\HuaweiXR\\fusion_cache.txt", buf);
+		return true;
+	}
+	return false;
+}
+
+/* Count archived CF20 devices and return the last archived name (UTF-8->wide). */
+static int
+cf20_panel_archive_last(wchar_t *name_w, size_t nw)
+{
+	if (name_w != NULL && nw > 0) {
+		name_w[0] = L'\0';
+	}
+	char path[512] = {0};
+	if (!cf20_panel_archive_path(path, sizeof(path))) {
+		return 0;
+	}
+	FILE *f = fopen(path, "rb");
+	if (f == NULL) {
+		return 0;
+	}
+	int count = 0;
+	int legacy_pending = 0;
+	char last[128] = {0};
+	char line[512];
+	while (fgets(line, sizeof(line), f) != NULL) {
+		size_t l = strlen(line);
+		while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == '\n')) {
+			line[--l] = '\0';
+		}
+		if (strncmp(line, "dev=", 4) == 0) {
+			const char *bar = strchr(line + 4, '|');
+			const char *nm = bar != NULL ? bar + 1 : "";
+			snprintf(last, sizeof(last), "%s", nm);
+			count++;
+		} else if (strncmp(line, "addr=", 5) == 0) {
+			legacy_pending = 1;
+		} else if (strncmp(line, "name=", 5) == 0 && legacy_pending) {
+			snprintf(last, sizeof(last), "%s", line + 5);
+			count++;
+			legacy_pending = 0;
+		}
+	}
+	fclose(f);
+	if (name_w != NULL && nw > 0 && last[0] != '\0') {
+		MultiByteToWideChar(CP_UTF8, 0, last, -1, name_w, (int)nw);
+	}
+	return count;
+}
+
+static bool
+cf20_panel_request_connect(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_ALL_ACCESS);
+	if (s == NULL) {
+		return false;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	if ((uint32_t)(now - s->tick_ms) > 3000u) {
+		UnmapViewOfFile(s);
+		return false;
+	}
+	InterlockedIncrement((volatile LONG *)&s->connect_req);
+	UnmapViewOfFile(s);
+	return true;
+}
+
+static bool
+cf20_panel_request_forget(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_ALL_ACCESS);
+	if (s == NULL) {
+		return false;
+	}
+	uint32_t now = (uint32_t)GetTickCount64();
+	if ((uint32_t)(now - s->tick_ms) > 3000u) {
+		UnmapViewOfFile(s);
+		return false;
+	}
+	InterlockedIncrement((volatile LONG *)&s->forget_req);
+	UnmapViewOfFile(s);
+	return true;
+}
+
+static void
+cf20_panel_push_offsets(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_ALL_ACCESS);
+	if (s == NULL) {
+		return; /* runtime/helper not running: values still saved in config */
+	}
+	int ir = setting_index_of("cf20", "offset_right_m");
+	int iu = setting_index_of("cf20", "offset_up_m");
+	int iff = setting_index_of("cf20", "offset_forward_m");
+	int idz = setting_index_of("cf20", "deadzone");
+	if (ir >= 0 && iu >= 0 && iff >= 0 && idz >= 0) {
+		InterlockedIncrement((volatile LONG *)&s->cfg_seq);
+		s->offset[0] = val_num(ir);
+		s->offset[1] = val_num(iu);
+		s->offset[2] = val_num(iff);
+		s->deadzone = val_num(idz);
+		InterlockedIncrement((volatile LONG *)&s->cfg_seq);
+	}
+	int ip = setting_index_of("cf20", "profile");
+	if (ip >= 0) {
+		float pv = val_num(ip);
+		uint32_t want = pv > 0.0f ? (uint32_t)(pv + 0.5f) : 0u;
+		if (s->profile_req != want) {
+			s->profile_req = want;
+			InterlockedIncrement((volatile LONG *)&s->profile_gen);
+		}
+	}
+	UnmapViewOfFile(s);
+}
+
+static bool
+cf20_panel_recenter(void)
+{
+	struct hwrx_ext_shm *s = cf20_panel_map(FILE_MAP_ALL_ACCESS);
+	if (s == NULL) {
+		return false;
+	}
+	InterlockedIncrement((volatile LONG *)&s->recenter_req);
+	UnmapViewOfFile(s);
+	return true;
+}
+
 /* 开发者选项 is the single developer-mode switch: mirror it into the companion
  * file so any reader of the old in-VR "dev_mode" state sees the same value. */
 static void
@@ -1673,6 +2598,7 @@ setting_is_dev(int idx)
 	    {"input", "stick_deadzone_center"},
 	    {"input", "stick_deadzone_outer"},
 	    {"play_area", "radius"},
+	    {"compositor", "window_taskbar"},
 	};
 	for (size_t i = 0; i < sizeof(devkeys) / sizeof(devkeys[0]); i++) {
 		if (strcmp(s->section, devkeys[i].section) == 0 && strcmp(s->key, devkeys[i].key) == 0) {
@@ -1865,7 +2791,7 @@ desktop_state_write(void)
 	fprintf(f, "curvature=%.0f\n", dval("curvature_deg", 0.0f));
 	fprintf(f, "distort=%d\n", dbool("distort", 1));
 	fprintf(f, "enlarge=%.2f\n", dval("enlarge", 1.60f));
-	fprintf(f, "ss=%.1f\n", dval("ss", 2.5f));
+	fprintf(f, "ss=%.1f\n", dval("ss", 2.0f));
 	fprintf(f, "opacity=%.2f\n", dval("opacity", 1.0f));
 	fprintf(f, "follow=%d\n", desktop_mode_index() == 0 ? 1 : 0);
 	fprintf(f, "free=%d\n", desktop_mode_index() == 1 ? 1 : 0);
@@ -1884,6 +2810,28 @@ desktop_state_write(void)
 	fprintf(f, "render_opt=%d\n", dbool("render_opt", 1));
 	fprintf(f, "lock_view=%d\n", dbool("lock_view", 0));
 	fprintf(f, "multiscreen=%d\n", dbool("multiscreen", 0));
+	{
+		int pe = set_index("preview", "enabled");
+		fprintf(f, "preview_enabled=%d\n", pe >= 0 && val_bool(pe) ? 1 : 0);
+	}
+	{
+		int ai = enum_index("preview", "aspect");
+		fprintf(f, "preview_aspect=%d\n", ai < 0 ? 0 : ai);
+	}
+	{
+		int wi = set_index("preview", "width");
+		int hi = set_index("preview", "height");
+		fprintf(f, "preview_width=%.0f\n", wi >= 0 ? (double)val_num(wi) : 960.0);
+		fprintf(f, "preview_height=%.0f\n", hi >= 0 ? (double)val_num(hi) : 540.0);
+	}
+	{
+		int fi = set_index("preview", "fps");
+		int fps = 30;
+		if (fi >= 0 && g_val[fi][0] != '\0') {
+			fps = atoi(g_val[fi]);
+		}
+		fprintf(f, "preview_fps=%d\n", fps);
+	}
 	fprintf(f, "recenter=%llu\n", (unsigned long long)g_recenter_stamp);
 	fprintf(f, "passthrough=%d\n", keep_passthrough);
 	{
@@ -1902,6 +2850,17 @@ desktop_state_write(void)
 			fprintf(f, "ipd_mm=%s\n", keep_ipd);
 		}
 	}
+	{
+		/* Preserve the runtime-facing reset token across ordinary saves; only the
+		 * reset button changes it. */
+		unsigned long long token = g_preview_reset_stamp;
+		if (token == 0) {
+			token = (unsigned long long)state_read_int("preview_reset", 0);
+		}
+		if (token > 0) {
+			fprintf(f, "preview_reset=%llu\n", token);
+		}
+	}
 	fclose(f);
 }
 
@@ -1915,6 +2874,7 @@ save_all(void)
 	}
 	desktop_state_write();
 	dev_mode_sync();
+	cf20_panel_push_offsets();
 	if (g_dev.present && g_dev.serial[0] != '\0') {
 		char dir[256];
 		snprintf(dir, sizeof(dir), "%s\\%s", PROFILE_ROOT, g_dev.serial);
@@ -1953,7 +2913,11 @@ profile_apply_if_new(void)
 	if (CopyFileA(src, CONFIG_PATH, FALSE)) {
 		ensure_desktop_section();
 		ensure_desktop_keys();
+		ensure_render_pose_keys();
 		ensure_developer_section();
+		ensure_cf20_section();
+		ensure_preview_section();
+		ensure_compositor_taskbar_key();
 		config_load();
 		desktop_state_write();
 		/* keep the unit's snapshot in step, so the next start does not undo it */
@@ -2080,7 +3044,8 @@ draw_section_card(float x, float y, float w, const char *section, const wchar_t 
 		return y;
 	}
 
-	float h = 46.0f + n * ROW_H + 10.0f;
+	bool cf20_card = (strcmp(section, "cf20") == 0 && page == P_INPUT);
+	float h = 46.0f + n * ROW_H + 10.0f + (cf20_card ? 48.0f : 0.0f);
 	card(x, y, x + w, y + h);
 	if (strcmp(section, "desktop") == 0 && page == P_DPAGE_MODE) {
 		/* 恢复默认 resets the whole page. The third mode's "move to eyes"
@@ -2111,6 +3076,52 @@ draw_section_card(float x, float y, float w, const char *section, const wchar_t 
 	for (int k = 0; k < n; k++) {
 		draw_row(x + 20, ry, w - 40, rows[k]);
 		ry += ROW_H;
+		if (cf20_card && k == 0) {
+			/* Under the "启用 CF20 蓝牙手柄" switch: archived device + manual
+			 * Bluetooth connect (gray/disabled once connected) + delete archive. */
+			bool conn = cf20_panel_connected();
+			wchar_t last_w[64] = {0};
+			int arc = cf20_panel_archive_last(last_w, 64);
+			wchar_t arc_line[112];
+			if (arc > 0 && last_w[0] != L'\0') {
+				swprintf_s(arc_line, 112, L"已存档手柄（%d）：%ls", arc, last_w);
+			} else if (arc > 0) {
+				swprintf_s(arc_line, 112, L"已存档手柄（%d）", arc);
+			} else {
+				swprintf_s(arc_line, 112, L"暂无存档手柄，陌生手柄请点“蓝牙连接”");
+			}
+			float bh = 28.0f, by = ry + 8.0f;
+			text(arc_line, x + 20, by, w - 270, bh, g_f_small, C_DIM);
+			float del_x1 = x + w - 20.0f, del_x0 = del_x1 - 88.0f;
+			float con_x1 = del_x0 - 8.0f, con_x0 = con_x1 - 96.0f;
+			/* 蓝牙连接：未连接可点；连接成功后变灰且不注册点击区域 */
+			if (conn) {
+				g_brush->SetColor(D2D1::ColorF(0.13f, 0.14f, 0.17f));
+				g_rt->FillRoundedRectangle(
+				    D2D1::RoundedRect(D2D1::RectF(con_x0, by, con_x1, by + bh), 14, 14), g_brush);
+				text_center(L"已连接", con_x0, by, con_x1 - con_x0, bh, g_f_small, C_DIM);
+			} else {
+				g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
+				g_rt->FillRoundedRectangle(
+				    D2D1::RoundedRect(D2D1::RectF(con_x0, by, con_x1, by + bh), 14, 14), g_brush);
+				text_center(L"蓝牙连接", con_x0, by, con_x1 - con_x0, bh, g_f_small, C_TEXT);
+				add_hit(con_x0, by, con_x1, by + bh, A_CF20_CONNECT, 0);
+			}
+			/* 删除手柄：有存档才可点 */
+			if (arc > 0) {
+				g_brush->SetColor(D2D1::ColorF(0.32f, 0.18f, 0.18f));
+				g_rt->FillRoundedRectangle(
+				    D2D1::RoundedRect(D2D1::RectF(del_x0, by, del_x1, by + bh), 14, 14), g_brush);
+				text_center(L"删除手柄", del_x0, by, del_x1 - del_x0, bh, g_f_small, C_TEXT);
+				add_hit(del_x0, by, del_x1, by + bh, A_CF20_FORGET, 0);
+			} else {
+				g_brush->SetColor(D2D1::ColorF(0.13f, 0.14f, 0.17f));
+				g_rt->FillRoundedRectangle(
+				    D2D1::RoundedRect(D2D1::RectF(del_x0, by, del_x1, by + bh), 14, 14), g_brush);
+				text_center(L"删除手柄", del_x0, by, del_x1 - del_x0, bh, g_f_small, C_DIM);
+			}
+			ry += 48.0f;
+		}
 	}
 	return y + h + 14;
 }
@@ -2213,6 +3224,13 @@ draw_home(float x, float y, float w)
 	text_center(L"点亮眼镜", bx, by, 140, 34, g_f_body, C_TEXT);
 	add_hit(bx, by, bx + 140, by + 34, A_LIGHT, 0);
 
+	/* One click -> hwrx_selfcheck.txt. The first thing a support thread needs,
+	 * and the one thing a user will never assemble by hand. */
+	bx += 152;
+	card(bx, by, bx + 140, by + 34);
+	text_center(L"导出自检报告", bx, by, 140, 34, g_f_body, C_TEXT);
+	add_hit(bx, by, bx + 140, by + 34, A_SELFCHECK, 0);
+
 	y += h + 14;
 
 	/* 开发者选项：默认关；打开后显示纯调试项与「调试」页 */
@@ -2297,6 +3315,9 @@ draw_debug(float x, float y, float w)
 	float ny = draw_section_card(x, y, w, "compositor", L"合成器", P_DEBUG);
 	ny = draw_section_card(x, ny, w, "driver", L"驱动", P_DEBUG);
 	ny = draw_section_card(x, ny, w, "debug", L"调试开关", P_DEBUG);
+	/* 1225改进3 r3: the two pose timing switches live on the debug page, so
+	 * they only exist while developer options are on. */
+	ny = draw_section_card(x, ny, w, "render", L"位姿时间", P_DEBUG);
 	g_content_h = ny;
 }
 
@@ -2322,6 +3343,102 @@ draw_input(float x, float y, float w)
 {
 	float ny = draw_section_card(x, y, w, "input", L"手柄与射线", P_INPUT);
 	float rx = x + w - 20.0f;
+
+	/* CF20 蓝牙手柄（3DoF 固定位置）：设置卡 + 状态/回正卡 */
+	ny = draw_section_card(x, ny, w, "cf20", L"CF20 蓝牙手柄（3DoF，固定位置）", P_INPUT);
+	{
+		bool conn = cf20_panel_connected();
+		char prof_utf8[HWREXT_PROFILE_LEN] = {0};
+		cf20_panel_profile(prof_utf8, sizeof(prof_utf8));
+		wchar_t prof_w[HWREXT_PROFILE_LEN + 8] = L"未启动";
+		if (prof_utf8[0] != '\0') {
+			MultiByteToWideChar(CP_UTF8, 0, prof_utf8, -1, prof_w, (int)(sizeof(prof_w) / sizeof(prof_w[0])));
+		}
+		char list_utf8[HWREXT_PROFILE_LIST_LEN + 1] = {0};
+		uint32_t pcount = 0, preq = 0;
+		cf20_panel_profile_info(list_utf8, sizeof(list_utf8), &pcount, &preq);
+		wchar_t list_w[HWREXT_PROFILE_LIST_LEN + 1] = {0};
+		if (list_utf8[0] != '\0') {
+			MultiByteToWideChar(CP_UTF8, 0, list_utf8, -1, list_w, (int)(sizeof(list_w) / sizeof(list_w[0])));
+		}
+		wchar_t status[320];
+		if (pcount > 0) {
+			uint32_t cur = (preq < pcount) ? preq : 0;
+			swprintf_s(status, 320, L"状态：%ls（套件在位时仍优先用套件）  当前档案：%ls（%u/%u）",
+			           conn ? L"已连接" : L"未连接 / 未启动", prof_w, cur + 1, pcount);
+		} else {
+			swprintf_s(status, 320, L"状态：%ls（套件在位时仍优先用套件）  当前档案：%ls",
+			           conn ? L"已连接" : L"未连接 / 未启动", prof_w);
+		}
+		float h = 192.0f;
+		card(x, ny, x + w, ny + h);
+		text(status, x + 20, ny + 10, w - 240, 26, g_f_small, conn ? C_TEXT : C_DIM);
+		char devs[192] = {0};
+		cf20_panel_device_summary(devs, sizeof(devs));
+		wchar_t devs_w[200] = {0};
+		MultiByteToWideChar(CP_UTF8, 0, devs, -1, devs_w, (int)(sizeof(devs_w) / sizeof(devs_w[0])));
+		wchar_t dev_line[320];
+		swprintf_s(dev_line, 320, L"外接设备（共享内存）：%ls", devs_w);
+		text(dev_line, x + 20, ny + 38.0f, w - 40, 22.0f, g_f_small, C_DIM);
+		char kit_batt[128] = {0};
+		kit_panel_battery_summary(kit_batt, sizeof(kit_batt));
+		wchar_t kit_batt_w[140] = {0};
+		MultiByteToWideChar(CP_UTF8, 0, kit_batt, -1, kit_batt_w, 140);
+		wchar_t kit_line[240];
+		swprintf_s(kit_line, 240, L"6DoF 手柄电量：%ls", kit_batt_w);
+		text(kit_line, x + 20, ny + 60.0f, w - 40, 20.0f, g_f_small, C_DIM);
+
+		float bx1 = x + w - 20.0f, bx0 = bx1 - 88.0f, by0 = ny + 10.0f;
+		g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
+		g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, by0, bx1, by0 + 26.0f), 13, 13),
+		                           g_brush);
+		text_center(L"回正", bx0, by0, bx1 - bx0, 26.0f, g_f_small, C_TEXT);
+		add_hit(bx0, by0, bx1, by0 + 26.0f, A_CF20_RECENTER, 0);
+
+		if (pcount > 0) {
+			float nx1 = bx0 - 8.0f, nx0 = nx1 - 96.0f;
+			g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
+			g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(nx0, by0, nx1, by0 + 26.0f), 13, 13),
+			                           g_brush);
+			text_center(L"下一档案", nx0, by0, nx1 - nx0, 26.0f, g_f_small, C_TEXT);
+			add_hit(nx0, by0, nx1, by0 + 26.0f, A_CF20_PROFILE_NEXT, 0);
+		}
+
+		if (list_w[0] != '\0') {
+			wchar_t avail[260];
+			swprintf_s(avail, 260, L"可用档案：%ls", list_w);
+			text(avail, x + 20, ny + 82.0f, w - 40, 22.0f, g_f_small, C_DIM);
+		}
+		{
+			float by = ny + 108.0f, bh = 26.0f;
+			wchar_t role_lbl[40];
+			swprintf_s(role_lbl, 40, L"左右手：%ls",
+			           cf20_panel_role() == HWREXT_ROLE_LEFT ? L"左手" : L"右手");
+			g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
+			struct {
+				const wchar_t *label;
+				float bx0, bx1;
+				int act;
+			} btns[4] = {
+			    {role_lbl, x + 20.0f, x + 150.0f, A_CF20_ROLE_TOGGLE},
+			    {L"打开档案目录", x + 162.0f, x + 302.0f, A_CF20_PROFILES_OPEN},
+			    {L"新建（复制当前）", x + 314.0f, x + 484.0f, A_CF20_PROFILE_NEW},
+			    {L"删除当前", x + 496.0f, x + 606.0f, A_CF20_PROFILE_DELETE},
+			};
+			for (int bi = 0; bi < 4; bi++) {
+				g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
+				g_rt->FillRoundedRectangle(
+				    D2D1::RoundedRect(D2D1::RectF(btns[bi].bx0, by, btns[bi].bx1, by + bh), 13, 13), g_brush);
+				text_center(btns[bi].label, btns[bi].bx0, by, btns[bi].bx1 - btns[bi].bx0, bh,
+				            g_f_small, C_TEXT);
+				add_hit(btns[bi].bx0, by, btns[bi].bx1, by + bh, btns[bi].act, 0);
+			}
+		}
+		text(L"按键与轴向由设备档案决定（tools/fusion/profiles/*.json）；点“下一档案”或在上方设置卡改序号，保存即生效。"
+		     L"默认右手固定位置（右 0.16 / 下 0.15 / 前 0.35 m），启用开关重启运行时生效。",
+		     x + 20, ny + 142.0f, w - 40, 40.0f, g_f_small, C_DIM);
+		ny += h + 14.0f;
+	}
 
 	/* 手柄模式：Touch / Generic，点击即生效（不用保存），只能在控制中心配置 */
 	{
@@ -2393,9 +3510,190 @@ draw_desktop(float x, float y, float w)
 	ny = draw_section_card(x, ny, w, "desktop", L"模式二：固定在空间中某个位置", P_DPAGE_SPACE);
 	ny = draw_section_card(x, ny, w, "desktop", L"桌面性能选项", P_DPAGE_PERF);
 	ny = draw_section_card(x, ny, w, "desktop", L"桌面画面", P_DPAGE_SHARED);
+	/* 仅开发者选项打开时才有行：draw_section_card 在 dev 关闭时整卡不画 */
+	ny = draw_section_card(x, ny, w, "compositor", L"开发者选项", P_DPAGE_DEV);
 	text(L"保存后 0.5 秒内生效，不用重启运行时；当前模式以外的设置会变暗并失效。",
 	     x + 16, ny + 2, w - 32, 22, g_f_small, C_DIM);
 	g_content_h = ny + 30;
+}
+
+static void mark_edited(int idx);
+
+static const int k_prev_presets[3][4][2] = {
+    {{640, 360}, {960, 540}, {1280, 720}, {1600, 900}},
+    {{640, 480}, {800, 600}, {1024, 768}, {1600, 1200}},
+    {{800, 800}, {1200, 1200}, {1600, 1600}, {0, 0}},
+};
+static const int k_prev_preset_n[3] = {4, 4, 3};
+
+static void
+preview_snap_resolution(int aspect, int default_idx)
+{
+	int ai = set_index("preview", "aspect");
+	int wi = set_index("preview", "width");
+	int hi = set_index("preview", "height");
+	if (ai < 0 || wi < 0 || hi < 0) {
+		return;
+	}
+	if (aspect < 0 || aspect > 2) {
+		aspect = 0;
+	}
+	int n = k_prev_preset_n[aspect];
+	int k = default_idx;
+	if (k < 0 || k >= n) {
+		k = 1;
+		if (k >= n) {
+			k = n - 1;
+		}
+	}
+	set_num(wi, (float)k_prev_presets[aspect][k][0]);
+	set_num(hi, (float)k_prev_presets[aspect][k][1]);
+	mark_edited(wi);
+	mark_edited(hi);
+	(void)ai;
+}
+
+static void
+draw_preview(float x, float y, float w)
+{
+	float h = 46.0f + 5 * ROW_H + 64.0f;
+	card(x, y, x + w, y + h);
+	text(L"桌面预览窗（合成器内，右眼平面画面）", x + 20, y + 10, w - 40, 24, g_f_small, C_DIM);
+
+	float ry = y + 42.0f;
+	int en = set_index("preview", "enabled");
+	int asp = set_index("preview", "aspect");
+	int wi = set_index("preview", "width");
+	int hi = set_index("preview", "height");
+	int fps = set_index("preview", "fps");
+	if (en >= 0) {
+		draw_row(x + 20, ry, w - 40, en);
+	}
+	ry += ROW_H;
+	{
+		text(L"重置预览窗", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body, C_TEXT);
+		float bx0 = x + w - 20 - 132.0f;
+		float bx1 = x + w - 20;
+		card(bx0, ry + 4, bx1, ry + ROW_H - 4);
+		text_center(L"恢复显示", bx0, ry + 6, 132.0f, ROW_H - 8, g_f_body, C_TEXT);
+		add_hit(bx0, ry + 4, bx1, ry + ROW_H - 4, A_PREV_RESET, 0);
+	}
+	ry += ROW_H;
+	if (asp >= 0) {
+		draw_row(x + 20, ry, w - 40, asp);
+	}
+	ry += ROW_H;
+	if (wi >= 0 && hi >= 0) {
+		add_hit(x + 20, ry, x + w - 20, ry + ROW_H, A_NONE, wi);
+		text(L"预览分辨率（随比例联动）", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body, C_TEXT);
+		wchar_t buf[64];
+		swprintf_s(buf, 64, L"\x2039  %d \x00D7 %d  \x203A", (int)(val_num(wi) + 0.5f), (int)(val_num(hi) + 0.5f));
+		text_center(buf, x + w - 20 - 200, ry, 200, ROW_H, g_f_body, C_TEXT);
+		add_hit(x + w - 20 - 200, ry, x + w - 20 - 130, ry + ROW_H, A_PREV_RES_DEC, 0);
+		add_hit(x + w - 20 - 70, ry, x + w - 20 - 4, ry + ROW_H, A_PREV_RES_INC, 0);
+	}
+	ry += ROW_H;
+	if (fps >= 0) {
+		draw_row(x + 20, ry, w - 40, fps);
+	}
+	text(L"比例支持 16:9 / 4:3 / 1:1，画面按比例从右眼画面中心裁剪；分辨率档随比例联动，上限 1600 宽。"
+	     L"窗口不抢焦点，仅在 OpenXR 应用运行（VR 会话）时显示，桌面空闲时自动隐藏；默认贴主屏左边。"
+	     L"可在 VR 中途打开/关闭，保存后 0.5 秒内热生效；关闭窗口只隐藏，不会中断画面输出。",
+	     x + 20, y + 42.0f + 5 * ROW_H + 4.0f, w - 40, 56.0f, g_f_small, C_DIM);
+	g_content_h = y + h + 14.0f;
+}
+
+static void
+draw_layers(float x, float y, float w)
+{
+	struct HwrxLayerList list;
+	hwrx_layers_scan(&list);
+	struct HwrxAppRule rules[HL_MAX_RULES];
+	int nrule = hwrx_layer_list_app_rules(rules, HL_MAX_RULES);
+	float rows = (float)(list.count > 0 ? list.count : 1);
+	float rules_h = 36.0f + (nrule > 0 ? nrule * 28.0f : 26.0f) + 96.0f;
+	float h = 108.0f + rows * 88.0f + rules_h;
+	card(x, y, x + w, y + h);
+	text(L"OpenXR API Layer 管理器（点一行切换全局启用；右侧“加应用”配置按应用规则）", x + 20, y + 10, w - 40, 24,
+	     g_f_small, C_DIM);
+
+	float ry = y + 44.0f;
+	if (list.count == 0) {
+		text(L"未发现任何已注册或显式路径中的 API Layer。安装外部层软件（如 OpenXR Toolkit）后点“刷新”或重新打开本页。",
+		     x + 20, ry + 8, w - 40, ROW_H, g_f_body, C_DIM);
+		ry += 88.0f;
+	}
+	for (int i = 0; i < list.count; i++) {
+		struct HwrxLayerInfo *li = &list.items[i];
+		add_hit(x + 12, ry, x + w - 12, ry + 82.0f, A_LAYER_TOGGLE, i);
+		fill(x + 12, ry, x + w - 12, ry + 82.0f, D2D1::ColorF(0.085f, 0.095f, 0.120f));
+		wchar_t wb[512];
+		widen(li->name[0] ? li->name : "(unnamed)", wb, 240);
+		wchar_t line[768];
+		swprintf_s(line, 768, L"%ls  %ls   [%ls]%ls", li->enabled ? L"\x25A0" : L"\x25A1", wb,
+		           li->implicit ? L"隐式" : L"显式", li->registered ? L"" : L" (仅环境路径)");
+		text(line, x + 24, ry + 4, w - 180, 24, g_f_body, li->enabled ? C_GOOD : C_TEXT);
+		widen(li->status, wb, 240);
+		text(wb, x + 24, ry + 26, w - 180, 20, g_f_small, li->compatible ? C_GOOD : C_WARN);
+		if (li->exts[0] != '\0') {
+			wchar_t ex[768];
+			widen(li->exts, wb, 400);
+			swprintf_s(ex, 768, L"声明扩展: %ls", wb);
+			text(ex, x + 24, ry + 44, w - 180, 18, g_f_small, C_DIM);
+		} else {
+			text(L"声明扩展: 无", x + 24, ry + 44, w - 180, 18, g_f_small, C_DIM);
+		}
+		widen(li->manifest, wb, 240);
+		text(wb, x + 24, ry + 62, w - 180, 18, g_f_small, C_DIM);
+		float bx = x + w - 138.0f;
+		card(bx, ry + 10, bx + 114.0f, ry + 38.0f);
+		text_center(L"加应用…", bx, ry + 13, 114, 24, g_f_small,
+		            li->compatible ? C_TEXT : C_DIM);
+		if (li->compatible) {
+			add_hit(bx, ry + 10, bx + 114.0f, ry + 38.0f, A_LAYER_ADD_APP, i);
+		}
+		ry += 88.0f;
+	}
+
+	/* Per-application rules currently stored in hwrx.layers.txt. */
+	ry += 8.0f;
+	text(L"按应用规则（用 hwrx-layer.exe --run 游戏.exe 启动时按 exe 名生效；点规则切换启用/禁用）",
+	     x + 20, ry, w - 40, 22, g_f_small, C_DIM);
+	ry += 28.0f;
+	if (nrule == 0) {
+		text(L"暂无按应用规则。", x + 24, ry, w - 48, 22, g_f_small, C_DIM);
+		ry += 26.0f;
+	} else {
+		for (int i = 0; i < nrule; i++) {
+			wchar_t we[256], wl[256], line[768];
+			widen(rules[i].exe, we, 128);
+			widen(rules[i].layer, wl, 128);
+			swprintf_s(line, 768, L"%ls  →  %ls   [%ls]", we, wl,
+			           rules[i].enable ? L"启用" : L"禁用");
+			add_hit(x + 16, ry, x + w - 132, ry + 24.0f, A_LAYER_RULE_TOGGLE, i);
+			fill(x + 16, ry, x + w - 132, ry + 24.0f, D2D1::ColorF(0.085f, 0.095f, 0.120f));
+			text(line, x + 24, ry + 1, w - 180, 22, g_f_small,
+			     rules[i].enable ? C_GOOD : C_WARN);
+			float dx = x + w - 124.0f;
+			card(dx, ry, dx + 100.0f, ry + 24.0f);
+			text_center(L"删除", dx, ry + 1, 100, 20, g_f_small, C_TEXT);
+			add_hit(dx, ry, dx + 100.0f, ry + 24.0f, A_LAYER_RULE_DELETE, i);
+			ry += 28.0f;
+		}
+	}
+
+	ry += 8.0f;
+	card(x + 20, ry, x + 220, ry + 32);
+	text_center(L"全部关闭（恢复默认）", x + 20, ry + 3, 200, 28, g_f_small, C_TEXT);
+	add_hit(x + 20, ry, x + 220, ry + 32, A_LAYER_DISABLE_ALL, 0);
+	card(x + 232, ry, x + 392, ry + 32);
+	text_center(L"清空按应用规则", x + 232, ry + 3, 160, 28, g_f_small, C_TEXT);
+	add_hit(x + 232, ry, x + 392, ry + 32, A_LAYER_RULES_CLEAR, 0);
+	text(L"说明：默认全部关闭；隐式层写 Khronos 注册表（HKLM 项点击时会自动申请管理员权限），显式层写 HKCU 或通过启动器注入 "
+	     L"XR_API_LAYER_PATH / XR_ENABLE_API_LAYERS。按应用规则可用上方“加应用…”，再用 hwrx-layer.exe --run 游戏.exe 启动；"
+	     L"已运行的应用需重启才装配层。",
+	     x + 408, ry - 2, w - 428, 72.0f, g_f_small, C_DIM);
+	g_content_h = y + h + 14.0f;
 }
 
 static void
@@ -2493,11 +3791,21 @@ paint(HWND hwnd)
 		draw_area(x, y, w);
 	} else if (g_page == P_DESKTOP) {
 		draw_desktop(x, y, w);
+	} else if (g_page == P_PREVIEW) {
+		draw_preview(x, y, w);
+	} else if (g_page == P_LAYERS) {
+		draw_layers(x, y, w);
 	} else if (g_page == P_CALIB) {
 		draw_calib(x, y, w);
 	} else if (g_page == P_DEBUG) {
 		draw_debug(x, y, w);
 	}
+
+	/* Each page sets g_content_h from its scrolled y (top - g_scroll). Fold the
+	 * scroll back in so g_content_h is the true content height: otherwise the
+	 * wheel limit (g_content_h - viewport) shrinks as you scroll and long
+	 * pages, like the desktop page, can never reach their last card. */
+	g_content_h += g_scroll;
 
 	/* scroll indicator: a thin track on the right edge, drawn only when the
 	 * page actually overflows the viewport. */
@@ -2651,7 +3959,7 @@ apply_action(int act, int idx)
 			const char *val;
 		} def[] = {
 		    {"brightness", "50"},     {"distance_pct", "50"},  {"height_pct", "50"},
-		    {"curvature_deg", "0"},   {"render_opt", "true"},  {"distort", "true"},      {"enlarge", "1.60"},      {"ss", "2.5"},  {"lock_view", "false"},
+		    {"curvature_deg", "0"},   {"render_opt", "true"},  {"distort", "true"},      {"enlarge", "1.60"},      {"ss", "2.0"},  {"lock_view", "false"},
 		    {"multiscreen", "false"}, {"distance_m", "1.30"},  {"width_m", "1.80"},
 		    {"opacity", "1.00"},      {"follow", "true"},      {"free", "true"},      {"deadzone_deg", "6"},
 		    {"hold_deg", "2"},        {"tau_s", "1.00"},       {"max_speed_deg", "100"},
@@ -2714,6 +4022,11 @@ apply_action(int act, int idx)
 			set_num(idx, v);
 		}
 		mark_edited(idx);
+		if (strcmp(s->section, "preview") == 0 && strcmp(s->key, "aspect") == 0) {
+			int na = enum_index("preview", "aspect");
+			static const int def_idx[3] = {1, 2, 1};
+			preview_snap_resolution(na, def_idx[na >= 0 && na < 3 ? na : 0]);
+		}
 		if (strcmp(s->section, "desktop") == 0 && strcmp(s->key, "mode") == 0) {
 			int nm = desktop_mode_index();
 			if (nm != 0) {
@@ -2737,6 +4050,147 @@ apply_action(int act, int idx)
 	case A_SAVE:
 		save_all();
 		break;
+
+	case A_LAYER_TOGGLE: {
+		struct HwrxLayerList list;
+		hwrx_layers_scan(&list);
+		if (idx < 0 || idx >= list.count) {
+			break;
+		}
+		struct HwrxLayerInfo *li = &list.items[idx];
+		char msg[256];
+		int want = !li->enabled;
+		int rc = hwrx_layer_set_enabled(li->name, want, msg, sizeof(msg));
+		if (rc != 0 && strstr(msg, "administrator") != NULL) {
+			rc = hwrx_layer_elevated_action(want ? "--enable" : "--disable", li->name, msg, sizeof(msg));
+		}
+		wchar_t wm[256];
+		widen(msg, wm, 256);
+		say(wm);
+		(void)rc;
+		break;
+	}
+
+	case A_LAYER_DISABLE_ALL: {
+		char msg[256];
+		int rc = hwrx_layer_disable_all(msg, sizeof(msg));
+		if (rc != 0 && strstr(msg, "administrator") != NULL) {
+			rc = hwrx_layer_elevated_action("--disable-all", "", msg, sizeof(msg));
+		}
+		wchar_t wm[256];
+		widen(msg, wm, 256);
+		say(wm);
+		(void)rc;
+		break;
+	}
+
+	case A_LAYER_ADD_APP: {
+		struct HwrxLayerList list;
+		hwrx_layers_scan(&list);
+		if (idx < 0 || idx >= list.count) {
+			break;
+		}
+		struct HwrxLayerInfo *li = &list.items[idx];
+		if (!li->compatible) {
+			say(L"该层不兼容，不能添加启用规则");
+			break;
+		}
+		wchar_t file[1024];
+		file[0] = L'\0';
+		OPENFILENAMEW ofn;
+		memset(&ofn, 0, sizeof(ofn));
+		ofn.lStructSize = sizeof(ofn);
+		ofn.hwndOwner = GetActiveWindow();
+		ofn.lpstrFilter = L"可执行文件 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0";
+		ofn.lpstrFile = file;
+		ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+		ofn.lpstrTitle = L"选择要应用此层规则的游戏 exe";
+		ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if (!GetOpenFileNameW(&ofn)) {
+			break;
+		}
+		char path_u8[1024];
+		path_u8[0] = '\0';
+		WideCharToMultiByte(CP_UTF8, 0, file, -1, path_u8, sizeof(path_u8), NULL, NULL);
+		int rc = hwrx_layer_set_app_rule(path_u8, li->name, 1);
+		say(rc == 0 ? L"已添加按应用规则（默认启用，可点击规则切换）" : L"添加按应用规则失败");
+		break;
+	}
+
+	case A_LAYER_RULE_TOGGLE: {
+		struct HwrxAppRule rules[HL_MAX_RULES];
+		int n = hwrx_layer_list_app_rules(rules, HL_MAX_RULES);
+		if (idx < 0 || idx >= n) {
+			break;
+		}
+		int rc = hwrx_layer_set_app_rule(rules[idx].exe, rules[idx].layer, !rules[idx].enable);
+		say(rc == 0 ? L"按应用规则已切换" : L"规则保存失败");
+		break;
+	}
+
+	case A_LAYER_RULE_DELETE: {
+		struct HwrxAppRule rules[HL_MAX_RULES];
+		int n = hwrx_layer_list_app_rules(rules, HL_MAX_RULES);
+		if (idx < 0 || idx >= n) {
+			break;
+		}
+		int rc = hwrx_layer_delete_app_rule(rules[idx].exe, rules[idx].layer);
+		say(rc == 0 ? L"按应用规则已删除" : L"规则删除失败");
+		break;
+	}
+
+	case A_LAYER_RULES_CLEAR: {
+		int rc = hwrx_layer_clear_app_rules();
+		say(rc == 0 ? L"已清空按应用规则" : L"清空规则失败");
+		break;
+	}
+
+	case A_PREV_RESET: {
+		int pe = set_index("preview", "enabled");
+		if (pe >= 0 && !val_bool(pe)) {
+			snprintf(g_val[pe], sizeof(g_val[pe]), "true");
+			mark_edited(pe);
+		}
+		int prev = state_read_int("preview_reset", 0);
+		unsigned long long token = GetTickCount64() / 1000ULL;
+		if ((unsigned long long)prev >= token) {
+			token = (unsigned long long)prev + 1;
+		}
+		g_preview_reset_stamp = token;
+		desktop_state_write();
+		say(L"已重置预览窗（眼镜里恢复显示并回到左边缘）");
+		break;
+	}
+
+	case A_PREV_RES_DEC:
+	case A_PREV_RES_INC: {
+		int ai = enum_index("preview", "aspect");
+		if (ai < 0 || ai > 2) {
+			ai = 0;
+		}
+		int wi = set_index("preview", "width");
+		int hi = set_index("preview", "height");
+		if (wi < 0 || hi < 0) {
+			break;
+		}
+		int n = k_prev_preset_n[ai];
+		int curw = (int)(val_num(wi) + 0.5f);
+		int cur = 0;
+		int bestd = 1 << 30;
+		for (int i = 0; i < n; i++) {
+			int d = abs(k_prev_presets[ai][i][0] - curw);
+			if (d < bestd) {
+				bestd = d;
+				cur = i;
+			}
+		}
+		cur = (cur + (act == A_PREV_RES_INC ? 1 : -1) + n) % n;
+		set_num(wi, (float)k_prev_presets[ai][cur][0]);
+		set_num(hi, (float)k_prev_presets[ai][cur][1]);
+		mark_edited(wi);
+		mark_edited(hi);
+		break;
+	}
 
 	case A_REVERT:
 		config_load();
@@ -2797,6 +4251,28 @@ apply_action(int act, int idx)
 		panel_light();
 		say(L"正在点亮眼镜，最多 60 秒；没亮就拔插一次 USB-C");
 		break;
+
+	case A_SELFCHECK: {
+		if (g_selfcheck_exe[0] == 0) {
+			say(L"找不到 hwrx-selfcheck.exe，无法生成自检报告");
+			break;
+		}
+		wchar_t cmd[768];
+		swprintf_s(cmd, _countof(cmd), L"\"%ls\"", g_selfcheck_exe);
+		STARTUPINFOW si2;
+		PROCESS_INFORMATION pi2;
+		ZeroMemory(&si2, sizeof(si2));
+		si2.cb = sizeof(si2);
+		ZeroMemory(&pi2, sizeof(pi2));
+		if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si2, &pi2)) {
+			CloseHandle(pi2.hThread);
+			CloseHandle(pi2.hProcess);
+			say(L"已生成 hwrx_selfcheck.txt（安装目录下），可直接贴到 issue");
+		} else {
+			say(L"自检工具启动失败，检查一下安装目录是否被安全软件拦住");
+		}
+		break;
+	}
 
 	case A_APPLY_FACTORY: {
 		int i = 0;
@@ -2903,6 +4379,216 @@ apply_action(int act, int idx)
 		ctrl_panel_persist_btnmap();
 		ctrl_panel_send(HWRX_CMD_SET_BUTTON, 0.0f, -1, 0);
 		say(L"按键映射已恢复默认");
+		break;
+
+	case A_CF20_ROLE_TOGGLE: {
+		char dir[MAX_PATH];
+		if (!fusion_profiles_dir(dir, sizeof(dir))) {
+			say(L"未找到 tools\\fusion\\profiles 目录");
+			break;
+		}
+		char files[PANEL_MAX_PROFILES][MAX_PATH];
+		int n = fusion_profile_files(dir, files, PANEL_MAX_PROFILES);
+		if (n <= 0) {
+			say(L"没有可切换的 CF20 档案");
+			break;
+		}
+		int cur = cf20_panel_current_index(n);
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s\\%s", dir, files[cur]);
+		bool now_left = false;
+		if (!profile_flip_role(path, &now_left)) {
+			say(L"无法修改当前档案的左右手角色");
+			break;
+		}
+		fusion_profiles_touch_reload(dir);
+		wchar_t msg[128];
+		swprintf_s(msg, 128, L"CF20 已切换为%ls（扳机/握持同步切换，位置偏移请按需调整）",
+		           now_left ? L"左手" : L"右手");
+		say(msg);
+		break;
+	}
+
+	case A_CF20_PROFILE_NEXT: {
+		char list_utf8[HWREXT_PROFILE_LIST_LEN + 1] = {0};
+		uint32_t pc = 0, req = 0;
+		int ip = setting_index_of("cf20", "profile");
+		if (cf20_panel_profile_info(list_utf8, sizeof(list_utf8), &pc, &req) && pc > 0 && ip >= 0) {
+			uint32_t cur = (req < pc) ? req : 0;
+			uint32_t next = (cur + 1u) % pc;
+			set_num(ip, (float)next);
+			save_all();
+			cf20_panel_push_offsets();
+			wchar_t msg[96];
+			swprintf_s(msg, 96, L"已切换 CF20 档案 %u/%u", next + 1u, pc);
+			say(msg);
+		} else {
+			say(L"CF20 调度器未运行或未发现档案，无法切换");
+		}
+		break;
+	}
+
+	case A_CF20_PROFILES_OPEN: {
+		char dir[MAX_PATH];
+		if (!fusion_profiles_dir(dir, sizeof(dir))) {
+			say(L"未找到 tools\\fusion\\profiles 目录");
+			break;
+		}
+		char files[PANEL_MAX_PROFILES][MAX_PATH];
+		int n = fusion_profile_files(dir, files, PANEL_MAX_PROFILES);
+		int cur = cf20_panel_current_index(n);
+		wchar_t dirw[MAX_PATH], filew[MAX_PATH], args[MAX_PATH * 3];
+		MultiByteToWideChar(CP_UTF8, 0, dir, -1, dirw, MAX_PATH);
+		if (n > 0) {
+			MultiByteToWideChar(CP_UTF8, 0, files[cur], -1, filew, MAX_PATH);
+			swprintf_s(args, MAX_PATH * 3, L"/select,\"%ls\\%ls\"", dirw, filew);
+		} else {
+			swprintf_s(args, MAX_PATH * 3, L"\"%ls\"", dirw);
+		}
+		ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+		say(L"已在资源管理器中打开当前档案");
+		break;
+	}
+
+	case A_CF20_PROFILE_NEW: {
+		char dir[MAX_PATH];
+		if (!fusion_profiles_dir(dir, sizeof(dir))) {
+			say(L"未找到 tools\\fusion\\profiles 目录");
+			break;
+		}
+		char files[PANEL_MAX_PROFILES][MAX_PATH];
+		int n = fusion_profile_files(dir, files, PANEL_MAX_PROFILES);
+		if (n <= 0) {
+			say(L"没有可复制的 CF20 档案");
+			break;
+		}
+		int cur = cf20_panel_current_index(n);
+		char src[MAX_PATH], dst[MAX_PATH], base[64], fname[80];
+		snprintf(src, sizeof(src), "%s\\%s", dir, files[cur]);
+		int pick = 1;
+		for (; pick < 1000; pick++) {
+			snprintf(base, sizeof(base), "custom-%d", pick);
+			snprintf(fname, sizeof(fname), "%s.json", base);
+			snprintf(dst, sizeof(dst), "%s\\%s", dir, fname);
+			if (GetFileAttributesA(dst) == INVALID_FILE_ATTRIBUTES) {
+				break;
+			}
+		}
+		if (pick >= 1000 || !copy_profile_renamed(src, dst, base)) {
+			say(L"新建档案失败：无法写入 profiles 目录");
+			break;
+		}
+		fusion_profiles_touch_reload(dir);
+		Sleep(150); /* let hwrx-fusion rescan before we select the new entry */
+		char files2[PANEL_MAX_PROFILES][MAX_PATH];
+		int n2 = fusion_profile_files(dir, files2, PANEL_MAX_PROFILES);
+		int newidx = 0;
+		for (int i = 0; i < n2; i++) {
+			if (_stricmp(files2[i], fname) == 0) {
+				newidx = i;
+				break;
+			}
+		}
+		int ip = setting_index_of("cf20", "profile");
+		if (ip >= 0) {
+			set_num(ip, (float)newidx);
+			mark_edited(ip);
+		}
+		save_all();
+		cf20_panel_push_offsets();
+		wchar_t msg[160];
+		swprintf_s(msg, 160, L"已新建并切换到档案 %hs（已保存）", fname);
+		say(msg);
+		break;
+	}
+
+	case A_CF20_PROFILE_DELETE: {
+		char dir[MAX_PATH];
+		if (!fusion_profiles_dir(dir, sizeof(dir))) {
+			say(L"未找到 tools\\fusion\\profiles 目录");
+			break;
+		}
+		char files[PANEL_MAX_PROFILES][MAX_PATH];
+		int n = fusion_profile_files(dir, files, PANEL_MAX_PROFILES);
+		if (n <= 1) {
+			say(L"至少保留一个 CF20 档案，不能删除");
+			break;
+		}
+		int cur = cf20_panel_current_index(n);
+		if (_stricmp(files[cur], "cf20-default.json") == 0) {
+			say(L"默认档案 cf20-default.json 不可删除");
+			break;
+		}
+		wchar_t filew[MAX_PATH], msg[256];
+		MultiByteToWideChar(CP_UTF8, 0, files[cur], -1, filew, MAX_PATH);
+		swprintf_s(msg, 256, L"删除当前 CF20 档案“%ls”？\n删除后会切回默认档案，操作不可撤销。", filew);
+		if (MessageBoxW(GetForegroundWindow(), msg, L"HUAWEI XR 控制中心", MB_YESNO | MB_ICONWARNING) != IDYES) {
+			break;
+		}
+		char full[MAX_PATH];
+		snprintf(full, sizeof(full), "%s\\%s", dir, files[cur]);
+		if (!DeleteFileA(full)) {
+			say(L"删除档案失败（文件可能被占用）");
+			break;
+		}
+		fusion_profiles_touch_reload(dir);
+		Sleep(150);
+		int ip = setting_index_of("cf20", "profile");
+		if (ip >= 0) {
+			set_num(ip, 0.0f);
+			mark_edited(ip);
+		}
+		save_all();
+		cf20_panel_push_offsets();
+		say(L"已删除当前档案并切回默认档案");
+		break;
+	}
+
+	case A_CF20_CONNECT:
+		if (cf20_panel_connected()) {
+			say(L"CF20 已连接，无需重复连接");
+		} else if (cf20_panel_request_connect()) {
+			say(L"已请求连接 CF20：正在搜索蓝牙手柄，请保持手柄开机");
+		} else {
+			say(L"CF20 调度器未运行（先启用开关并重启运行时）");
+		}
+		break;
+
+	case A_CF20_FORGET: {
+		wchar_t nm[64] = {0};
+		int arc = cf20_panel_archive_last(nm, 64);
+		if (arc <= 0) {
+			say(L"没有已存档的手柄可删除");
+			break;
+		}
+		wchar_t msg[256];
+		if (cf20_panel_connected()) {
+			swprintf_s(msg, 256, L"删除已存档手柄“%ls”并断开当前连接？\n删除后再次使用需重新点“蓝牙连接”建档。", nm);
+		} else {
+			swprintf_s(msg, 256, L"删除已存档手柄“%ls”？\n删除后再次使用需重新点“蓝牙连接”建档。", nm);
+		}
+		if (MessageBoxW(GetForegroundWindow(), msg, L"HUAWEI XR 控制中心", MB_YESNO | MB_ICONWARNING) != IDYES) {
+			break;
+		}
+		if (cf20_panel_request_forget()) {
+			say(nm[0] != L'\0' ? L"已请求删除手柄存档并断开连接" : L"已请求删除手柄存档");
+		} else {
+			char path[512] = {0};
+			if (cf20_panel_archive_path(path, sizeof(path)) && DeleteFileA(path)) {
+				say(L"已删除存档手柄（调度器未运行）");
+			} else {
+				say(L"删除存档失败：调度器未运行且无法删除存档文件");
+			}
+		}
+		break;
+	}
+
+	case A_CF20_RECENTER:
+		if (cf20_panel_recenter()) {
+			say(L"已请求 CF20 回正（当前朝向记为前方）");
+		} else {
+			say(L"CF20 未连接或未启动（先在输入页启用并重启运行时）");
+		}
 		break;
 
 	default:
@@ -3065,7 +4751,11 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	create_resources();
 	ensure_desktop_section();
 	ensure_desktop_keys();
+	ensure_render_pose_keys();
 	ensure_developer_section();
+	ensure_cf20_section();
+	ensure_preview_section();
+	ensure_compositor_taskbar_key();
 	config_load();
 	ctrl_panel_load();
 	desktop_state_write();

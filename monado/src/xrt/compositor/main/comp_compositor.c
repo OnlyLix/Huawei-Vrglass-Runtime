@@ -72,6 +72,8 @@
 #ifdef XRT_FEATURE_WINDOW_PEEK
 #include "main/comp_window_peek.h"
 #endif
+#include "main/comp_desktop_preview.h"
+#include "main/comp_gamewin.h"
 
 #include "multi/comp_multi_interface.h"
 
@@ -197,6 +199,8 @@ compositor_session_cleanup(struct comp_compositor *c)
 		COMP_INFO(c, "TEARDOWN end_session: renderer destroy start");
 		comp_renderer_destroy(&c->r);
 		COMP_INFO(c, "TEARDOWN end_session: renderer gone");
+		comp_gamewin_destroy(&c->gamewin);
+		comp_desktop_preview_destroy(&c->preview);
 #ifdef XRT_FEATURE_WINDOW_PEEK
 		comp_window_peek_destroy(&c->peek);
 #endif
@@ -681,6 +685,8 @@ compositor_destroy(struct xrt_compositor *xc)
 	COMP_INFO(c, "TEARDOWN destroy: renderer destroy start");
 	comp_renderer_destroy(&c->r);
 	COMP_INFO(c, "TEARDOWN destroy: renderer done");
+	comp_gamewin_destroy(&c->gamewin);
+	comp_desktop_preview_destroy(&c->preview);
 
 #ifdef XRT_FEATURE_WINDOW_PEEK
 	comp_window_peek_destroy(&c->peek);
@@ -1364,6 +1370,11 @@ compositor_init_renderer(struct comp_compositor *c)
 #else
 	c->peek = NULL;
 #endif
+
+	// In-compositor desktop preview window (right eye projection texture) and
+	// foreground game window shrinker. Both default off unless configured.
+	c->preview = comp_desktop_preview_create(c);
+	c->gamewin = comp_gamewin_create(c);
 
 	return c->r != NULL;
 }

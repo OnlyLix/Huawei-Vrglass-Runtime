@@ -2,6 +2,7 @@
 // Loads driver_huaweiVR.dll and lets it run on its own, logging every interface
 // it asks for and every pose it reports.
 #include <windows.h>
+#include <mmsystem.h>          // 1225-opt3 C1-a: timeBeginPeriod (needs mmsystem.h after windows.h)
 #include <objbase.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -710,11 +711,119 @@ resolve_hmd_dll(char* out, size_t cap)
     return false;
 }
 
+// ===== 1225-opt3 r2 - D0/D3/D4: posehost profiling, priority, probe gate =====
+// D0: per-stage timing (RunFrame / GetPose / shm_publish) and loop cadence,
+//     written to a csv only when HWRX_PROFILE_OUT names a file (default off).
+// D3: raise the poll thread to ABOVE_NORMAL (HWRX_POSEHOST_PRIO=0 disables),
+//     optional core pin via HWRX_POSEHOST_CORE=<n>.
+// D4: the periodic POSE / "pose invalid" lines stay behind HWRX_DIAG_RAW=1.
+static bool
+hwrx_diag_raw_h(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        char b[8] = {0};
+        size_t l = 0;
+        cached = (getenv_s(&l, b, sizeof(b), "HWRX_DIAG_RAW") == 0 && l > 0 && atoi(b) != 0) ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+static int
+cmp_dbl(const void* a, const void* b)
+{
+    double x = *(const double*)a, y = *(const double*)b;
+    return (x > y) - (x < y);
+}
+
+#define HWRX_PROF_N 1000
+struct hwrx_prof
+{
+    FILE* fp;
+    int n;
+    double rf_us[HWRX_PROF_N]; // RunFrame, microseconds
+    double lp_ms[HWRX_PROF_N]; // loop-to-loop interval, milliseconds
+    double rf_sum, gp_sum, pb_sum, lp_sum, rf_max;
+    ULONGLONG t0_ms;
+    ULONGLONG cpu0; // process kernel+user time, 100 ns units
+};
+
+static ULONGLONG
+proc_cpu_100ns(void)
+{
+    FILETIME ct, et, kt, ut;
+    if (!GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)) return 0;
+    return (((ULONGLONG)kt.dwHighDateTime << 32) | kt.dwLowDateTime) +
+           (((ULONGLONG)ut.dwHighDateTime << 32) | ut.dwLowDateTime);
+}
+
+static void
+prof_flush(struct hwrx_prof* p)
+{
+    if (p == NULL || p->fp == NULL || p->n <= 0) return;
+    double rf[HWRX_PROF_N], lp[HWRX_PROF_N];
+    int n = p->n;
+    memcpy(rf, p->rf_us, sizeof(double) * (size_t)n);
+    memcpy(lp, p->lp_ms, sizeof(double) * (size_t)n);
+    qsort(rf, (size_t)n, sizeof(double), cmp_dbl);
+    qsort(lp, (size_t)n, sizeof(double), cmp_dbl);
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG cpu = proc_cpu_100ns();
+    double wall_ms = (double)(now - p->t0_ms);
+    double cpu_ms = (double)(cpu - p->cpu0) / 10000.0;
+    int i99 = (int)(n * 0.99);
+    if (i99 >= n) i99 = n - 1;
+    fprintf(p->fp, "%.0f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.3f,%.3f,%.2f\n", wall_ms, n,
+            p->rf_sum / n, rf[i99], p->rf_max, p->gp_sum / n, p->pb_sum / n,
+            p->lp_sum / n, lp[i99], wall_ms > 0 ? cpu_ms * 100.0 / wall_ms : 0.0);
+    fflush(p->fp);
+    p->n = 0;
+    p->rf_sum = p->gp_sum = p->pb_sum = p->lp_sum = p->rf_max = 0.0;
+    p->t0_ms = now;
+    p->cpu0 = cpu;
+}
+
 int main(int argc, char** argv)
 {
     InitializeCriticalSection(&g_cs);
+
+    // 1225-opt3 C1-a: 1 ms timer resolution. The pose loop below sleeps 5 ms
+    // expecting 200 Hz, but without this call Windows rounds Sleep(5) up to the
+    // default 15.6 ms tick (measured on Win10 19045: 15.79 ms average = 63 Hz),
+    // so the runtime would only see ~63 poses per second, each up to 15.6 ms
+    // old. With the request Sleep(5) measures 5.98 ms (167 Hz). Win10 2004+
+    // keeps this per-process, so every exe that polls with Sleep must ask for
+    // itself. The OS releases the request at process exit.
+    timeBeginPeriod(1);
+
     // Deny writers only, so the log can be tailed while the host is running.
+    // Opened before the D3 block so the prio / affinity self-check lines land
+    // in fakehost.log (logf_ silently drops output while g_log is NULL).
     g_log = _fsopen("fakehost.log", "w", _SH_DENYWR);
+
+    // r2 (D3): keep the 5 ms poll cadence from being preempted. ABOVE_NORMAL,
+    // never REALTIME. HWRX_POSEHOST_PRIO=0 turns it off; HWRX_POSEHOST_CORE=<n>
+    // optionally pins the loop to one core (off by default).
+    {
+        char b[16] = {0};
+        size_t bl = 0;
+        bool on = !(getenv_s(&bl, b, sizeof(b), "HWRX_POSEHOST_PRIO") == 0 && bl > 0 && atoi(b) == 0);
+        if (on) {
+            BOOL ok = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            logf_("posehost: prio ABOVE_NORMAL %s (GetThreadPriority=%d)", ok ? "ok" : "FAILED",
+                  (int)GetThreadPriority(GetCurrentThread()));
+        } else {
+            logf_("posehost: prio unchanged (HWRX_POSEHOST_PRIO=0)");
+        }
+        if (getenv_s(&bl, b, sizeof(b), "HWRX_POSEHOST_CORE") == 0 && bl > 0) {
+            int core = atoi(b);
+            if (core >= 0 && core < 64) {
+                DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << core);
+                logf_("posehost: affinity core=%d %s", core, prev ? "ok" : "FAILED");
+            }
+        }
+    }
+
     bool coMta = false;
     for (int i = 1; i < argc; i++) if (strcmp(argv[i], "mta") == 0) coMta = true;
     HRESULT cohr = CoInitializeEx(nullptr, coMta ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED);
@@ -913,13 +1022,46 @@ int main(int argc, char** argv)
             logf_("service watchdog: will exit when monado-service is gone");
         }
     }
+    // r2 (D0): optional profiling. Default off; enabled only when HWRX_PROFILE_OUT
+    // names a csv file. One csv row per HWRX_PROF_N polls (~6 s at 168 Hz).
+    struct hwrx_prof prof = {0};
+    {
+        char ppath[MAX_PATH] = {0};
+        size_t plen = 0;
+        if (getenv_s(&plen, ppath, sizeof(ppath), "HWRX_PROFILE_OUT") == 0 && plen > 0) {
+            prof.fp = _fsopen(ppath, "w", _SH_DENYWR);
+            if (prof.fp != NULL) {
+                fprintf(prof.fp, "t_ms,cycles,runframe_avg_us,runframe_p99_us,runframe_max_us,"
+                                 "getpose_avg_us,publish_avg_us,loop_avg_ms,loop_p99_ms,cpu_self_pct\n");
+                fflush(prof.fp);
+                prof.t0_ms = GetTickCount64();
+                prof.cpu0 = proc_cpu_100ns();
+                logf_("prof: writing %s every %d polls", ppath, HWRX_PROF_N);
+            } else {
+                logf_("prof: cannot open %s for writing", ppath);
+            }
+        }
+    }
+    LARGE_INTEGER qf, q_prev;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&q_prev);
     DWORD t0 = GetTickCount();
     int n = 0;
     while (seconds <= 0 || (int)((GetTickCount() - t0) / 1000) < seconds) {
+        LARGE_INTEGER qa = {0}, qb = {0};
+        if (prof.fp != NULL) QueryPerformanceCounter(&qa);
         g_provider->RunFrame();
+        if (prof.fp != NULL) QueryPerformanceCounter(&qb);
+        double us_rf = 0.0, us_gp = 0.0, us_pb = 0.0;
+        if (prof.fp != NULL) us_rf = (double)(qb.QuadPart - qa.QuadPart) * 1e6 / (double)qf.QuadPart;
         for (auto& d : g_ctx->host.m_devs) {
             if (d.cls != vr::TrackedDeviceClass_HMD) continue;
+            if (prof.fp != NULL) QueryPerformanceCounter(&qa);
             vr::DriverPose_t p = d.drv->GetPose();
+            if (prof.fp != NULL) {
+                QueryPerformanceCounter(&qb);
+                us_gp = (double)(qb.QuadPart - qa.QuadPart) * 1e6 / (double)qf.QuadPart;
+            }
             // Publish every poll, not every fourth one: at 5 ms polling that is
             // 200 Hz, so the runtime sees a pose at most 5 ms old instead of 20.
             // The runtime drops the repeats itself when the tracker hands back
@@ -930,22 +1072,60 @@ int main(int argc, char** argv)
             // block, which erases whatever else is holding that slot (an
             // external six-DoF writer, or the last good sample the driver would
             // otherwise keep). "No data" is the honest message: say nothing.
-            if (p.poseIsValid || p.deviceIsConnected) shm_publish(p);
-            else if (n % 400 == 0) logf_("pose invalid, slot left untouched");
-            if (n % 50 == 0)
+            if (p.poseIsValid || p.deviceIsConnected) {
+                if (prof.fp != NULL) QueryPerformanceCounter(&qa);
+                shm_publish(p);
+                if (prof.fp != NULL) {
+                    QueryPerformanceCounter(&qb);
+                    us_pb = (double)(qb.QuadPart - qa.QuadPart) * 1e6 / (double)qf.QuadPart;
+                }
+            } else if (hwrx_diag_raw_h() && n % 400 == 0) {
+                logf_("pose invalid, slot left untouched");
+            }
+            // r2 (D4): periodic dump stays behind HWRX_DIAG_RAW=1 so a normal run
+            // writes nothing here (was ~3.4 lines/s at 168 Hz).
+            if (hwrx_diag_raw_h() && n % 50 == 0)
                 logf_("POSE pos=(%.4f %.4f %.4f) q=(%.4f %.4f %.4f %.4f) valid=%d conn=%d result=%d",
                       p.vecPosition[0], p.vecPosition[1], p.vecPosition[2],
                       p.qRotation.w, p.qRotation.x, p.qRotation.y, p.qRotation.z,
                       (int)p.poseIsValid, (int)p.deviceIsConnected, (int)p.result);
         }
         n++;
+        if (prof.fp != NULL) {
+            QueryPerformanceCounter(&qa);
+            double ms_lp = (double)(qa.QuadPart - q_prev.QuadPart) * 1000.0 / (double)qf.QuadPart;
+            q_prev = qa;
+            int i = prof.n;
+            prof.rf_us[i] = us_rf;
+            prof.lp_ms[i] = ms_lp;
+            prof.rf_sum += us_rf;
+            prof.gp_sum += us_gp;
+            prof.pb_sum += us_pb;
+            prof.lp_sum += ms_lp;
+            if (us_rf > prof.rf_max) prof.rf_max = us_rf;
+            prof.n = i + 1;
+            if (prof.n >= HWRX_PROF_N) prof_flush(&prof);
+        }
         Sleep(5);
     }
 
+    if (prof.fp != NULL) {
+        prof_flush(&prof);
+        fclose(prof.fp);
+        prof.fp = NULL;
+    }
     for (auto& d : g_ctx->host.m_devs) d.drv->Deactivate();
     g_provider->Cleanup();
-    logf_("done, polls=%d", n);
+    // Average poll rate over the whole run: the acceptance number for the
+    // timeBeginPeriod(1) call above. Before the change this reads ~63 Hz on
+    // Windows 10, after it ~150-170 Hz for Sleep(5).
+    {
+        DWORD elapsed_ms = GetTickCount() - t0;
+        logf_("done, polls=%d elapsed=%lums avg=%.1f Hz", n, (unsigned long)elapsed_ms,
+              elapsed_ms > 0 ? (double)n * 1000.0 / (double)elapsed_ms : 0.0);
+    }
     host_shm_close();
     if (g_log) fclose(g_log);
+    timeEndPeriod(1);
     return 0;
 }

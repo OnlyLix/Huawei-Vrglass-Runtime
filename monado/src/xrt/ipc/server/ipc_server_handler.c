@@ -24,6 +24,7 @@
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_compositor.h"
 #include "xrt/xrt_results.h"
+#include "../../compositor/main/comp_gamewin.h"
 
 #ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_FD
 #include <unistd.h>
@@ -440,6 +441,13 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 	ics->xs = xs;
 	ics->xc = xcn != NULL ? &xcn->base : NULL;
 
+	// Only a real application session owns the foreground game window. Overlay
+	// clients (control center/menu/calibration) and the idle session must never
+	// cause desktop windows to be shrunk.
+	if (!xsi->is_overlay) {
+		comp_gamewin_set_active_app_pid(ics->client_state.pid);
+	}
+
 	if (ics->xc != NULL) {
 		xrt_syscomp_set_state(                 //
 		    ics->server->xsysc,                //
@@ -529,7 +537,12 @@ ipc_handle_session_end(volatile struct ipc_client_state *ics)
 		return XRT_ERROR_IPC_COMPOSITOR_NOT_CREATED;
 	}
 
-	return xrt_comp_end_session(ics->xc);
+	xrt_result_t xret = xrt_comp_end_session(ics->xc);
+	if (xret == XRT_SUCCESS && !ics->client_state.session_overlay) {
+		// The app has ended its session; stop shrinking its game window.
+		comp_gamewin_set_active_app_pid(0);
+	}
+	return xret;
 }
 
 xrt_result_t
@@ -543,6 +556,9 @@ ipc_handle_session_destroy(volatile struct ipc_client_state *ics)
 	}
 
 	ipc_server_client_destroy_session_and_compositor(ics);
+	if (!ics->client_state.session_overlay) {
+		comp_gamewin_set_active_app_pid(0);
+	}
 
 	return XRT_SUCCESS;
 }

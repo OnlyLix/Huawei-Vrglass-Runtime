@@ -427,10 +427,12 @@ desktop_grab(DesktopCapture *c, std::vector<uint8_t> &out, float opacity, bool o
 #define GLIDE_TAU 0.09f
 #define GLIDE_MAX_NS (700LL * 1000LL * 1000LL)
 
-/* Fixed desktop: lift the quad slightly above the eye point so its centre
- * lands just above straight-ahead gaze (2026-12-23: it looked a bit low).
- * Fine tune with the 高度 setting (height_pct). */
-#define DESK_LIFT_Y 0.10f
+/* Fixed desktop: anchor the screen centre on the current gaze direction
+ * (head position, exact yaw + pitch) with no extra vertical lift, so a
+ * recenter (reset gaze) drops the screen exactly where the wearer is looking
+ * instead of forcing it straight-ahead-and-up. 高度 (height_pct) remains the
+ * manual vertical trim. */
+#define DESK_LIFT_Y 0.0f
 
 struct DesktopRun
 {
@@ -491,8 +493,17 @@ struct DesktopRun
 	void
 	update_anchor(const hwrx_shm_pose &head, bool head_valid, float dt, long long now, uint32_t gen)
 	{
+		/* Never anchor or glide from an invalid head pose: at session start the
+		 * glasses streamer may not have published yet (head would be 0,0,0 =
+		 * floor), which left the screen far out of view. */
+		if (!head_valid) {
+			return;
+		}
 		float ty = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
-		float tp = ov_pitch_of(head.qx, head.qy, head.qz, head.qw) * cfg.pitch_follow;
+		/* Fixed desktop: stay level straight ahead at eye height (pitch 0).
+		 * Recenter only re-pins the yaw; the head's pitch at that moment must
+		 * not tilt the screen up/down out of view ("screen in front of eyes"). */
+		float tp_anchor = 0.0f;
 		if (!cfg.fixed) {
 			anchor[0] = head.px;
 			anchor[1] = head.py;
@@ -505,22 +516,20 @@ struct DesktopRun
 			gen_seen = gen;
 		} else if (gen != gen_seen) {
 			gen_seen = gen;
-			if (head_valid) {
-				glide = true;
-				glide_t0 = now;
-				ov_log("desktop: recenter -> desktop glides to the head and freezes");
-			}
+			glide = true;
+			glide_t0 = now;
+			ov_log("desktop: recenter -> desktop back to level front");
 		}
 		if (!have_anchor) {
 			anchor[0] = head.px;
 			anchor[1] = head.py + DESK_LIFT_Y;
 			anchor[2] = head.pz;
 			cur_yaw = ty;
-			cur_pitch = tp;
+			cur_pitch = tp_anchor;
 			have_anchor = true;
 			ov_log("desktop: anchor fixed at (%.2f %.2f %.2f) yaw %.1f pitch %.1f", (double)anchor[0],
 			       (double)anchor[1], (double)anchor[2], (double)(ty * 57.2957795f),
-			       (double)(tp * 57.2957795f));
+			       (double)(tp_anchor * 57.2957795f));
 			return;
 		}
 		if (!glide || !head_valid) {
@@ -532,7 +541,7 @@ struct DesktopRun
 		}
 		float ey = ov_wrap_pi(ty - cur_yaw);
 		cur_yaw = ov_wrap_pi(cur_yaw + ey * k);
-		cur_pitch += (tp - cur_pitch) * k;
+		cur_pitch += (tp_anchor - cur_pitch) * k;
 		anchor[0] += (head.px - anchor[0]) * k;
 		anchor[1] += (head.py + DESK_LIFT_Y - anchor[1]) * k;
 		anchor[2] += (head.pz - anchor[2]) * k;
@@ -541,7 +550,7 @@ struct DesktopRun
 		float dz = head.pz - anchor[2];
 		float dpos = sqrtf(dx * dx + dy * dy + dz * dz);
 		float dyaw = fabsf(ov_wrap_pi(ty - cur_yaw));
-		float dpitch = fabsf(tp - cur_pitch);
+		float dpitch = fabsf(tp_anchor - cur_pitch);
 		bool settled = dpos < 0.004f && dyaw < 0.3f * (float)M_PI / 180.0f &&
 		               dpitch < 0.3f * (float)M_PI / 180.0f;
 		if (settled || now - glide_t0 > GLIDE_MAX_NS) {
@@ -549,11 +558,11 @@ struct DesktopRun
 			anchor[1] = head.py + DESK_LIFT_Y;
 			anchor[2] = head.pz;
 			cur_yaw = ty;
-			cur_pitch = tp;
+			cur_pitch = tp_anchor;
 			glide = false;
 			ov_log("desktop: recentered and fixed at (%.2f %.2f %.2f) yaw %.1f pitch %.1f", (double)anchor[0],
 			       (double)anchor[1], (double)anchor[2], (double)(ty * 57.2957795f),
-			       (double)(tp * 57.2957795f));
+			       (double)(tp_anchor * 57.2957795f));
 		}
 	}
 };
@@ -750,6 +759,10 @@ ov_run_desktop(OvXr *x)
 
 		ov_layer_geom g;
 		ov_desktop_geom(d->anchor, d->cur_yaw, d->cur_pitch, &d->cfg, (float)tex_h / (float)tex_w, &g);
+		/* The anchor lives in shm (compositor) coordinates; quad layers are
+		 * STAGE-space. Move the placed screen by the measured origin delta. */
+		struct OvStageFix fix;
+		ov_stage_fix_compute(x, fs.predictedDisplayTime, &head, &fix);
 		XrSwapchainSubImage sub;
 		sub.swapchain = sc;
 		sub.imageRect.offset.x = 0;
@@ -767,7 +780,7 @@ ov_run_desktop(OvXr *x)
 			q_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 			q_layer.subImage = sub;
 			q_layer.pose.orientation = {g.qx, g.qy, g.qz, g.qw};
-			q_layer.pose.position = {g.px, g.py, g.pz};
+			q_layer.pose.position = {g.px + fix.dx, g.py + fix.dy, g.pz + fix.dz};
 			q_layer.size = {g.size_w, g.size_h};
 			layers.push_back((const XrCompositionLayerBaseHeader *)&q_layer);
 		} else if (x->enabled_cylinder) {
@@ -779,7 +792,7 @@ ov_run_desktop(OvXr *x)
 			c_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 			c_layer.subImage = sub;
 			c_layer.pose.orientation = {g.qx, g.qy, g.qz, g.qw};
-			c_layer.pose.position = {g.px, g.py, g.pz};
+			c_layer.pose.position = {g.px + fix.dx, g.py + fix.dy, g.pz + fix.dz};
 			c_layer.radius = g.radius;
 			c_layer.centralAngle = g.central_angle;
 			c_layer.aspectRatio = g.aspect;
@@ -800,7 +813,7 @@ ov_run_desktop(OvXr *x)
 			q_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
 			q_layer.subImage = sub;
 			q_layer.pose.orientation = {g.qx, g.qy, g.qz, g.qw};
-			q_layer.pose.position = {g.px, g.py, g.pz};
+			q_layer.pose.position = {g.px + fix.dx, g.py + fix.dy, g.pz + fix.dz};
 			q_layer.size = {g.size_w, g.size_h};
 			layers.push_back((const XrCompositionLayerBaseHeader *)&q_layer);
 		}

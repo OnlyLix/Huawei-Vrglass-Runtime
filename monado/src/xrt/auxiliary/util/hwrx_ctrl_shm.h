@@ -105,11 +105,15 @@ struct hwrx_shm_input
 	uint32_t head_valid;
 	struct hwrx_shm_pose head;
 	uint32_t hand_valid[2]; /*!< 0 = left, 1 = right */
+	uint32_t hand_fixed[2]; /*!< 1 = fixed-position 3DoF source (CF20), 0 = 6DoF kit */
 	struct hwrx_shm_pose hand[2];
 	uint32_t menu;
 	uint32_t trigger[2];
 	uint32_t grip[2];
+	uint32_t battery_valid[2];
+	uint32_t battery_level[2];
 	float stick[2][2];
+	uint32_t input_valid; /*!< 1 = fresh controller/remote state present */
 	uint64_t source_seq;
 };
 
@@ -155,6 +159,23 @@ struct hwrx_shm_ctrl
 	volatile float anchor_yaw, anchor_pitch;
 	volatile float anchor_glide; /*!< 1 while a recenter glide is running */
 	volatile float anchor_tex_aspect; /*!< desktop texture height / width */
+
+	/* Seated-app compatibility handshake (driver.seated_app_mode). The OpenXR
+	 * state tracker that evaluates the mode runs inside the application
+	 * process (openxr_monado.dll), while the driver that applies the reference
+	 * origin height lives in monado-service: these two plain words carry the
+	 * decision across the process boundary. Appended at the end so older
+	 * binaries that map the previous smaller size keep working.
+	 *   seated_mode: service -> app, 0 auto (default) / 1 force / 2 off,
+	 *                published from HWRX_SEATED_APP_MODE at runtime start.
+	 *   seated_app:  app -> service, 1 while the active session runs in
+	 *                seated-app mode.
+	 *   seated_tick_ms: app heartbeat (monotonic ms) rewritten every frame by
+	 *                the seated session; lets the service drop a stale request
+	 *                if the app dies without ending/destroying its session. */
+	volatile int32_t seated_mode;
+	volatile int32_t seated_app;
+	volatile uint32_t seated_tick_ms;
 };
 
 struct hwrx_shm_input_block
@@ -284,6 +305,8 @@ hwrx_shm_input_read(const struct hwrx_shm_input_block *blk, struct hwrx_shm_inpu
 		in.head = blk->in.head;
 		in.hand_valid[0] = blk->in.hand_valid[0];
 		in.hand_valid[1] = blk->in.hand_valid[1];
+		in.hand_fixed[0] = blk->in.hand_fixed[0];
+		in.hand_fixed[1] = blk->in.hand_fixed[1];
 		in.hand[0] = blk->in.hand[0];
 		in.hand[1] = blk->in.hand[1];
 		in.menu = blk->in.menu;
@@ -291,10 +314,15 @@ hwrx_shm_input_read(const struct hwrx_shm_input_block *blk, struct hwrx_shm_inpu
 		in.trigger[1] = blk->in.trigger[1];
 		in.grip[0] = blk->in.grip[0];
 		in.grip[1] = blk->in.grip[1];
+		in.battery_valid[0] = blk->in.battery_valid[0];
+		in.battery_valid[1] = blk->in.battery_valid[1];
+		in.battery_level[0] = blk->in.battery_level[0];
+		in.battery_level[1] = blk->in.battery_level[1];
 		in.stick[0][0] = blk->in.stick[0][0];
 		in.stick[0][1] = blk->in.stick[0][1];
 		in.stick[1][0] = blk->in.stick[1][0];
 		in.stick[1][1] = blk->in.stick[1][1];
+		in.input_valid = blk->in.input_valid;
 		in.source_seq = blk->in.source_seq;
 		MemoryBarrier();
 		uint32_t s1 = blk->seq;

@@ -17,6 +17,8 @@
 #include "main/hwrx_settings.h"
 #include "main/comp_passthrough.h"
 
+#include "os/os_time.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,6 +402,35 @@ ctrl_poll_settings_ipd(void)
 	ctrl_apply_ipd_mm(mm, "settings");
 }
 
+/*! Carry the seated-app decision from the OpenXR client (openxr_monado.dll,
+ *  which evaluates driver.seated_app_mode inside the application process) into
+ *  this process, where the driver computes the reference origin height. */
+static void
+ctrl_poll_seated_app(void)
+{
+	if (g_ctrl == NULL) {
+		return;
+	}
+	int32_t s = g_ctrl->seated_app;
+	uint32_t tick = g_ctrl->seated_tick_ms;
+	bool stale = false;
+	if (s != 0 && tick != 0) {
+		uint32_t now = (uint32_t)(os_monotonic_get_ns() / 1000000ULL);
+		if ((uint32_t)(now - tick) > 15000u) {
+			/* Owner died without xrEndSession/xrDestroySession. */
+			stale = true;
+			s = 0;
+		}
+	}
+	static int32_t last = -1;
+	if (s != last) {
+		last = s;
+		hwrx_tune_set_seated_app(s != 0);
+		U_LOG_I("HWRX seated-app (service): %s (%s=%d)", s != 0 ? "ON" : "off",
+		        stale ? "stale timeout" : "client flag", (int)s);
+	}
+}
+
 static void
 ctrl_publish_input(void)
 {
@@ -425,6 +456,7 @@ ctrl_publish_input(void)
 	g_input->in.head.qw = in.head.orientation.w;
 	for (int h = 0; h < 2; h++) {
 		g_input->in.hand_valid[h] = in.hand_valid[h] ? 1u : 0u;
+		g_input->in.hand_fixed[h] = in.hand_fixed[h] ? 1u : 0u;
 		g_input->in.hand[h].px = in.hand[h].position.x;
 		g_input->in.hand[h].py = in.hand[h].position.y;
 		g_input->in.hand[h].pz = in.hand[h].position.z;
@@ -434,10 +466,13 @@ ctrl_publish_input(void)
 		g_input->in.hand[h].qw = in.hand[h].orientation.w;
 		g_input->in.trigger[h] = in.trigger[h] ? 1u : 0u;
 		g_input->in.grip[h] = in.grip[h] ? 1u : 0u;
+		g_input->in.battery_valid[h] = in.battery_valid[h] ? 1u : 0u;
+		g_input->in.battery_level[h] = in.battery_level[h];
 		g_input->in.stick[h][0] = in.stick[h].x;
 		g_input->in.stick[h][1] = in.stick[h].y;
 	}
 	g_input->in.menu = in.menu ? 1u : 0u;
+	g_input->in.input_valid = in.input_valid ? 1u : 0u;
 	g_input->in.source_seq = in.sequence;
 	(void)g_input_seq;
 #ifdef _WIN32
@@ -508,6 +543,23 @@ hwrx_ctrl_runtime_init(void)
 	U_LOG_I("HWRX-CTRL: controller profile %s", g_ctrl_profile == 1 ? "generic" : "touch");
 	ctrl_load_btn_map();
 
+	/* Publish the configured seated-app mode for clients: run_runtime.ps1 maps
+	 * driver.seated_app_mode (hwrx.config.json) to HWRX_SEATED_APP_MODE here;
+	 * the game process started by Steam normally has no HWRX_* environment. */
+	if (g_ctrl != NULL) {
+		const char *sm = getenv("HWRX_SEATED_APP_MODE");
+		int32_t mode = 0; /* auto */
+		if (sm != NULL && sm[0] != '\0') {
+			if (_stricmp(sm, "force") == 0 || strcmp(sm, "1") == 0) {
+				mode = 1;
+			} else if (_stricmp(sm, "off") == 0 || strcmp(sm, "0") == 0) {
+				mode = 2;
+			}
+		}
+		g_ctrl->seated_mode = mode;
+		U_LOG_I("HWRX-CTRL: seated-app mode published to clients: %d (%s)", (int)mode, mode == 1 ? "force" : (mode == 2 ? "off" : "auto"));
+	}
+
 	ctrl_publish_state_locked_proto();
 }
 
@@ -519,6 +571,7 @@ hwrx_ctrl_runtime_poll(void)
 	}
 	ctrl_poll_commands();
 	ctrl_poll_settings_ipd();
+	ctrl_poll_seated_app();
 	ctrl_publish_input();
 	ctrl_publish_state_locked_proto();
 }

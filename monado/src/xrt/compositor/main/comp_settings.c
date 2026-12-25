@@ -9,6 +9,7 @@
  */
 
 #include "util/u_debug.h"
+#include "util/u_logging.h"
 #include "comp_settings.h"
 
 #ifdef XRT_OS_ANDROID
@@ -167,7 +168,17 @@ comp_settings_init(struct comp_settings *s, struct xrt_device *xdev)
 	s->selected_gpu_index = debug_get_num_option_force_gpu_index();
 	s->client_gpu_index = debug_get_num_option_force_client_gpu_index();
 	s->desired_mode = debug_get_num_option_desired_mode();
-	s->viewport_scale = debug_get_num_option_scale_percentage() / 100.0;
+	{
+		double raw_scale = debug_get_num_option_scale_percentage();
+		/* Invalid compositor scale (0, negative, above 400% or NaN) falls back to
+		 * 100% so multiplication and allocation never see zero/negative sizes. */
+		if (!(raw_scale >= 50.0 && raw_scale <= 400.0)) {
+			U_LOG_W("Invalid XRT_COMPOSITOR_SCALE_PERCENTAGE=%.1f (valid 50..400), falling back to 100%%",
+			        raw_scale);
+			raw_scale = 100.0;
+		}
+		s->viewport_scale = raw_scale / 100.0;
+	}
 
 
 	s->nvidia_display = debug_get_option_nvidia_display();

@@ -1,9 +1,10 @@
-HWvrglass Runtime V1.0 安装说明
+HWvrglass Runtime V1.1 安装说明
 ================================
 
-本目录只有两个文件：
-  HWvrglass-Runtime-Setup-V1.0.exe   安装程序（自带全部运行时文件）
-  README.txt                         本说明
+本下载包包含三个文件：
+  HWvrglass-Runtime-Setup-V1.1.exe               安装程序（自带全部运行时文件）
+  Huawei-Vrglass-Runtime-V1.1-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
+  README.txt                                     本安装速查说明
 
 一、安装向导流程（中文，四步）
   启动安装程序时会弹出 UAC 提权（安装需要管理员权限）。
@@ -26,8 +27,8 @@ HWvrglass Runtime V1.0 安装说明
 
 二、安装之后
   · 安装目录会写入 assistant_dir.txt 与 env_paths.txt（记录的正是你在第 2 步确认的路径）。
-  · 安装包里的文件已全部释放到安装目录，本目录（setup.exe 和 README.txt）不再需要，可以直接删除。
-  · 运行时使用说明见仓库 README.txt。
+  · 安装包里的文件已全部释放到安装目录，本下载包（setup.exe、使用说明 PDF 与本说明）不再需要，可以直接删除。
+· 详细使用方法见使用说明 PDF；在线文档见仓库 README.md 与 README_EN.md。
 
 三、卸载
   · 运行安装目录里的 uninstall.exe（会请求管理员权限）。
@@ -37,6 +38,6 @@ HWvrglass Runtime V1.0 安装说明
 四、注意事项
   · 本项目是社区非官方非盈利项目，不包含华为官方驱动和官方助手。
   · 如果之后移动了官方助手的位置，重新运行一遍安装向导覆盖安装即可更新路径与快捷方式。
-  · 6DoF 套件热插拔暂不支持：从 3DoF 换回 6DoF 需要重连官方助手。
+  · 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF。
   · 面板点亮（hwrx-light / hwrx-pcmode）有概率失败，失败时重连官方助手恢复。
   · 安装程序为 .NET Framework 4.x 程序，Windows 10/11 自带运行环境。

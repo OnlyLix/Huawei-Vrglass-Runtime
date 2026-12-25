@@ -19,6 +19,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * Master switch for the temporary driver probes.
+ *
+ * Several probes (raw shared-memory values, controller pose, slot scan) used to
+ * print unconditionally, one line every 0.5-2 s. That is harmless for a short
+ * debug run but it keeps panel_runtime.log growing during long sessions and the
+ * fflush per line is pure overhead in something we ship. Gated here instead:
+ *   HWRX_DIAG_RAW=1   enable the probes (diagnostics only, never in the
+ *                     default launch path)
+ */
+int
+hwrx_diag_raw(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const char *v = getenv("HWRX_DIAG_RAW");
+		on = (v != NULL && v[0] == '1') ? 1 : 0;
+	}
+	return on;
+}
+
 /*!
  * Read the head orientation from the pose shared memory.
  *
@@ -476,6 +497,17 @@ huawei_read_shm6(struct huawei_hmd *hx,
                  struct xrt_vec3 *out_angvel,
                  uint32_t *out_flags)
 {
+	/* Glasses-only 3DoF must be driven solely by huawei_dof3_read(): once the
+	 * 6DoF kit is unplugged its pose block can still hold, or briefly receive,
+	 * samples in the old 6DoF frame. Letting this reader run in 3DoF mode
+	 * overwrote the shared head pose g_last_head (read by the compositor /
+	 * overlay input snapshot) with those stale 6DoF values, so the view
+	 * alternated between the glasses pose (y 1.620) and the old 6DoF pose
+	 * (y 1.667, different yaw); it also consumed recenter requests before the
+	 * 3DoF reader could re-pin its base. Absent kit -> no 6DoF sample. */
+	if (!huawei_kit_connected()) {
+		return false;
+	}
 	if (!huawei_attach_shm6(hx)) {
 		return false;
 	}
@@ -565,9 +597,11 @@ huawei_read_shm6(struct huawei_hmd *hx,
 
 	{
 		// Temporary layer probe: what the driver actually reads out of the block.
+		// Default off: a shipping run must not print one line per second to
+		// stderr. Enable with HWRX_DIAG_RAW=1 when debugging (OPT-006).
 		static uint64_t probe_ms;
 		uint64_t nowp = GetTickCount64();
-		if (nowp - probe_ms > 1000) {
+		if (hwrx_diag_raw() && nowp - probe_ms > 1000) {
 			probe_ms = nowp;
 			fprintf(stderr, "HWSHM raw=(%.3f %.3f %.3f) seq=%d ctrlL=(%.3f %.3f %.3f) flL=0x%02x\n",
 			        (double)snap.hmd.pos[0], (double)snap.hmd.pos[1], (double)snap.hmd.pos[2], (int)s1,
@@ -619,11 +653,15 @@ huawei_read_shm6(struct huawei_hmd *hx,
 	// test saw 0 m/s every second sample and its 0.15 s window never filled: the
 	// tracker slid 35 m (play area left behind at the origin) with no latch.
 	// Measure the PATH over a fixed wall-clock window instead (0.20 s) so bursty
-	// updates average out to the real speed. Latch after two consecutive windows
-	// above 2.0 m/s (or one above 3.0 m/s), absorb every step into the carry so
-	// the pose handed out stays put, and when the tracker is calm again (0.5 s
-	// below 0.35 m/s) re-pin the reference to the held pose and bump
-	// recenter_gen so the app gets the reference-space-change event.
+	// updates average out to the real speed. Latch only after three consecutive
+	// windows above 1.8 m/s (>= 0.6 s sustained, ~1.1 m of path): measured on
+	// 2026-12-25, a rapid head shake makes the vendor SLAM position jitter at
+	// 2-3 m/s for one window and settle again with ~0.5 m of carry, which is not
+	// a runaway. Absorb every step into the carry while latched so the pose
+	// handed out stays put. When the tracker is calm again (0.5 s below 0.35 m/s)
+	// only release the hold and keep the carry: do NOT re-pin the reference or
+	// push a recenter event (re-pinning to a drifted pose used to flash the view
+	// to the front / leave it metres away). A manual recenter ends the episode.
 	{
 		int64_t gv_now = os_monotonic_get_ns();
 		struct xrt_vec3 raw_pv = pv;
@@ -658,12 +696,12 @@ huawei_read_shm6(struct huawei_hmd *hx,
 				g_hw_gv_win_d = 0.0f;
 				g_hw_gv_win_t = 0.0f;
 				if (!g_hw_gv_active) {
-					if (spd > 2.0f) {
+					if (spd > 1.8f) {
 						g_hw_gv_fast_n++;
 					} else {
 						g_hw_gv_fast_n = 0;
 					}
-					if (g_hw_gv_fast_n >= 2 || spd > 3.0f) {
+					if (g_hw_gv_fast_n >= 3) {
 						g_hw_gv_active = true;
 						g_hw_gv_fast_n = 0;
 						g_hw_gv_calm_s = 0.0f;
@@ -680,26 +718,17 @@ huawei_read_shm6(struct huawei_hmd *hx,
 						g_hw_gv_calm_s = 0.0f;
 					}
 					if (g_hw_gv_calm_s >= 0.5f) {
-						/* Settled at the drifted position: end the hold and pin the
-						 * reference where the view was held, so the play area comes
-						 * back under the head. The carry is kept (see
-						 * hw_runaway_reset) - pv stays in the carried frame. */
+						/* Settled: release the hold, keep the carry and leave the reference
+						 * alone. No auto re-pin and no recenter event: the view simply stays
+						 * where it was held until the user recenters manually. */
 						g_hw_gv_active = false;
 						g_hw_gv_calm_s = 0.0f;
 						g_hw_gv_fast_n = 0;
 						InterlockedExchange(&g_hw_runaway_episode, 0);
-						hx->raw_p = pv;
-						hx->base_p = pv;
-						hx->base_valid = true;
-						hx->last_q_valid = false;
-						if (hx->origin_from_vendor && hx->eye_height_m > 0.0f) {
-							hx->floor_y = pv.y - hx->eye_height_m + hx->floor_offset_m;
-							hx->floor_ready = true;
-							hw_write_floor_state(0.0f, hx->eye_height_m);
-						}
-						InterlockedIncrement(&g_recenter_gen);
-						HMD_INFO(hx, "HWRUNAWAY end: tracker settled; reference re-pinned to the "
-						             "held pose, recenter event pushed");
+						fprintf(stderr,
+						        "HWRUNAWAY end: tracker settled; hold released, reference unchanged "
+						        "(no auto re-pin)\n");
+						fflush(stderr);
 					} else if (gv_now - g_hw_gv_log_ns > 1000000000ll) {
 						g_hw_gv_log_ns = gv_now;
 						fprintf(stderr,
