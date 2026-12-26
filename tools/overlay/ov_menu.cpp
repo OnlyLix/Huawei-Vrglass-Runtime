@@ -37,7 +37,7 @@ using Microsoft::WRL::ComPtr;
 #define SU_ROW_Y0 64
 #define SU_ROW_H 40
 #define SU_ROW_MAX 16
-#define SU_CALIB_ROW_COUNT 11
+#define SU_CALIB_ROW_COUNT 15
 
 /* Step buttons inside the value rows. */
 #define SU_BTN_W 44
@@ -68,6 +68,9 @@ enum
 	SU_K_GUNPITCH,
 	SU_K_CF20_YAW,
 	SU_K_CF20_PITCH,
+	SU_K_CTRL_CAL_L,
+	SU_K_CTRL_CAL_R,
+	SU_K_CTRL_CAL_RESET,
 	SU_K_DONE,
 	SU_K_CLOSE,
 };
@@ -94,6 +97,10 @@ static const su_row SU_CALIB_ROWS[SU_CALIB_ROW_COUNT] = {
     {SU_K_IPD, L"瞳距"},          {SU_K_DIST, L"桌面距离"},   {SU_K_SIZE, L"桌面大小"},
     {SU_K_CURV, L"曲率"},         {SU_K_HEIGHT, L"高度"},     {SU_K_GUNYAW, L"枪口偏航"},
     {SU_K_GUNPITCH, L"枪口俯仰"}, {SU_K_CF20_YAW, L"CF20 偏航"}, {SU_K_CF20_PITCH, L"CF20 俯仰"},
+    {SU_K_HEADER, L"6DoF 手柄校准"},
+    {SU_K_CTRL_CAL_L, L"左手校准"},
+    {SU_K_CTRL_CAL_R, L"右手校准"},
+    {SU_K_CTRL_CAL_RESET, L"恢复默认"},
     {SU_K_DONE, L"校准完成"},     {SU_K_CLOSE, L"关闭"},
 };
 
@@ -103,6 +110,51 @@ kind_has_steps(int kind)
 	return kind == SU_K_IPD || kind == SU_K_DIST || kind == SU_K_SIZE || kind == SU_K_CURV || kind == SU_K_HEIGHT ||
 	       kind == SU_K_GUNSOUND || kind == SU_K_GUNVIB || kind == SU_K_GUNYAW || kind == SU_K_GUNPITCH ||
 	       kind == SU_K_CF20_YAW || kind == SU_K_CF20_PITCH;
+}
+
+static bool
+kind_is_ctrl_cal(int kind)
+{
+	return kind == SU_K_CTRL_CAL_L || kind == SU_K_CTRL_CAL_R || kind == SU_K_CTRL_CAL_RESET;
+}
+
+/* Hamilton quaternion helpers (xyzw), used by the 6DoF calibration flow. */
+static void
+cq_mul(const float a[4], const float b[4], float out[4])
+{
+	float x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+	float y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+	float z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+	float w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+	out[0] = x;
+	out[1] = y;
+	out[2] = z;
+	out[3] = w;
+}
+
+static void
+cq_conj(const float q[4], float out[4])
+{
+	out[0] = -q[0];
+	out[1] = -q[1];
+	out[2] = -q[2];
+	out[3] = q[3];
+}
+
+static void
+cq_normalize(float q[4])
+{
+	float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+	if (n > 1e-6f) {
+		float inv = 1.0f / n;
+		q[0] *= inv;
+		q[1] *= inv;
+		q[2] *= inv;
+		q[3] *= inv;
+	} else {
+		q[0] = q[1] = q[2] = 0.0f;
+		q[3] = 1.0f;
+	}
 }
 
 /* ------------------------------------------------------------------ D2D */
@@ -285,6 +337,16 @@ struct Menu
 	bool aim_valid[2] = {false, false};
 	long long last_aim_ms = 0;
 
+	/* 6DoF controller calibration: per-hand correction published by the runtime
+	 * in the control block, mirrored here so the menu can show defaults and
+	 * compose a re-calibration on top of an existing correction. */
+	bool ctrl_cal_valid[2] = {false, false};
+	float ctrl_cal_q[2][4] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+	uint32_t ctrl_cal_gen = 0;
+	int calib_sample_hand = -1;     /* -1 idle, 0 left, 1 right: waiting for target aim */
+	bool calib_wait_release = false; /* swallow the trigger press that started sampling */
+	bool calib_capture = false;      /* trigger edge seen; sample after menu pose is known */
+
 	/* menu pointer gun + laser (ov_gun.cpp) */
 	OvGun *gun = NULL;
 	float beam_len = OV_GUN_RAY_LEN;
@@ -402,6 +464,82 @@ struct Menu
 	}
 };
 
+/* Capture one 6DoF calibration sample: the user points the selected controller
+ * at the menu centre crosshair and presses its trigger. Build a world-upright
+ * orientation whose -Z points from the controller to the target, then convert
+ * the difference from the current (possibly already calibrated) pose into a
+ * right-multiplied correction quaternion and send it to the runtime. */
+static void
+ctrl_calib_capture(Menu &m, struct hwrx_shm_ctrl *ctrl, int hand, float tx, float ty, float tz)
+{
+	if (hand < 0 || hand > 1) {
+		return;
+	}
+	const hwrx_shm_pose &hp = m.last_in.hand[hand];
+	if (!m.last_in.hand_valid[hand] || m.last_in.hand_fixed[hand]) {
+		m.set_status(L"6DoF 手柄未连接，无法校准");
+		ov_log("menu: ctrl6dof calib capture rejected hand=%d (not a live 6DoF hand)", hand);
+		return;
+	}
+	float dx = tx - hp.px, dy = ty - hp.py, dz = tz - hp.pz;
+	float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (dist < 0.15f || dist > 5.0f) {
+		m.set_status(L"手柄离准星太远，请重新指向准星");
+		ov_log("menu: ctrl6dof calib capture rejected hand=%d dist=%.3f", hand, (double)dist);
+		return;
+	}
+	float fx = dx / dist, fy = dy / dist, fz = dz / dist;
+	float horiz = sqrtf(fx * fx + fz * fz);
+	if (horiz < 0.05f) {
+		m.set_status(L"请水平指向准星后重试");
+		ov_log("menu: ctrl6dof calib capture rejected hand=%d (vertical aim)", hand);
+		return;
+	}
+	float yaw = atan2f(-fx, -fz);
+	float pitch = asinf(fy > 1.0f ? 1.0f : (fy < -1.0f ? -1.0f : fy));
+	float dq[4];
+	float qx, qy, qz, qw;
+	ov_quat_yaw_pitch(yaw, pitch, &qx, &qy, &qz, &qw);
+	dq[0] = qx;
+	dq[1] = qy;
+	dq[2] = qz;
+	dq[3] = qw;
+
+	float cur[4] = {hp.qx, hp.qy, hp.qz, hp.qw};
+	float cur_conj[4];
+	cq_conj(cur, cur_conj);
+	float inc[4];
+	cq_mul(cur_conj, dq, inc);
+	cq_normalize(inc);
+
+	float oldq[4] = {m.ctrl_cal_q[hand][0], m.ctrl_cal_q[hand][1], m.ctrl_cal_q[hand][2], m.ctrl_cal_q[hand][3]};
+	if (!m.ctrl_cal_valid[hand]) {
+		oldq[0] = oldq[1] = oldq[2] = 0.0f;
+		oldq[3] = 1.0f;
+	}
+	float newq[4];
+	cq_mul(oldq, inc, newq);
+	cq_normalize(newq);
+
+	if (ctrl != NULL) {
+		ctrl->ctrl_calib_cmd_q[0] = newq[0];
+		ctrl->ctrl_calib_cmd_q[1] = newq[1];
+		ctrl->ctrl_calib_cmd_q[2] = newq[2];
+		ctrl->ctrl_calib_cmd_q[3] = newq[3];
+		MemoryBarrier();
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CTRL_CALIB_SET, 0.0f, 0.0f, hand, 0);
+	}
+	for (int k = 0; k < 4; k++) {
+		m.ctrl_cal_q[hand][k] = newq[k];
+	}
+	m.ctrl_cal_valid[hand] = true;
+	m.set_status(hand == 0 ? L"左手校准已保存" : L"右手校准已保存");
+	ov_log("menu: ctrl6dof calib saved %s yaw=%.1f pitch=%.1f q=(%.5f %.5f %.5f %.5f)", hand == 0 ? "L" : "R",
+	       (double)(yaw * 180.0f / (float)M_PI), (double)(pitch * 180.0f / (float)M_PI), (double)newq[0],
+	       (double)newq[1], (double)newq[2], (double)newq[3]);
+	m.mark_dirty();
+}
+
 static void
 render_menu(Menu &m, ID2D1RenderTarget *rt)
 {
@@ -416,7 +554,8 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 	rt->FillRectangle(D2D1::RectF(0, 0, (float)SU_W, (float)SU_H), m.gfx.bg);
 	rt->FillRectangle(D2D1::RectF(0, 0, (float)SU_W, 4.0f), m.gfx.bar);
 
-	const wchar_t *title = m.calib_active ? L"清晰度校准" : L"运行时设置";
+	const wchar_t *title = m.calib_sample_hand >= 0 ? L"6DoF 手柄校准"
+	                                                 : (m.calib_active ? L"清晰度校准" : L"运行时设置");
 	rt->DrawText(title, (UINT32)wcslen(title), m.gfx.f_title.Get(), D2D1::RectF(32, 8, 600, 62), m.gfx.title,
 	             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
@@ -442,6 +581,13 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 			             D2D1::RectF(300, ry + 2, (float)SU_VALUE_RIGHT, ry + SU_ROW_H - 2), m.gfx.value,
 			             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 		}
+		if (kind == SU_K_CTRL_CAL_L || kind == SU_K_CTRL_CAL_R) {
+			int hand = (kind == SU_K_CTRL_CAL_L) ? 0 : 1;
+			const wchar_t *t = m.ctrl_cal_valid[hand] ? L"已校准" : L"默认";
+			rt->DrawText(t, (UINT32)wcslen(t), m.gfx.f_value_r.Get(),
+			             D2D1::RectF(300, ry + 2, (float)SU_VALUE_RIGHT, ry + SU_ROW_H - 2), m.gfx.value,
+			             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		}
 		if (kind_has_steps(kind)) {
 			wchar_t buf[64];
 			m.format_value(kind, m.value_of(kind), buf, 64);
@@ -463,10 +609,23 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 		}
 	}
 
-	const wchar_t *hint = L"扳机点击  长按菜单键重置注视点";
-	rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, 380, SU_H - 8), m.gfx.hint,
-	             D2D1_DRAW_TEXT_OPTIONS_CLIP);
-	if (m.status[0] != 0) {
+	if (m.calib_sample_hand >= 0) {
+		const wchar_t *hint = m.calib_wait_release ? L"请松开扳机，再对准中心准星按一次"
+		                                           : L"将手柄指向中心准星（圆环朝上），按扳机采样";
+		rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, SU_W - 32, SU_H - 8),
+		             m.gfx.status, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		float cx = (float)SU_W * 0.5f, cy = (float)SU_H * 0.5f;
+		rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 30.0f, 30.0f), m.gfx.white, 3.0f);
+		rt->DrawLine(D2D1::Point2F(cx - 48.0f, cy), D2D1::Point2F(cx - 12.0f, cy), m.gfx.white, 3.0f);
+		rt->DrawLine(D2D1::Point2F(cx + 12.0f, cy), D2D1::Point2F(cx + 48.0f, cy), m.gfx.white, 3.0f);
+		rt->DrawLine(D2D1::Point2F(cx, cy - 48.0f), D2D1::Point2F(cx, cy - 12.0f), m.gfx.white, 3.0f);
+		rt->DrawLine(D2D1::Point2F(cx, cy + 12.0f), D2D1::Point2F(cx, cy + 48.0f), m.gfx.white, 3.0f);
+	} else {
+		const wchar_t *hint = L"扳机点击  长按菜单键重置注视点";
+		rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, 380, SU_H - 8), m.gfx.hint,
+		             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+	}
+	if (m.status[0] != 0 && m.calib_sample_hand < 0) {
 		rt->DrawText(m.status, (UINT32)wcslen(m.status), m.gfx.f_status.Get(),
 		             D2D1::RectF(360, SU_H - 40, SU_W - 32, SU_H - 8), m.gfx.status, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 	}
@@ -660,13 +819,46 @@ activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
 		for (int i = 0; i < 2; i++) {
 			if (m.aim_valid[i]) {
 				bool fx = m.hand_fixed[i];
-				m.aim[i] = aim_pose_of(m.last_in.hand[i], fx ? m.cf20_gun_yaw : m.gun_yaw,
-				                       fx ? m.cf20_gun_pitch : m.gun_pitch);
+				bool cal6 = (!fx && m.ctrl_cal_valid[i]);
+				float yaw = fx ? m.cf20_gun_yaw : (cal6 ? 0.0f : m.gun_yaw);
+				float pitch = fx ? m.cf20_gun_pitch : (cal6 ? 0.0f : m.gun_pitch);
+				m.aim[i] = aim_pose_of(m.last_in.hand[i], yaw, pitch);
 			}
 		}
 		m.mark_dirty();
 		break;
 	}
+	case SU_K_CTRL_CAL_L:
+	case SU_K_CTRL_CAL_R: {
+		int hand = (kind == SU_K_CTRL_CAL_L) ? 0 : 1;
+		if (!m.last_in.hand_valid[hand] || m.last_in.hand_fixed[hand]) {
+			m.set_status(L"6DoF 手柄未连接，无法校准");
+			ov_log("menu: ctrl6dof calib %s start rejected (no live 6DoF hand)", hand == 0 ? "L" : "R");
+			break;
+		}
+		m.calib_sample_hand = hand;
+		m.calib_wait_release = true;
+		m.calib_capture = false;
+		m.ray_hand = hand;
+		m.status[0] = 0;
+		ov_log("menu: ctrl6dof calib %s sampling start (point at centre crosshair)", hand == 0 ? "L" : "R");
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_CTRL_CAL_RESET:
+		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CTRL_CALIB_RESET, 0, 0, 0, 0);
+		for (int h = 0; h < 2; h++) {
+			m.ctrl_cal_valid[h] = false;
+			m.ctrl_cal_q[h][0] = m.ctrl_cal_q[h][1] = m.ctrl_cal_q[h][2] = 0.0f;
+			m.ctrl_cal_q[h][3] = 1.0f;
+		}
+		m.calib_sample_hand = -1;
+		m.calib_wait_release = false;
+		m.calib_capture = false;
+		m.set_status(L"已恢复手柄默认");
+		ov_log("menu: ctrl6dof calib RESET requested");
+		m.mark_dirty();
+		break;
 	case SU_K_CALIB:
 		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CALIB_OPEN, 0, 0, 0, 0);
 		spawn_calib(m);
@@ -726,6 +918,33 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	if (pt_now != m.pt_on) {
 		m.pt_on = pt_now;
 		m.mark_dirty();
+	}
+
+	/* --- 6DoF controller calibration published by the runtime --- */
+	{
+		int32_t cv[2] = {0, 0};
+		float cq[2][4] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+		uint32_t cg = 0;
+		if (hwrx_shm_ctrl_calib_read(ctrl, cv, cq, &cg)) {
+			bool changed = (cg != m.ctrl_cal_gen);
+			for (int h = 0; h < 2; h++) {
+				bool bv = cv[h] != 0;
+				if (bv != m.ctrl_cal_valid[h]) {
+					changed = true;
+				}
+				m.ctrl_cal_valid[h] = bv;
+				for (int k = 0; k < 4; k++) {
+					if (fabsf(cq[h][k] - m.ctrl_cal_q[h][k]) > 1e-6f) {
+						changed = true;
+					}
+					m.ctrl_cal_q[h][k] = cq[h][k];
+				}
+			}
+			m.ctrl_cal_gen = cg;
+			if (changed) {
+				m.mark_dirty();
+			}
+		}
 	}
 
 	/* Clean up a dead calibration process and make sure the runtime knows. */
@@ -807,6 +1026,9 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		m.hover_item = -1;
 		m.ray_hit = false;
 		m.pending_click = false;
+		m.calib_sample_hand = -1;
+		m.calib_wait_release = false;
+		m.calib_capture = false;
 		m.status[0] = 0;
 		m.mark_dirty();
 	}
@@ -845,6 +1067,9 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			} else {
 				ov_log("menu: closed");
 				m.state = SU_CLOSED;
+				m.calib_sample_hand = -1;
+				m.calib_wait_release = false;
+				m.calib_capture = false;
 				m.mark_dirty();
 			}
 		} else if (in.menu && !prev_menu && guard_enabled && !input_ok) {
@@ -862,19 +1087,40 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			if (m.ray_hand < 0) {
 				m.ray_hand = in.hand_valid[1] ? 1 : (in.hand_valid[0] ? 0 : -1);
 			}
-			/* Each trigger fires its own hand's pistol and makes that hand the
-			 * pointer (right trigger = right gun, left trigger = left gun). */
 			m.pending_click = false;
-			for (int h = 0; h < 2; h++) {
-				if (edge[h] && in.hand_valid[h] && !m.swallow[h]) {
-					if (m.ray_hand != h) {
-						m.ray_hand = h;
+			if (m.calib_sample_hand >= 0) {
+				/* Calibration sampling owns the selected hand's trigger and
+				 * suppresses row clicks. Wait for the starting click to be
+				 * released, then capture the next trigger press. */
+				int sh = m.calib_sample_hand;
+				if (!in.hand_valid[sh] || in.hand_fixed[sh]) {
+					m.calib_sample_hand = -1;
+					m.calib_wait_release = false;
+					m.calib_capture = false;
+					m.set_status(L"6DoF 手柄已断开，校准取消");
+					ov_log("menu: ctrl6dof calib cancelled (hand %d invalid/fixed)", sh);
+				} else if (m.calib_wait_release) {
+					if (!in.trigger[sh]) {
+						m.calib_wait_release = false;
 						m.mark_dirty();
-						ov_log("menu: pointer hand -> %d", h);
 					}
-					m.click_hand = h;
-					m.pending_click = true;
-					break;
+				} else if (edge[sh]) {
+					m.calib_capture = true;
+				}
+			} else {
+				/* Each trigger fires its own hand's pistol and makes that hand the
+				 * pointer (right trigger = right gun, left trigger = left gun). */
+				for (int h = 0; h < 2; h++) {
+					if (edge[h] && in.hand_valid[h] && !m.swallow[h]) {
+						if (m.ray_hand != h) {
+							m.ray_hand = h;
+							m.mark_dirty();
+							ov_log("menu: pointer hand -> %d", h);
+						}
+						m.click_hand = h;
+						m.pending_click = true;
+						break;
+					}
 				}
 			}
 		}
@@ -922,13 +1168,20 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		m.hand_fixed[i] = in.hand_fixed[i] != 0;
 		if (m.aim_valid[i]) {
 			bool fx = m.hand_fixed[i];
-			m.aim[i] = aim_pose_of(in.hand[i], fx ? m.cf20_gun_yaw : m.gun_yaw,
-			                       fx ? m.cf20_gun_pitch : m.gun_pitch);
+			bool cal6 = (!fx && m.ctrl_cal_valid[i]);
+			/* A calibrated 6DoF hand is already corrected by the runtime, so the
+			 * legacy 35 deg overlay tilt / old saved gun trim must not stack on it. */
+			float yaw = fx ? m.cf20_gun_yaw : (cal6 ? 0.0f : m.gun_yaw);
+			float pitch = fx ? m.cf20_gun_pitch : (cal6 ? 0.0f : m.gun_pitch);
+			m.aim[i] = aim_pose_of(in.hand[i], yaw, pitch);
 		}
 	}
 
 	if (m.state == SU_CLOSED) {
 		m.pending_click = false;
+		m.calib_sample_hand = -1;
+		m.calib_wait_release = false;
+		m.calib_capture = false;
 		m.status[0] = 0;
 		m.ray_hit = false;
 		m.hover_item = -1;
@@ -950,6 +1203,15 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	float right_x, right_y, right_z, up_x, up_y, up_z;
 	ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 1.0f, 0.0f, 0.0f, &right_x, &right_y, &right_z);
 	ov_quat_rotate(yq_x, yq_y, yq_z, yq_w, 0.0f, 1.0f, 0.0f, &up_x, &up_y, &up_z);
+
+	/* Sample once the menu target position for this frame is known. */
+	if (m.calib_capture) {
+		m.calib_capture = false;
+		int sh = m.calib_sample_hand;
+		m.calib_sample_hand = -1;
+		m.calib_wait_release = false;
+		ctrl_calib_capture(m, ctrl, sh, mpx, mpy, mpz);
+	}
 
 	int h = m.ray_hand;
 	bool hit = false;
@@ -992,7 +1254,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	m.ray_hit = hit;
 	m.hover_item = -1;
 	m.hover_part = SU_PART_ROW;
-	if (hit) {
+	if (hit && m.calib_sample_hand < 0) {
 		m.ray_x = u * SU_W;
 		m.ray_y = v * SU_H;
 		int row = (int)((m.ray_y - SU_ROW_Y0) / SU_ROW_H);
@@ -1022,7 +1284,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			int kind = m.rows()[item].kind;
 			int arg = m.rows()[item].arg;
 			bool simple = (kind == SU_K_RECENTER || kind == SU_K_CALIB || kind == SU_K_DONE || kind == SU_K_CLOSE ||
-			               kind == SU_K_PASSTHRU);
+			               kind == SU_K_PASSTHRU || kind_is_ctrl_cal(kind));
 			if (simple || part == SU_PART_MINUS || part == SU_PART_PLUS) {
 				activate(m, ctrl, kind, part, arg);
 			}

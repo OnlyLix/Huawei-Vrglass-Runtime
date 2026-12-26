@@ -1272,7 +1272,7 @@ namespace HWvrglassSetup
                 if (system && !Setup.IsAdmin())
                 {
                     // need admin to set the OpenXR runtime / register the switch task
-                    return RelaunchElevated(JoinArgs(args, 1), true);
+                    return RelaunchElevated(JoinArgs(args, 0), true);
                 }
                 EnvInfo env = new EnvInfo();
                 List<CheckResult> res = EnvCheck.Run(env);

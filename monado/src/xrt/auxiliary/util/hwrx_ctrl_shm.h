@@ -71,6 +71,14 @@ enum hwrx_shm_cmd_kind
 	HWRX_CMD_SPACECAL_FEED = 9,   /*!< i0 = source device index, i1 = target device index */
 	HWRX_CMD_SPACECAL_APPLY = 10, /*!< i0 = profile / target index (0 = active profile) */
 	HWRX_CMD_SPACECAL_CANCEL = 11,/*!< cancel the current sampling session */
+
+	/* 6DoF controller calibration flow (overlay menu -> runtime).
+	 * SET: i0 = hand (0 left / 1 right); the correction quaternion (xyzw)
+	 *      is staged in hwrx_shm_ctrl::ctrl_calib_cmd_q before sending.
+	 * RESET: clear both hands and restore the factory-overlay defaults.
+	 * Do not renumber. */
+	HWRX_CMD_CTRL_CALIB_SET = 12,
+	HWRX_CMD_CTRL_CALIB_RESET = 13,
 };
 
 /* Number of remappable physical controller buttons (6 per hand):
@@ -176,6 +184,20 @@ struct hwrx_shm_ctrl
 	volatile int32_t seated_mode;
 	volatile int32_t seated_app;
 	volatile uint32_t seated_tick_ms;
+
+	/* 6DoF controller calibration (per-hand correction quaternion applied on
+	 * top of the kit's factory grip frame). Appended at the end for the same
+	 * backwards-compatibility reason as the seated handshake above.
+	 *   ctrl_calib_seq:  seqlock guarding valid/q/gen below
+	 *   ctrl_calib_gen:  bumped whenever valid/q change
+	 *   valid[2]:        1 = calibrated, 0 = factory default
+	 *   q[2][4]:         xyzw right-multiplied correction, hand 0=L 1=R
+	 *   cmd_q[4]:        overlay -> runtime payload for CTRL_CALIB_SET */
+	volatile uint32_t ctrl_calib_seq;
+	volatile uint32_t ctrl_calib_gen;
+	volatile int32_t ctrl_calib_valid[2];
+	volatile float ctrl_calib_q[2][4];
+	volatile float ctrl_calib_cmd_q[4];
 };
 
 struct hwrx_shm_input_block
@@ -235,6 +257,57 @@ hwrx_shm_state_read(const struct hwrx_shm_ctrl *ctrl, struct hwrx_shm_state *out
 			if (out != NULL) {
 				*out = st;
 			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Read the 6DoF controller calibration block (seqlock). Returns 1 on success.
+ * Invalid hands are returned with the identity quaternion. */
+static inline int
+hwrx_shm_ctrl_calib_read(const struct hwrx_shm_ctrl *ctrl,
+                         int32_t valid_out[2],
+                         float q_out[2][4],
+                         uint32_t *gen_out)
+{
+	if (ctrl == NULL) {
+		return 0;
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = ctrl->ctrl_calib_seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		uint32_t gen = ctrl->ctrl_calib_gen;
+		int32_t v[2];
+		float q[2][4];
+		for (int h = 0; h < 2; h++) {
+			v[h] = ctrl->ctrl_calib_valid[h];
+			for (int k = 0; k < 4; k++) {
+				q[h][k] = ctrl->ctrl_calib_q[h][k];
+			}
+		}
+		MemoryBarrier();
+		uint32_t s1 = ctrl->ctrl_calib_seq;
+		if (s0 == s1) {
+			for (int h = 0; h < 2; h++) {
+				int ok = (v[h] != 0);
+				float n2 = q[h][0] * q[h][0] + q[h][1] * q[h][1] + q[h][2] * q[h][2] + q[h][3] * q[h][3];
+				if (!ok || n2 < 1e-6f) {
+					v[h] = 0;
+					q[h][0] = 0.0f;
+					q[h][1] = 0.0f;
+					q[h][2] = 0.0f;
+					q[h][3] = 1.0f;
+				}
+				if (valid_out != NULL) valid_out[h] = v[h];
+				if (q_out != NULL) {
+					for (int k = 0; k < 4; k++) q_out[h][k] = q[h][k];
+				}
+			}
+			if (gen_out != NULL) *gen_out = gen;
 			return 1;
 		}
 	}

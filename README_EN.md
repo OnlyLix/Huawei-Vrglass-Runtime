@@ -118,11 +118,13 @@ Core capabilities:
 - The compositor output window does not appear on the taskbar by default (tool window, not in Alt+Tab); only the control center remains on the taskbar. If needed, enable “Show output window in taskbar” under Developer Options on the Desktop page; restart the runtime after saving.
 - Desktop mirror window (`hwrx-desktop`): three modes — in front of you / fixed at a position in space / move to front (developer mode); after switching modes, settings of other modes become dimmed and read-only. Desktop texture supersampling `desktop.ss` defaults to 2.0 (1.0–2.5, step 0.5).
 - Built-in compositor desktop preview window (`preview.*`): shows a cropped view of the application's right-eye projection texture inside VR; only available while a VR session is running, with runtime toggle and reset; the game desktop window can shrink to the top-right corner (`window.shrink_game`).
-- OpenXR API Layer manager: the control center's “Layers” page lists explicit / implicit layers with pre-checks, global enable/disable, and per-application add / switch / delete rules; HKLM implicit-layer operations request administrator privileges automatically; `hwrx-layer.exe` supports `--rules` and `--run` injection, all off by default. Changes take effect on the next application session.
+- OpenXR API Layer manager: the control center's “Layers” page lists explicit / implicit layers with pre-checks, global enable/disable, and per-application add / switch / delete rules; per-app disabling of implicit layers writes the layer manifest's `disable_environment` variable; duplicate-name x64 / x86 layers toggle together and 32-bit x86 layers are marked incompatible and refused (verified with VectorXR 0.21.0 and OFXR Bridge 0.5.0); HKLM implicit-layer operations request administrator privileges automatically; `hwrx-layer.exe` supports `--rules` and `--run` injection, all off by default. Changes take effect on the next application session.
 - All-in-one overlay (`hwrx-overlay`): main menu / desktop / calibration space.
   - The main menu is grouped by function: reset view, IPD, distance, size, input, camera passthrough, calibration space, gunshot sound / vibration, etc.; in menu mode, hand and gun models are scaled to 0.5.
-  - Calibration space: sharpness test chart, IPD, distance, size, curvature, height, muzzle yaw / pitch.
+  - Calibration space: sharpness test chart, IPD, distance, size, curvature, height, muzzle yaw / pitch, plus **6DoF controller calibration** with independent left/right sampling, persistent storage, and restore-default.
   - Camera passthrough toggle (posehost frame capture + compositor background layer).
+- Root-level `OpenXR.exe` direct launcher: opens the control center showing “正在启动” (starting) → closes the official assistant / SteamVR → shows “启动成功” (started) → starts the runtime and detects the glasses; if the official assistant is already open it shows “官方助手已打开，请关闭” and waits for it to close. The top-right X cleans up the runtime and closes the window only; the OpenVR button opens the official assistant after cleanup.
+- Control center save button is mutually exclusive by setting type: “保存” for immediate settings only, “保存并重启运行时” when any restart-required setting changed; “撤销” is preserved.
 - One-click switcher `hwrx-switch`: switches back and forth between the official assistant and the OpenXR runtime.
 - Utility tools: `hwrx-light` (wake panel), `hwrx-pcmode` (switch back to PC mode), `hwrx-display-reset.ps1` (recover display output after panel issues).
 
@@ -160,6 +162,16 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 
 - All figures above are measured from raw CTS output during development (case counts / assertion counts / runtime).
 - Interactive cases requiring real user input / head movement were only partially tried as optional runs; no “full interactive suite passed in one run” CTS report exists, so this project **does not claim Khronos OpenXR conformance certification**. The automated suite (all cases not requiring human operation) currently has 0 failures.
+
+### Runtime and Tool Regression Tests (2026-12-26)
+
+| Area | Scope and Result |
+| --- | --- |
+| Control center settings | Simulated standard-user environment (dev environment masked); developer mode enabled and all 70 editable settings modified and saved across 10 rounds: 700 persistence checks passed, undo (immediate / restart), developer toggle, and relaunch passed; 0 errors / 0 warnings |
+| Runtime switch flow | 10 consecutive rounds on the real install directory: desktop shortcut starts official assistant + sidebar → sidebar switches to OpenXR → X close and cleanup → open official assistant again → switch to OpenXR again → OpenVR button returns to official assistant → close official assistant; 10/10 passed with no leftover processes |
+| `OpenXR.exe` direct launch | With the official assistant open, stays at “官方助手已打开，请关闭”; after closing it, continues to start the runtime and detect glasses; passed |
+| 6DoF controller calibration | On-device left / right sampling, save, reload after restart, and restore default; passed |
+| OpenXR API Layer manager | Real VectorXR 0.21.0 / OFXR Bridge 0.5.0 layers: per-app implicit-layer disable, duplicate x64/x86 group toggle, x86 incompatibility rejection; passed |
 
 ### Real Application Tests
 
@@ -260,9 +272,9 @@ Huawei-Vrglass-Runtime/
    - Component paths page: auto-detect and confirm the four paths for official assistant / Steam / SteamVR / 6DoF driver (missing items can be browsed and selected manually);
    - Install location page: defaults to `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`, changeable;
    - Click “Install” to extract files and finish configuration.
-4. After installation, a “VRGlass 助手” shortcut appears on the desktop and Start menu (starts the official assistant first, with an OpenXR switch button in its sidebar).
+4. After installation, a “VRGlass 助手” shortcut appears on the desktop and Start menu (starts the official assistant first, with an OpenXR switch button in its sidebar); the install root also provides `OpenXR.exe` for direct runtime launch.
 
-The installer writes `assistant_dir.txt` and `env_paths.txt`, registers the scheduled task `HwrxSetOpenXR` (for UAC-free OpenXR runtime switching), sets this runtime as the system OpenXR runtime (the previous setting is backed up automatically), and adds `<install dir>\tools` to the user PATH.
+The installer writes `assistant_dir.txt` and `env_paths.txt`, registers the scheduled tasks `HwrxSetOpenXR` (UAC-free OpenXR runtime switching) and `HwrxStopConflicts` (elevated close of official assistant / SteamVR), sets this runtime as the system OpenXR runtime (the previous setting is backed up automatically), and adds `<install dir>\tools` to the user PATH.
 
 > For checksums of the installer and documentation, refer to the Release page and `SHA256SUMS.txt`.
 
@@ -290,7 +302,7 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 
 ### Running
 
-- After starting the runtime, click the switch button in the control center (or the OpenXR button in the official assistant sidebar) to switch between “official assistant / this runtime”.
+- After starting the runtime, click the switch button in the control center (or the OpenXR button in the official assistant sidebar) to switch between “official assistant / this runtime”; you can also run `OpenXR.exe` in the install root directly. If the official assistant is already open, `OpenXR.exe` shows “官方助手已打开，请关闭” and waits until it is closed before starting.
 - Then launch OpenXR applications directly from Steam or the command line; they will use this runtime (after `install-openxr.ps1`, the system `ActiveRuntime` points to this runtime).
 
 ---
@@ -313,9 +325,9 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 ### Common Scenarios
 
 - **Launch a game from Steam**: the installer has set this runtime as the system OpenXR runtime; start the runtime and then launch the game directly (SteamVR-only games need an external translation layer).
-- **Switch runtimes**: use the “OpenXR / OpenVR” switch button in the control center, or run `tools\hwrx-switch.exe --to-runtime` / `--to-official`.
-- **In-VR controls**: long-press the menu button to open the main menu for reset view, IPD, distance, size, input, camera passthrough, calibration space, gunshot sound / vibration, etc.; in menu mode, hand and gun models are scaled to 0.5.
-- **Use OpenXR API Layers (such as OpenXR Toolkit)**: enable the layer on the control center's “Layers” page, or inject it into a single application with `hwrx-layer.exe --run <exe>`; all off by default, effective on the next application session.
+- **Switch runtimes**: use the “OpenXR / OpenVR” switch button in the control center, the root `OpenXR.exe`, or run `tools\hwrx-switch.exe --to-runtime` / `--to-official`. The top-right X only cleans up the runtime and closes the window; the OpenVR button opens the official assistant after cleanup.
+- **In-VR controls**: long-press the menu button to open the main menu for reset view, IPD, distance, size, input, camera passthrough, calibration space, gunshot sound / vibration, etc.; in menu mode, hand and gun models are scaled to 0.5. Use Calibration Space → 6DoF Controller Calibration to sample left / right hands separately by pointing at the center crosshair and pressing the trigger.
+- **Use OpenXR API Layers (such as OpenXR Toolkit)**: enable the layer on the control center's “Layers” page, or inject it into a single application with `hwrx-layer.exe --run <exe>`; per-app disabling of implicit layers writes the manifest's `disable_environment`; all off by default, effective on the next application session.
 - **3DoF without the kit**: connect only the headset; `hwrx-3dof` publishes poses automatically. For an external controller, enable CF20 Bluetooth controller on the control center's “Input” page and complete the Bluetooth connection.
 
 ---
@@ -486,8 +498,11 @@ Switcher between the official assistant and this runtime (the GUI is the button 
 
 | Argument | Description |
 | --- | --- |
-| `--to-runtime` | Windowless switch: stop the official assistant and start this runtime |
+| `--to-runtime` | Opens the control center boot window (starting → closes conflicts → starts runtime and detects glasses) |
 | `--to-official` | Windowless switch: stop this runtime and restore the official assistant |
+| `--cleanup-runtime` | Stop this runtime and clean up processes only, without opening the official assistant (paired with `--keep-panel` for the control center X) |
+| `--overlay-only` | Draw the sidebar OpenXR switch button on the official assistant only |
+| `--sync-openxr` | Point the system OpenXR `ActiveRuntime` back to this runtime only |
 | `--launch` | Start the official assistant and draw the OpenXR switch button in its sidebar (`--target`, `--assistant`, `--anchor`, `--btn-x/y/w/h`, `--bg/--fg/--hot` customizable) |
 | `--official` | Ensure only one official assistant instance is running |
 | `--paths` | Print resolved tool / runtime / official assistant paths on this machine |
@@ -499,11 +514,11 @@ OpenXR API Layer manager CLI (the same features are available on the control cen
 
 | Command | Description |
 | --- | --- |
-| `--list` | List explicit / implicit layers with pre-checks |
-| `--enable <layer>` | Globally enable the specified layer (writes HKLM implicit layer, auto-elevates) |
-| `--disable <layer>` | Globally disable the specified layer |
-| `--disable-all` | Disable all layers managed by this tool |
-| `--app <exe> --layer <name> --enable\|--disable\|--delete` | Add / switch / delete a per-application layer rule |
+| `--list` | List explicit / implicit layers with pre-checks (including x86 incompatibility flags) |
+| `--enable <layer-name-or-manifest>` | Globally enable the specified layer (writes HKLM implicit layer, auto-elevates); duplicate-name layers toggle together, or pass a manifest path to target a single one |
+| `--disable <layer-name-or-manifest>` | Globally disable the specified layer; duplicate-name layers toggle together |
+| `--disable-all` | Disable all layers managed by this tool one by one |
+| `--app <exe> --layer <name> --enable\|--disable\|--delete` | Add / switch / delete a per-application layer rule; disabling an implicit layer writes the manifest's `disable_environment` variable |
 | `--rules` | List per-application rules |
 | `--show-env <exe>` | Show layer environment variables effective for the given exe |
 | `--run <exe> [args...]` | Launch the specified exe with layers injected (all off by default) |
@@ -522,12 +537,14 @@ python tools\hwrx_config.py --force    # config file takes precedence over exist
 | Script | Arguments | Description |
 | --- | --- | --- |
 | `start.ps1` | `-Game <AppID>`; `-NoDesktop` | Calls `run_runtime.ps1` to start the runtime; optionally launches a Steam game |
-| `run_runtime.ps1` | `-SkipGuard`; `-Force` | Guard checks (panel is a DisplayPort monitor, official assistant not occupying it) → stop old instances → start posehost / monado-service / 3dof / fusion / desktop / overlay / control center |
+| `OpenXR.exe` | — | Root-level direct launcher: opens the control center in `--boot-direct` mode; waits for an already-open official assistant to close |
+| `run_runtime.ps1` | `-SkipGuard`; `-Force`; `-BootPanelPid <pid>` | Guard checks (panel is a DisplayPort monitor, official assistant not occupying it) → stop old instances → start posehost / monado-service / 3dof / fusion / desktop / overlay / control center; `-BootPanelPid` keeps the boot control center alive |
 | `stop.ps1` | — | Calls `hwrx-switch.exe --to-official` to switch back to the official assistant and stop the runtime |
 | `install-openxr.ps1` | `-Uninstall` | Write / restore system OpenXR `ActiveRuntime` as administrator |
 | `apply-openxr.ps1` | — | Called by scheduled task `HwrxSetOpenXR`; switches `ActiveRuntime` according to `openxr.target` |
-| `register-openxr-task.ps1` | — | Registers the `HwrxSetOpenXR` scheduled task |
-| `tools\hwrx-display-reset.ps1` | `-Quiet` | Recovers display output after panel issues (black screen / not mounted as a monitor) |
+| `register-openxr-task.ps1` | — | Registers the `HwrxSetOpenXR` and `HwrxStopConflicts` scheduled tasks |
+| `stop-conflicts.ps1` | — | Runs elevated via `HwrxStopConflicts`; closes official assistant / SteamVR and logs to `tools\stop-conflicts.log` |
+| `tools\hwrx-display-reset.ps1` | `-Quiet`; `-ProbeOnly` | Recovers display output after panel issues; `-ProbeOnly` performs a read-only panel readiness probe |
 
 ### Installer
 
@@ -537,7 +554,7 @@ HWvrglass-Runtime-Setup-V1.1.exe                       # GUI wizard (default)
   --install <dir> [--no-shortcuts] [--no-system]             # silent install to the specified directory (for automated tests)
 ```
 
-The `uninstall.exe` in the install directory handles uninstall: stops runtime processes, restores the original OpenXR setting, removes the `HwrxSetOpenXR` scheduled task and PATH entry, deletes desktop / Start menu shortcuts, and deletes the entire install directory.
+The `uninstall.exe` in the install directory handles uninstall: stops runtime processes, restores the original OpenXR setting, removes the `HwrxSetOpenXR` / `HwrxStopConflicts` scheduled tasks and PATH entry, deletes desktop / Start menu shortcuts, and deletes the entire install directory.
 ---
 
 ## Development Guide
@@ -662,7 +679,13 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 A: First run `tools\hwrx-display-reset.ps1` to recover display output, or unplug the headset USB-C for 10 seconds and reconnect. Panel wake-up (`hwrx-light` / `hwrx-pcmode`) may fail probabilistically; reconnect the official assistant and retry.
 
 **Q: `run_runtime.ps1` says the official assistant is running and refuses to start?**
-A: This runtime will not start while the official assistant occupies the panel. Switch to OpenXR via the top bar / control center first, or close the official assistant before starting.
+A: This runtime will not start while the official assistant occupies the panel. Switch via the desktop shortcut / control center (which closes the official assistant with the elevated `HwrxStopConflicts` task), or run `OpenXR.exe`: if the official assistant is already open, the control center shows “官方助手已打开，请关闭” and continues once you close it manually.
+
+**Q: What is the difference between the top-right X and the OpenVR button?**
+A: X shows “正在关闭”, cleans up this runtime, and closes the window only without opening the official assistant. The OpenVR button performs the same cleanup and then opens the official assistant with its sidebar OpenXR button.
+
+**Q: 6DoF controllers point in a wrong direction, or the controller model is rotated in games?**
+A: Open the in-VR main menu → Calibration Space → “6DoF 手柄校准”, click Left Calibration / Right Calibration, point the controller with the ring facing up at the center crosshair and press the trigger once to sample. Left / right corrections are saved independently in `hwrx.desktop.state.ctrl6dof`, loaded after restart, and cleared together by Restore Default.
 
 **Q: OpenXR applications cannot find this runtime?**
 A: Confirm that `install-openxr.ps1` (administrator) has been run, or that the installer has pointed `ActiveRuntime` to `runtime\openxr_hwrx.json`; you can also run `tools\hwrx-switch.exe --to-runtime` to switch.
@@ -674,7 +697,7 @@ A: This runtime only supports OpenXR applications that declare the required exte
 A: Switch interaction profiles (Generic / Touch) in the control center / main menu, and adjust the effective trigger level and thumbstick deadzone.
 
 **Q: An OpenXR API Layer added in the layer manager does not take effect?**
-A: Layer settings take effect on the next application session; verify that the layer's extension is declared by this runtime and that `hwrx-layer.exe --show-env <exe>` outputs correctly.
+A: Layer settings take effect on the next application session; verify that the layer's extension is declared by this runtime and that `hwrx-layer.exe --show-env <exe>` outputs correctly (implicit layers emit their `disable_environment` variable). Duplicate-name x64 / x86 layers toggle together, and 32-bit x86 layers are marked incompatible and refused.
 
 **Q: The external CF20 controller cannot connect?**
 A: Enable CF20 on the control center's “Input” page and connect Bluetooth (previously connected addresses are cached for direct connection); the 6DoF kit always takes precedence when present.

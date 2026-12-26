@@ -4,6 +4,11 @@
 
 ### 运行时
 
+- 新增 6DoF 手柄校准：VR 校准空间增加「6DoF 手柄校准」分组（左手校准 / 右手校准 / 恢复默认）。将所选手柄圆环朝上指向中心准星并按扳机采样，生成的四元数修正按左右手独立右乘到 grip / aim 位姿（第三方应用与 overlay 看到同一修正）；校准量持久化到安装目录 `hwrx.desktop.state.ctrl6dof`，重启运行时自动加载，恢复默认会同时清除左右手校准。未校准时仍使用原有枪口偏航 / 俯仰微调。
+- 控制中心启动 / 关闭状态机：安装根目录新增 `OpenXR.exe`，直接以 `--boot-direct` 打开控制中心；窗口立即显示「正在启动」，通过提权计划任务 `HwrxStopConflicts` 关闭官方助手与 SteamVR 后显示「启动成功」，再启动运行时并用只读面板探针显示「启动成功 · 已检测到眼镜 / 未检测到眼镜接入」。若 `OpenXR.exe` 启动时官方助手已打开，控制中心保持「官方助手已打开，请关闭」并等待其关闭后再继续，不强制结束助手。右上角 X 显示「正在关闭」，清理运行时后直接关闭窗口，不自动拉起官方助手；首页「OpenVR」按钮先走同一关闭流程，清理完成后才打开官方助手与侧栏切换按钮。
+- 设置页主按钮按修改类型显示：仅修改即时生效设置时只显示「保存」，修改了需要重启才生效的设置时只显示「保存并重启运行时」，两种按钮互斥；「撤销」按钮保留。修复显示页「待机会话」（`runtime.idle_session`）未绘制导致无法设置的问题。
+- OpenXR API Layer 管理器增强：隐式层按应用禁用改为写入各层 manifest 声明的 `disable_environment` 环境变量（实测 VectorXR、OFXR Bridge、OFXR foveated）；同名 x64 / x86 manifest 按层名统一启用 / 禁用，传 manifest 路径可精确操作单条；通过 DLL PE 头识别 32 位 x86 层并标记为不兼容，控制中心拒绝启用。已用 VectorXR 0.21.0 与 OFXR Bridge 0.5.0 完成真实层验证。
+- 显示面板预检：`hwrx-display-reset.ps1 -ProbeOnly` 只读判断眼镜面板是否已作为显示器就绪；控制中心启动完成后据此报告眼镜接入状态。`hwrx-switch --to-runtime` 改为打开控制中心启动窗口，新增 `--cleanup-runtime`、`--overlay-only`、`--keep-panel`、`--sync-openxr` 供控制中心收尾与运行时自愈使用。
 - 定时器精度：`posehost`、`hwrx-3dof`、`hwrx-fusion` 与桌面模式窗口 `hwrx-desktop` 启动时调用 `timeBeginPeriod(1)`（并链接 `winmm.lib`）。此前未调用时 `Sleep(5)` / `Sleep(1)` 被 Windows 量化到 15.6 ms（实测 15.79 / 15.77 ms，均约 63 Hz）；`posehost` 实测降到 5.98 ms（约 167 Hz）、`hwrx-3dof` 约 2.04 ms（约 489 Hz），`hwrx-3dof.exe simulate` 实测发布节拍由约 63 Hz 提高到约 450~480 Hz；`hwrx-desktop` 的 90 Hz 排程 `Sleep(11)` 由被量化到 15.6 ms 恢复为约 11.5 ms 节拍。`posehost` 退出时在 `fakehost.log` 记录 `done, polls=… avg=… Hz` 作为验收数。
 - 3DoF 头部姿态补一帧角速度外推：此前 `from3d` 不走预测，采样年龄全额落到显示上；现在与 6DoF 使用同一套半角四元数外推与 `1/refresh_hz` 上限，角速度取眼镜 IMU（`ang3`，已在校准坐标系），位置不外推。
 - 驱动内逐秒打印的临时探针统一受 `HWRX_DIAG_RAW=1` 门控，默认关闭：改进 2 覆盖共享内存原始值、`HUAWEI_CTRL_DIAG`、`HUAWEI_CTRL_DBG` 三处；本轮补齐 `huawei_hmd_pose.c` 中另两处带 `fflush(stderr)` 的探针（`HUAWEI_DIAG out`、`HWAPP head`），`hwrx_diag_raw()` 原型补进 `huawei_interface.h`。错误、重连、崩溃与自愈等事件级日志保持原样。
@@ -21,13 +26,18 @@
 
 ### 工具与文档
 
+- 新增根目录直接启动器 `OpenXR.exe`（源码 `launcher\OpenXR.c`、构建脚本 `launcher\build.cmd`，已纳入 `build_tools.cmd`）；安装后与 `uninstall.exe` 同级。
+- 新增提权关闭脚本 `packaging\stop-conflicts.ps1` 与计划任务 `HwrxStopConflicts`；`register-openxr-task.ps1` 同时注册 `HwrxSetOpenXR` 与 `HwrxStopConflicts`，卸载器同步删除两项任务。安装程序提权后保留命令行参数（修复 `--install` 静默安装参数在 UAC 提权后丢失）。
+- 修复 `hwrx-switch` 在普通安装机上找不到官方助手启动任务标记时无法恢复助手的问题（无旧标记时改为查询实际计划任务）。
+- 更新中文使用说明 PDF（新增 `OpenXR.exe` 启动 / 关闭流程、6DoF 手柄校准、保存按钮条件显示、隐藏设置修复与层管理增强），随 V1.1 下载包重新发布。
+- 修复 V1.1 安装向导窗口标题与欢迎页仍显示 `V1.0` 的问题，统一显示 `V1.1`。
+- 验证记录：开发者模式全部设置 UI 压测 10 轮（10×70 项持久化校验全部通过，0 error / 0 warning）；真实安装目录运行时开关压测 10 轮全部通过（平均约 77.5 s/轮，无残留进程）；6DoF 手柄校准左右手采样保存、重启加载、恢复默认真机通过；VectorXR 0.21.0 / OFXR Bridge 0.5.0 层管理复测通过。
 - 新增 `tools\selfcheck\hwrx-selfcheck.exe`（运行环境自检，导出 `hwrx_selfcheck.txt`）与 `tools\watch\hwrx-watch.exe`，纳入 `build_tools.cmd`，生成的报告文件已加入 `.gitignore`。
 - 控制中心新增「导出自检报告」按钮。
 - 日志限容：启动时把 `panel_guard.log`、`watch.log`、`hwrx-switch.log`、`panel_pose.log`、`oxr_err.log`、`panel_cf20.log` 等诊断日志按“超过 1 MB 只留尾部 256 KB”裁剪，首行写裁剪说明；只裁自己产生的文件名，用户放的日志不动，写入方零改动。
 - `README.md` / `README.txt` 增补「日志与磁盘占用」「姿态链路上的定时器精度」与可选测量环境变量说明，并更新目录结构。
 - 新增英文版说明 `README_EN.md`（与 `README.md` 同目录），并在中文主 README 顶部提供链接；项目名更名为 `Huawei-Vrglass-Runtime`，V1.1 发布附件文件名与默认安装目录保持不变。
 - 新增中文使用说明 PDF `Huawei-Vrglass-Runtime-V1.1-使用说明.pdf`，随 V1.1 下载包发布；内容覆盖安装 / 启动 / 卸载、VR 主菜单与校准空间、控制中心逐页设置、全部配置项、命令行脚本与故障排查。
-- 修复 V1.1 安装向导窗口标题与欢迎页仍显示 `V1.0` 的问题，统一显示 `V1.1`。
 
 ## V1.0 — 2026-12-23
 

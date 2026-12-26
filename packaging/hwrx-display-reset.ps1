@@ -17,7 +17,7 @@
 #   2. cycle the glasses' USB composite device (real VBUS drop, re-negotiates DP alt mode),
 #   3. cycle the NVIDIA adapter that owns the panel's DP output (needs admin),
 #   4. report, and tell the user the 10 second unplug if that was not enough.
-param([switch]$Quiet)
+param([switch]$Quiet, [switch]$ProbeOnly)
 
 # The log always lands next to the program that owns us, never in whatever
 # folder we happened to be started from.
@@ -54,6 +54,16 @@ function Test-PanelFine($p) {
 	# tech is logged for the record but not required: WMI occasionally drops the row
 	# even while the panel is present, and the screen count is the harder evidence.
 	return ($p.Ok -and $p.Screens -ge 2)
+}
+
+# Read-only probe used by hwrx-switch before it stops the official assistant:
+# never stops a process, never touches a device. Exit 0 = panel is usable as a
+# monitor right now, exit 3 = panel missing/phantom and the switch must not start.
+if ($ProbeOnly) {
+	$p = Get-Panel
+	Say ("probe: ok={0} tech={1} screens={2}" -f $p.Ok, $p.Tech, $p.Screens)
+	if (Test-PanelFine $p) { exit 0 }
+	exit 3
 }
 
 function Wait-Panel([int]$seconds = 5) {

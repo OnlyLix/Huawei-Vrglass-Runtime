@@ -108,16 +108,22 @@
   │   控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示   │
   │   在任务栏」，保存后重启运行时生效                                       │
   │ · OpenXR API Layer 管理器：控制中心「层管理」页列出显式/隐式层并预检， │
-  │   全局启停、按应用规则添加/切换/删除；HKLM 隐式层操作自动申请管理员；   │
-  │   hwrx-layer.exe 支持 --rules / --run 启动注入，默认全关。              │
-  │   下一个应用会话生效；真机层装配与 Toolkit 实测待主电脑验证             │
+  │   全局启停、按应用规则添加/切换/删除；隐式层按应用禁用写入 manifest 的  │
+  │   disable_environment；同名 x64/x86 层统一开关，x86 层标不兼容并拒绝； │
+  │   hwrx-layer.exe 支持 --rules / --run 启动注入，默认全关；已用          │
+  │   VectorXR 0.21.0 与 OFXR Bridge 0.5.0 实测通过                         │
   │ · 三合一 overlay（hwrx-overlay）：主菜单 / 桌面 / 校准空间               │
   │   - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准   │
   │     空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5                    │
-  │   - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航/俯仰  │
+  │   - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航/俯仰；│
+  │     新增「6DoF 手柄校准」左右手独立指向准星采样、持久化与恢复默认        │
   │   - 桌面三种模式：放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式） │
   │     切换模式后其他模式设置自动变暗不可调                                 │
   │   - 相机透视开关（posehost 抓帧 + 合成器背景层）                         │
+  │ · 根目录 OpenXR.exe 直接启动：显示正在启动→关闭互斥项→启动成功→检测眼镜 │
+  │   官方助手已打开时提示“官方助手已打开，请关闭”并等待；X 只清理并关窗口， │
+  │   OpenVR 按钮清理完成后再打开官方助手                                    │
+  │ · 设置页保存按钮按修改类型互斥显示（保存 / 保存并重启运行时），保留撤销  │
   │ · 一键切换器 hwrx-switch：官方助手 / OpenXR 运行时往返切换               │
   │ · 辅助工具：hwrx-light（点亮面板）、hwrx-pcmode（切回 PC 模式）、        │
   │   hwrx-display-reset.ps1（面板异常恢复）                                 │
@@ -354,6 +360,7 @@
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
     HWvrglass-Runtime-V1.1/
+      OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
       uninstall.exe             （安装时由 build_installer.cmd 编译放入）
@@ -371,7 +378,8 @@
         hwrx-desktop.exe / hwrx-light.exe / hwrx-pcmode.exe / hwrx-layer.exe
         hwrx-selfcheck.exe / hwrx-watch.exe
         hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
-        apply-openxr.ps1 / register-openxr-task.ps1   （OpenXR 运行时切换任务）
+        apply-openxr.ps1 / register-openxr-task.ps1 / stop-conflicts.ps1
+        （OpenXR 运行时切换与 HwrxStopConflicts 提权关闭互斥项任务）
         hwrx.desktop.state
         3dof/hwrx-3dof.exe
         fusion/hwrx-fusion.exe
@@ -399,10 +407,11 @@
   才能下一步（缺项不再直接报错退出）；第 3 步默认安装到 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
   （可浏览更改）；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，在桌面和开始菜单
   创建「VRGlass 助手」快捷方式（hwrx-switch --launch，先启动官方助手，侧栏附带 OpenXR
-  切换按钮），注册计划任务 HwrxSetOpenXR，将本运行时设为系统 OpenXR 运行时，
-  把 <安装目录>\tools 加入用户 PATH（OpenXR 游戏可自动找到 openxr_loader.dll）。
-  安装目录根部的 uninstall.exe 负责卸载：停止运行时、恢复原 OpenXR 设置、删除计划任务
-  与 PATH 项、删除快捷方式并删除整个安装目录。
+  切换按钮），注册计划任务 HwrxSetOpenXR 与 HwrxStopConflicts，将本运行时设为系统 OpenXR
+  运行时，把 <安装目录>\tools 加入用户 PATH（OpenXR 游戏可自动找到 openxr_loader.dll）。
+  安装目录根部的 uninstall.exe 负责卸载：停止运行时、恢复原 OpenXR 设置、删除两项计划任务
+  与 PATH 项、删除快捷方式并删除整个安装目录。安装根目录的 OpenXR.exe 可直接启动运行时；
+  官方助手已打开时控制中心会提示“官方助手已打开，请关闭”并等待其关闭后继续。
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 

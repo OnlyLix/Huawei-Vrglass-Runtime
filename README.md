@@ -118,11 +118,13 @@
 - 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。
 - 桌面镜像窗（`hwrx-desktop`）：三种模式——放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）；切换模式后其他模式设置自动变暗不可调。桌面纹理超采样倍率 `desktop.ss` 默认 2.0（1.0–2.5，步进 0.5）。
 - 合成器内置桌面预览窗口（`preview.*`）：在 VR 画面中显示应用右眼投影纹理的裁剪画面，仅 VR 运行时可用，支持运行中开关与重置；游戏桌面窗口可缩小到右上角（`window.shrink_game`）。
-- OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关。下一个应用会话生效。
+- OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；隐式层按应用禁用通过各层 manifest 的 `disable_environment` 变量生效；同名 x64 / x86 层统一开关，32 位 x86 层标为不兼容并拒绝启用（已用 VectorXR 0.21.0 与 OFXR Bridge 0.5.0 实测）；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关，下一个应用会话生效。
 - 三合一 overlay（`hwrx-overlay`）：主菜单 / 桌面 / 校准空间。
   - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5。
-  - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航 / 俯仰。
+  - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航 / 俯仰；新增「6DoF 手柄校准」左右手独立采样、持久化加载与恢复默认。
   - 相机透视开关（posehost 抓帧 + 合成器背景层）。
+- 安装根目录 `OpenXR.exe` 直接启动控制中心：显示「正在启动」→ 关闭官方助手 / SteamVR →「启动成功」→ 启动运行时并检测眼镜；官方助手已打开时保持「官方助手已打开，请关闭」等待其关闭。右上角 X 清理运行时后只关闭窗口；首页「OpenVR」按钮清理完成后再打开官方助手。
+- 控制中心设置页保存按钮按修改类型互斥显示（仅即时项显示「保存」，含重启项显示「保存并重启运行时」），保留「撤销」。
 - 一键切换器 `hwrx-switch`：官方助手 / OpenXR 运行时往返切换。
 - 辅助工具：`hwrx-light`（点亮面板）、`hwrx-pcmode`（切回 PC 模式）、`hwrx-display-reset.ps1`（面板异常恢复）。
 
@@ -160,6 +162,16 @@
 
 - 以上均为开发阶段 CTS 原始输出的实测数据（用例数 / 断言数 / 耗时）。
 - 交互类（需要真人按键 / 转头）用例只做过可选的部分试跑，**没有**取得“全量含交互一次通过”的 CTS 报告，因此**不能宣称已通过 Khronos OpenXR 合规认证**。自动组（无需人操作的全部用例）当前 0 失败。
+
+### 运行时与工具回归验证（2026-12-26）
+
+| 项目 | 范围与结果 |
+| --- | --- |
+| 控制中心设置页 | 模拟普通用户环境（屏蔽开发环境），开启开发者选项后全部 70 项可编辑设置连续 10 轮逐项修改并保存校验：700 次持久化校验全部通过，撤销（即时类 / 重启类）、开发者开关、关闭重开均通过；0 error / 0 warning |
+| 运行时开关流程 | 真实安装目录连续 10 轮：桌面快捷方式启动官方助手与侧栏 → 侧栏切 OpenXR → X 关闭并清理 → 再启官方助手 → 再切 OpenXR → 点 OpenVR 切回官方助手 → 关闭官方助手；10/10 通过，无残留进程 |
+| OpenXR.exe 直接启动 | 官方助手打开时保持“官方助手已打开，请关闭”，关闭后继续启动运行时并检测眼镜；通过 |
+| 6DoF 手柄校准 | 真机完成左右手采样保存、重启加载与恢复默认；通过 |
+| OpenXR API Layer 管理 | VectorXR 0.21.0 / OFXR Bridge 0.5.0 真实层：隐式层按应用禁用、同名 x64/x86 统一开关、x86 层不兼容拦截；通过 |
 
 ### 真实应用实测
 
@@ -261,9 +273,9 @@ Huawei-Vrglass-Runtime/
    - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
    - 安装位置页：默认安装到 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`，可更改；
    - 点击「安装」释放文件并完成配置。
-4. 安装完成后，桌面与开始菜单会出现「VRGlass 助手」快捷方式（先启动官方助手，侧栏附带 OpenXR 切换按钮）。
+4. 安装完成后，桌面与开始菜单会出现「VRGlass 助手」快捷方式（先启动官方助手，侧栏附带 OpenXR 切换按钮）；安装根目录同时提供 `OpenXR.exe`，可直接启动控制中心并进入 OpenXR 运行时。
 
-安装向导会写入 `assistant_dir.txt` 与 `env_paths.txt`，注册计划任务 `HwrxSetOpenXR`（用于免 UAC 切换 OpenXR 运行时），将本运行时设为系统 OpenXR 运行时（原设置自动备份），并把 `<安装目录>\tools` 加入用户 PATH。
+安装向导会写入 `assistant_dir.txt` 与 `env_paths.txt`，注册计划任务 `HwrxSetOpenXR`（免 UAC 切换 OpenXR 运行时）与 `HwrxStopConflicts`（高权限关闭官方助手 / SteamVR），将本运行时设为系统 OpenXR 运行时（原设置自动备份），并把 `<安装目录>\tools` 加入用户 PATH。
 
 > 安装包与使用说明的校验和以 Release 页与 `SHA256SUMS.txt` 为准。
 
@@ -291,7 +303,7 @@ Huawei-Vrglass-Runtime/
 
 ### 运行
 
-- 启动运行时后，在控制中心点击切换按钮（或在官方助手侧栏点击 OpenXR 按钮）即可在“官方助手 / 本运行时”之间切换。
+- 启动运行时后，在控制中心点击切换按钮（或在官方助手侧栏点击 OpenXR 按钮）即可在“官方助手 / 本运行时”之间切换；也可直接运行安装目录根部的 `OpenXR.exe`。官方助手已打开时，`OpenXR.exe` 会显示「官方助手已打开，请关闭」并等待其关闭后继续启动。
 - 随后直接从 Steam 或命令行启动 OpenXR 应用，应用会使用本运行时（`install-openxr.ps1` 安装后由系统 `ActiveRuntime` 指向本运行时）。
 
 ---
@@ -314,9 +326,9 @@ Huawei-Vrglass-Runtime/
 ### 常见场景
 
 - **从 Steam 启动游戏**：安装向导已将本运行时设为系统 OpenXR 运行时；启动运行时后直接启动游戏即可（SteamVR 独占游戏需要外部转换层）。
-- **切换运行时**：使用控制中心的“OpenXR / OpenVR”切换按钮，或运行 `tools\hwrx-switch.exe --to-runtime` / `--to-official`。
-- **VR 内操作**：长按菜单键呼出主菜单，可调重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式下手模与枪模缩放为 0.5。
-- **使用 OpenXR API Layer（如 OpenXR Toolkit）**：在控制中心「层管理」页启用对应层，或使用 `hwrx-layer.exe --run <exe>` 为单个应用注入；默认全关，下一个应用会话生效。
+- **切换运行时**：使用控制中心的“OpenXR / OpenVR”切换按钮、安装根目录 `OpenXR.exe`，或运行 `tools\hwrx-switch.exe --to-runtime` / `--to-official`。控制中心右上角 X 只清理运行时并关闭窗口；OpenVR 按钮清理完成后再打开官方助手。
+- **VR 内操作**：长按菜单键呼出主菜单，可调重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式下手模与枪模缩放为 0.5。手柄指向偏差可在校准空间「6DoF 手柄校准」中左右手分别指向中心准星按扳机采样。
+- **使用 OpenXR API Layer（如 OpenXR Toolkit）**：在控制中心「层管理」页启用对应层，或使用 `hwrx-layer.exe --run <exe>` 为单个应用注入；隐式层按应用禁用会写入 manifest 的 `disable_environment`；默认全关，下一个应用会话生效。
 - **3DoF 无套件使用**：仅连接眼镜即可，`hwrx-3dof` 自动发布姿态；如需外接手柄，在控制中心「输入」页启用 CF20 蓝牙手柄并完成蓝牙连接。
 
 ---
@@ -487,8 +499,11 @@ Huawei-Vrglass-Runtime/
 
 | 参数 | 说明 |
 | --- | --- |
-| `--to-runtime` | 无窗口切换：停止官方助手并启动本运行时 |
+| `--to-runtime` | 打开控制中心启动窗口（显示正在启动、关闭冲突项、启动运行时并检测眼镜） |
 | `--to-official` | 无窗口切换：停止本运行时并恢复官方助手 |
+| `--cleanup-runtime` | 仅停止本运行时并清理进程，不启动官方助手（配合 `--keep-panel` 供控制中心 X 使用） |
+| `--overlay-only` | 只在官方助手上绘制侧栏 OpenXR 切换按钮 |
+| `--sync-openxr` | 仅把系统 OpenXR `ActiveRuntime` 修正为本运行时 |
 | `--launch` | 启动官方助手并在其侧栏绘制 OpenXR 切换按钮（`--target`、`--assistant`、`--anchor`、`--btn-x/y/w/h`、`--bg/--fg/--hot` 可定制） |
 | `--official` | 确保只有一个官方助手实例在运行 |
 | `--paths` | 打印本机解析到的工具 / 运行时 / 官方助手路径 |
@@ -500,11 +515,11 @@ OpenXR API Layer 管理器命令行（同一功能可在控制中心「层管理
 
 | 命令 | 说明 |
 | --- | --- |
-| `--list` | 列出显式 / 隐式层并预检 |
-| `--enable <layer>` | 全局启用指定层（写入 HKLM 隐式层时自动申请管理员） |
-| `--disable <layer>` | 全局禁用指定层 |
-| `--disable-all` | 禁用所有由本工具管理的层 |
-| `--app <exe> --layer <name> --enable\|--disable\|--delete` | 按应用规则添加 / 切换 / 删除层 |
+| `--list` | 列出显式 / 隐式层并预检（含 x86 不兼容标记） |
+| `--enable <layer-name-or-manifest>` | 全局启用指定层（写入 HKLM 隐式层时自动申请管理员）；同名多层按名称一起切换，传 manifest 路径可精确指向单条 |
+| `--disable <layer-name-or-manifest>` | 全局禁用指定层；同名多层一起切换 |
+| `--disable-all` | 逐条禁用所有由本工具管理的层 |
+| `--app <exe> --layer <name> --enable\|--disable\|--delete` | 按应用规则添加 / 切换 / 删除层；对隐式层禁用会写入 manifest 的 `disable_environment` 变量 |
 | `--rules` | 列出按应用规则 |
 | `--show-env <exe>` | 显示对指定 exe 生效的层环境变量 |
 | `--run <exe> [args...]` | 以注入层的方式启动指定 exe（默认全关） |
@@ -523,12 +538,14 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 | 脚本 | 参数 | 说明 |
 | --- | --- | --- |
 | `start.ps1` | `-Game <AppID>`；`-NoDesktop` | 调用 `run_runtime.ps1` 启动运行时；可附带启动 Steam 游戏 |
-| `run_runtime.ps1` | `-SkipGuard`；`-Force` | 守卫检查（面板是否为 DisplayPort 显示器、官方助手是否占用）→ 停旧实例 → 启动 posehost / monado-service / 3dof / fusion / 桌面 / overlay / 控制中心 |
+| `OpenXR.exe` | — | 安装根目录的直接启动器，启动控制中心 `--boot-direct`；官方助手已打开时等待其关闭 |
+| `run_runtime.ps1` | `-SkipGuard`；`-Force`；`-BootPanelPid <pid>` | 守卫检查（面板是否为 DisplayPort 显示器、官方助手是否占用）→ 停旧实例 → 启动 posehost / monado-service / 3dof / fusion / 桌面 / overlay / 控制中心；`-BootPanelPid` 保留启动流程中的控制中心 |
 | `stop.ps1` | — | 调用 `hwrx-switch.exe --to-official` 切回官方助手并停止运行时 |
 | `install-openxr.ps1` | `-Uninstall` | 以管理员身份写入 / 恢复系统 OpenXR `ActiveRuntime` |
 | `apply-openxr.ps1` | — | 由计划任务 `HwrxSetOpenXR` 调用，按 `openxr.target` 切换 `ActiveRuntime` |
-| `register-openxr-task.ps1` | — | 注册计划任务 `HwrxSetOpenXR` |
-| `tools\hwrx-display-reset.ps1` | `-Quiet` | 面板异常（黑屏 / 未作为显示器挂载）时恢复显示输出 |
+| `register-openxr-task.ps1` | — | 注册计划任务 `HwrxSetOpenXR` 与 `HwrxStopConflicts` |
+| `stop-conflicts.ps1` | — | 由计划任务 `HwrxStopConflicts` 高权限调用，关闭官方助手 / SteamVR 并写 `tools\stop-conflicts.log` |
+| `tools\hwrx-display-reset.ps1` | `-Quiet`；`-ProbeOnly` | 面板异常（黑屏 / 未作为显示器挂载）时恢复显示输出；`-ProbeOnly` 只读检测面板是否可用 |
 
 ### 安装程序
 
@@ -538,7 +555,7 @@ HWvrglass-Runtime-Setup-V1.1.exe                       # 图形向导（默认�
   --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
 ```
 
-安装目录内的 `uninstall.exe` 负责卸载：停止运行时进程、恢复原 OpenXR 设置、删除计划任务 `HwrxSetOpenXR` 与 PATH 项、删除桌面 / 开始菜单快捷方式并删除整个安装目录。
+安装目录内的 `uninstall.exe` 负责卸载：停止运行时进程、恢复原 OpenXR 设置、删除计划任务 `HwrxSetOpenXR` / `HwrxStopConflicts` 与 PATH 项、删除桌面 / 开始菜单快捷方式并删除整个安装目录。
 
 ---
 
@@ -664,7 +681,13 @@ installer\build_installer.cmd <发布目录> <输出exe>
 A：先运行 `tools\hwrx-display-reset.ps1` 恢复显示输出，或断开眼镜 USB-C 10 秒再插上；面板点亮（`hwrx-light` / `hwrx-pcmode`）有概率失败，失败时重新连接官方助手后重试。
 
 **Q：`run_runtime.ps1` 提示官方助手正在运行并拒绝启动？**
-A：官方助手占用面板时本运行时不启动。先在顶栏 / 控制中心切换到 OpenXR，或关闭官方助手后再启动。
+A：官方助手占用面板时本运行时不启动。通过桌面快捷方式 / 控制中心切换到 OpenXR（用 `HwrxStopConflicts` 高权限关闭官方助手），或直接运行 `OpenXR.exe`：若官方助手已打开，控制中心会提示“官方助手已打开，请关闭”并等待，手动关闭后自动继续。
+
+**Q：控制中心右上角 X 与首页 OpenVR 按钮有什么区别？**
+A：X 显示“正在关闭”，清理本运行时后直接关闭窗口，不拉起官方助手；OpenVR 按钮走同一关闭流程，清理完成后再打开官方助手与侧栏 OpenXR 按钮。
+
+**Q：6DoF 手柄指向偏了，或游戏中的手柄模型方向反了？**
+A：进入 VR 主菜单 →「校准空间」→「6DoF 手柄校准」，分别点击左手校准 / 右手校准，将手柄圆环朝上指向中心准星并按一次扳机采样。左右手校准独立保存到 `hwrx.desktop.state.ctrl6dof` 并在重启后加载；点击「恢复默认」可同时清除。
 
 **Q：OpenXR 应用找不到本运行时？**
 A：确认已运行 `install-openxr.ps1`（管理员）或安装向导已将 `ActiveRuntime` 指向 `runtime\openxr_hwrx.json`；也可以直接运行 `tools\hwrx-switch.exe --to-runtime` 切换。
@@ -676,7 +699,7 @@ A：本运行时只支持声明了所需扩展的 OpenXR 应用；SteamVR 独占
 A：在控制中心 / 主菜单切换交互档（Generic / Touch），调整扳机有效档位与摇杆死区。
 
 **Q：层管理器中添加的 OpenXR API Layer 不生效？**
-A：层设置在下一个应用会话生效；确认层对应扩展已被本运行时声明，且 `hwrx-layer.exe --show-env <exe>` 输出正确。
+A：层设置在下一个应用会话生效；确认层对应扩展已被本运行时声明，且 `hwrx-layer.exe --show-env <exe>` 输出正确（隐式层会输出对应 `disable_environment` 变量）。同名 x64 / x86 层按名称统一开关，32 位 x86 层会被标记为不兼容并禁止启用。
 
 **Q：外接 CF20 手柄无法连接？**
 A：在控制中心「输入」页启用 CF20 并连接蓝牙（已连接过的地址会缓存用于直连）；6DoF 套件在位时套件始终优先。

@@ -40,6 +40,17 @@ write_file(const char *path, const char *text)
 	}
 }
 
+static void
+write_bytes(const char *path, const unsigned char *data, size_t len)
+{
+	FILE *f = NULL;
+	fopen_s(&f, path, "wb");
+	if (f != NULL) {
+		fwrite(data, 1, len, f);
+		fclose(f);
+	}
+}
+
 int
 main()
 {
@@ -119,6 +130,9 @@ main()
 		CHECK(li_good->implicit == 1 && li_good->registered == 1, "good is registered implicit");
 		CHECK(li_good->enabled == 0, "registry DWORD 1 means disabled");
 		CHECK(li_good->compatible == 1, "good compatible with advertised runtime extensions");
+		CHECK(li_good->has_disable_env == 1 &&
+		          strcmp(li_good->disable_env, "DISABLE_TEST_GOOD_LAYER") == 0,
+		      "records manifest disable_environment variable");
 		CHECK(strstr(li_good->exts, "XR_KHR_composition_layer_depth") != NULL, "records provided extensions");
 		CHECK(strstr(li_good->lib_path, "good.dll") != NULL, "resolves relative library_path");
 	}
@@ -149,7 +163,9 @@ main()
 	CHECK(hwrx_layer_set_app_rule("MyGame.exe", "XR_APILAYER_HWRX_TEST_good", 0) == 0,
 	      "save per-app disable rule");
 	hwrx_layer_build_env("MyGame.exe", &env);
-	CHECK(strstr(env.disable, "XR_APILAYER_HWRX_TEST_good") != NULL, "per-app disable injects disable list");
+	CHECK(env.disable_env_count == 1 && strcmp(env.disable_envs[0], "DISABLE_TEST_GOOD_LAYER") == 0,
+	      "per-app disable injects implicit disable_environment");
+	CHECK(env.disable[0] == '\0', "implicit per-app disable does not rely on XR_DISABLE_API_LAYERS");
 	{
 		struct HwrxAppRule rules[8];
 		int nr = hwrx_layer_list_app_rules(rules, 8);
@@ -175,12 +191,88 @@ main()
 		CHECK(list.items[i].enabled == 0, "all layers disabled after disable-all");
 	}
 	hwrx_layer_build_env("MyGame.exe", &env);
-	CHECK(env.disable[0] == '\0' && env.enable[0] == '\0', "per-app rules cleared by disable-all");
+	CHECK(env.disable[0] == '\0' && env.enable[0] == '\0' && env.disable_env_count == 0,
+	      "per-app rules cleared by disable-all");
+
+	/* Duplicate-name implicit x64/x86 manifests (OFXR Bridge shape) and x86 DLL detection. */
+	char x86dll[MAX_PATH], dup64[MAX_PATH], dup86[MAX_PATH];
+	snprintf(x86dll, sizeof(x86dll), "%s\\x86_layer.dll", dir);
+	snprintf(dup64, sizeof(dup64), "%s\\dup64.json", dir);
+	snprintf(dup86, sizeof(dup86), "%s\\dup86.json", dir);
+	unsigned char pe[0x80];
+	memset(pe, 0, sizeof(pe));
+	pe[0] = 'M';
+	pe[1] = 'Z';
+	*(DWORD *)(pe + 0x3C) = 0x40;
+	memcpy(pe + 0x40, "PE\0\0", 4);
+	*(WORD *)(pe + 0x44) = 0x014c; /* IMAGE_FILE_MACHINE_I386 */
+	write_bytes(x86dll, pe, sizeof(pe));
+	write_file(dup64,
+	           "{\n  \"file_format_version\": \"1.0.0\",\n  \"api_layer\": {\n"
+	           "    \"name\": \"XR_APILAYER_HWRX_TEST_dup\",\n"
+	           "    \"library_path\": \"good.dll\",\n"
+	           "    \"disable_environment\": \"DISABLE_TEST_DUP\",\n"
+	           "    \"description\": \"dup x64\"\n  }\n}\n");
+	write_file(dup86,
+	           "{\n  \"file_format_version\": \"1.0.0\",\n  \"api_layer\": {\n"
+	           "    \"name\": \"XR_APILAYER_HWRX_TEST_dup\",\n"
+	           "    \"library_path\": \"x86_layer.dll\",\n"
+	           "    \"disable_environment\": \"DISABLE_TEST_DUP\",\n"
+	           "    \"description\": \"dup x86\"\n  }\n}\n");
+	snprintf(sub, sizeof(sub), "%s\\Implicit", root);
+	RegCreateKeyExA(HKEY_CURRENT_USER, sub, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &h, NULL);
+	DWORD zero_dup = 0;
+	RegSetValueExA(h, dup64, 0, REG_DWORD, (const BYTE *)&zero_dup, sizeof(zero_dup));
+	RegSetValueExA(h, dup86, 0, REG_DWORD, (const BYTE *)&zero_dup, sizeof(zero_dup));
+	RegCloseKey(h);
+	hwrx_layers_scan(&list);
+	struct HwrxLayerInfo *dup_a = NULL, *dup_b = NULL;
+	for (int i = 0; i < list.count; i++) {
+		if (strcmp(list.items[i].name, "XR_APILAYER_HWRX_TEST_dup") == 0) {
+			if (strstr(list.items[i].manifest, "dup64") != NULL) dup_a = &list.items[i];
+			if (strstr(list.items[i].manifest, "dup86") != NULL) dup_b = &list.items[i];
+		}
+	}
+	CHECK(dup_a != NULL && dup_b != NULL, "scan finds both duplicate-name manifests");
+	CHECK(dup_a != NULL && dup_a->compatible == 1, "x64 duplicate is compatible");
+	CHECK(dup_b != NULL && dup_b->compatible == 0 && strstr(dup_b->status, "32-bit") != NULL,
+	      "x86 duplicate is flagged incompatible");
+	if (dup_a != NULL && dup_b != NULL) {
+		char name_dup[MAX_PATH];
+		strcpy_s(name_dup, sizeof(name_dup), dup_a->name);
+		char m86[MAX_PATH];
+		strcpy_s(m86, sizeof(m86), dup_b->manifest);
+		CHECK(hwrx_layer_set_enabled(name_dup, 0, msg, sizeof(msg)) == 0,
+		      "disable duplicate-name layer by name");
+		CHECK(hwrx_layer_set_enabled(name_dup, 1, msg, sizeof(msg)) == 0,
+		      "enable duplicate-name layer by name");
+		struct HwrxLayerList after;
+		hwrx_layers_scan(&after);
+		int e64 = -1, e86 = -1;
+		for (int i = 0; i < after.count; i++) {
+			if (strstr(after.items[i].manifest, "dup64") != NULL) e64 = after.items[i].enabled;
+			if (strstr(after.items[i].manifest, "dup86") != NULL) e86 = after.items[i].enabled;
+		}
+		CHECK(e64 == 1 && e86 == 1,
+		      "name toggle enables both duplicate manifests (x86 stays registered for 3rd-party watchdog)");
+		CHECK(hwrx_layer_set_enabled(m86, 1, msg, sizeof(msg)) != 0 && strstr(msg, "refuse") != NULL,
+		      "explicit manifest enable refuses x86 duplicate");
+		CHECK(hwrx_layer_set_enabled(name_dup, 0, msg, sizeof(msg)) == 0,
+		      "disable duplicate-name layer again");
+		hwrx_layer_set_app_rule("DupGame.exe", name_dup, 0);
+		hwrx_layer_build_env("DupGame.exe", &env);
+		CHECK(env.disable_env_count == 1 && strcmp(env.disable_envs[0], "DISABLE_TEST_DUP") == 0,
+		      "duplicate-name implicit disable emits one disable_environment");
+		hwrx_layer_clear_app_rules();
+	}
 
 	cleanup_reg(root);
 	DeleteFileA(good);
 	DeleteFileA(bad);
 	DeleteFileA(dll);
+	DeleteFileA(x86dll);
+	DeleteFileA(dup64);
+	DeleteFileA(dup86);
 	DeleteFileA(state);
 	RemoveDirectoryA(dir);
 

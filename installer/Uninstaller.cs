@@ -197,22 +197,25 @@ namespace HWvrglassUninstall
 
         static void DeleteTask()
         {
-            try
+            foreach (string name in new string[] { "HwrxSetOpenXR", "HwrxStopConflicts" })
             {
-                ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Delete /TN HwrxSetOpenXR /F");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                using (Process p = Process.Start(psi))
+                try
                 {
-                    p.BeginOutputReadLine();
-                    p.BeginErrorReadLine();
-                    p.WaitForExit(15000);
+                    ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Delete /TN " + name + " /F");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        p.BeginOutputReadLine();
+                        p.BeginErrorReadLine();
+                        p.WaitForExit(15000);
+                    }
                 }
+                catch { }
             }
-            catch { }
         }
 
         static void DeleteShortcuts()

@@ -26,6 +26,7 @@ extern "C" {
 #define HL_STATUS_LEN 256
 #define HL_EXTS_LEN 512
 #define HL_MAX_RULES 32
+#define HL_MAX_ENV 32
 
 struct HwrxAppRule
 {
@@ -45,7 +46,9 @@ struct HwrxLayerInfo
 	int registered; /* found under ApiLayers\Explicit/Implicit */
 	int enabled;    /* effective: registry DWORD == 0 */
 	int compatible; /* 1 = manifest ok and declared requirements are met */
+	int is_x86;     /* 1 = DLL PE header says 32-bit x86 */
 	int has_disable_env; /* manifest declares disable_environment (required for implicit layers) */
+	char disable_env[HL_NAME_LEN]; /* manifest disable_environment env var name, "" if none */
 	char status[HL_STATUS_LEN];
 	char exts[HL_EXTS_LEN];
 };
@@ -60,7 +63,9 @@ struct HwrxLayerEnv
 {
 	char path[2048];    /* XR_API_LAYER_PATH */
 	char enable[1024];  /* XR_ENABLE_API_LAYERS */
-	char disable[1024]; /* XR_DISABLE_API_LAYERS */
+	char disable[1024]; /* XR_DISABLE_API_LAYERS (explicit layers) */
+	int disable_env_count; /* implicit layers disabled via manifest disable_environment vars */
+	char disable_envs[HL_MAX_ENV][HL_NAME_LEN];
 };
 
 int hwrx_layers_scan(struct HwrxLayerList *out);

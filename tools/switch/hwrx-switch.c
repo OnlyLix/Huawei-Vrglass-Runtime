@@ -50,7 +50,7 @@ static int g_h_pct = 5;    /* button height = client height * pct / 100 */
 static int g_no_handover = 0;
 static int g_debug = 0;
 static int g_official_only = 0; /* --official: only guarantee one assistant */
-static int g_mode_to = 0;       /* --to-runtime (1) / --to-official (2): headless switch */
+static int g_mode_to = 0;       /* --to-runtime(1)/--to-official(2)/--cleanup-runtime(3)/--overlay-only(4) */
 static int g_top_inset = -1;   /* -1 = auto: skip the caption if the window
                                 * uses an extended frame (client starts at the
                                 * window top, buttons drawn over the client) */
@@ -80,6 +80,7 @@ static const wchar_t *k_assistant_task_marker =
 static int g_assistant_override = 0;
 static int g_show_paths = 0;
 static int g_sync_openxr = 0;   /* --sync-openxr: only make ActiveRuntime ours */
+static int g_keep_panel = 0;    /* --keep-panel: caller closes its own panel */
 
 /* Where this exe lives, and the folder it belongs to. Everything else is
  * derived from here, so the same binary works from the dev tree
@@ -543,7 +544,11 @@ ensure_single_assistant(void)
 		 * which is what keeps the assistant page from being preceded by a
 		 * consent dialog every single launch. */
 		BOOL viaTask = FALSE;
-		if (GetFileAttributesW(k_assistant_task_marker) != INVALID_FILE_ATTRIBUTES) {
+		/* The old dev tree wrote a marker at a fixed D:\ path; packaged
+		 * installs do not. Ask the task scheduler directly when the marker is
+		 * absent so a normal user PC can still reuse an existing task. */
+		if (GetFileAttributesW(k_assistant_task_marker) != INVALID_FILE_ATTRIBUTES ||
+		    run_blocking(L"schtasks.exe", L"/Query /TN " k_assistant_task, 4000) == 0) {
 			DWORD rc = run_blocking(L"schtasks.exe", L"/Run /TN " k_assistant_task, 8000);
 			logline("ensure_single_assistant: schtasks /Run -> %lu", (unsigned long)rc);
 			for (int i = 0; i < 40; i++) {
@@ -881,55 +886,64 @@ run_blocking(const wchar_t *exe, const wchar_t *args, DWORD timeout_ms)
 }
 
 static int
+locate_panel_exe(wchar_t *out, int cap)
+{
+	wchar_t tmp[600];
+	if (swprintf_s(tmp, _countof(tmp), L"%ls\\hwrx-panel.exe", g_self_dir),
+	    file_exists(tmp)) { wcscpy_s(out, cap, tmp); return 1; }
+	if (swprintf_s(tmp, _countof(tmp), L"%ls\\..\\panel\\hwrx-panel.exe", g_self_dir),
+	    file_exists(tmp)) { wcscpy_s(out, cap, tmp); return 1; }
+	if (swprintf_s(tmp, _countof(tmp), L"%ls\\panel\\hwrx-panel.exe", g_self_dir),
+	    file_exists(tmp)) { wcscpy_s(out, cap, tmp); return 1; }
+	if (swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\panel\\hwrx-panel.exe", g_root),
+	    file_exists(tmp)) { wcscpy_s(out, cap, tmp); return 1; }
+	if (swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\hwrx-panel.exe", g_root),
+	    file_exists(tmp)) { wcscpy_s(out, cap, tmp); return 1; }
+	out[0] = 0;
+	return 0;
+}
+
+static int
+spawn_boot_panel(void)
+{
+	wchar_t panel[600];
+	if (!locate_panel_exe(panel, _countof(panel))) {
+		logline("boot panel: hwrx-panel.exe not found");
+		return 0;
+	}
+	/* A stale panel would hold the single-instance mutex and make the new
+	 * --boot process exit at once, so clear it before opening the startup UI. */
+	run_blocking(L"taskkill.exe", L"/F /IM hwrx-panel.exe", 3000);
+	wchar_t cmd[700];
+	swprintf_s(cmd, _countof(cmd), L"\"%ls\" --boot", panel);
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	ZeroMemory(&si, sizeof(si));
+	si.cb = sizeof(si);
+	ZeroMemory(&pi, sizeof(pi));
+	if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP,
+	                    NULL, g_self_dir, &si, &pi)) {
+		logline("boot panel spawn failed err=%lu", GetLastError());
+		return 0;
+	}
+	logline("boot panel spawned pid=%lu (%ls)", pi.dwProcessId, panel);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return 1;
+}
+
+static int
 handover_to_runtime(void)
 {
-	logline("to-runtime: stopping the assistant + SteamVR");
-
-	/* Ask first, kill second: the assistant owns the DP panel, and a polite
-	 * close lets its display output go away in an orderly way. */
-	run_blocking(L"taskkill.exe", L"/im HwPCVRAssistant.exe", 6000);
-	run_blocking(L"taskkill.exe", L"/im vrserver.exe", 4000);
-
-	kill_by_name(L"HwPCVRAssistant.exe");
-	kill_by_name(L"vrserver.exe");
-	kill_by_name(L"vrmonitor.exe");
-	kill_by_name(L"vrcompositor.exe");
-	kill_by_name(L"vrdashboard.exe");
-	kill_by_name(L"vrwebhelper.exe");
-
-	/* Give the driver a moment to see the panel released. The panel never
-	 * becomes an extra monitor here (it is already one), so the only reliable
-	 * judge is the guard inside run_runtime.ps1 - that is why we run it and
-	 * look at its exit code instead of counting monitors. */
-	wait_process_gone(L"HwPCVRAssistant.exe", 5000);
-	wait_process_gone(L"vrserver.exe", 3000);
-
-	/* Point the loader at us before the runtime comes up, so a game started the
-	 * instant the panel turns on already finds our runtime. */
-	sync_active_runtime(L"runtime");
-
-	Sleep(600);
-
-	DWORD code = run_runtime_script(600000);
-	logline("run_runtime exit=%lu", code);
-
-	if (code != 0) {
-		/* 3/4 = panel not an attached DP monitor: try the reset once, then
-		 * let the runtime judge again. 2 = the assistant is still alive. */
-		logline("runtime refused (code=%lu), trying display reset once", code);
-		reset_display(120000);
-		Sleep(3000);
-		code = run_runtime_script(600000);
-		logline("run_runtime retry exit=%lu", code);
+	/* The control centre window is now the startup orchestrator: it opens
+	 * immediately, closes the assistant/SteamVR while showing "正在启动", then
+	 * shows "启动成功", starts run_runtime.ps1 and reports glasses state. */
+	logline("to-runtime: opening the control centre first (boot flow)");
+	if (spawn_boot_panel()) {
+		return 0;
 	}
-
-	if (code != 0) {
-		logline("to-runtime failed (code=%lu), bringing the assistant back", code);
-		ensure_single_assistant();
-		return 1;
-	}
-	logline("to-runtime ok: runtime is up");
-	return 0;
+	logline("to-runtime: control centre missing, cannot run the boot flow");
+	return 1;
 }
 
 /* The two PowerShell helpers we hand work to, always located from our own
@@ -1288,6 +1302,8 @@ spawn_overlay(void)
 static void
 stop_our_runtime(void)
 {
+	int had_runtime = proc_alive(L"monado-service.exe") || proc_alive(L"posehost.exe") ||
+	                  proc_alive(L"hwrx-desktop.exe");
 	signal_desktop_quit();
 
 	/* posehost goes first: it is the process that holds the assistant guard
@@ -1310,8 +1326,11 @@ stop_our_runtime(void)
 	run_blocking(L"taskkill.exe", L"/im hwrx-desktop.exe", 6000);
 	/* The control centre belongs to the runtime side: leaving it on screen next
 	 * to the assistant page is exactly the "two interfaces at once" we promised
-	 * never to show. */
-	run_blocking(L"taskkill.exe", L"/im hwrx-panel.exe", 4000);
+	 * never to show. --keep-panel lets the control centre run this cleanup
+	 * itself and close its own window afterwards. */
+	if (!g_keep_panel) {
+		run_blocking(L"taskkill.exe", L"/im hwrx-panel.exe", 4000);
+	}
 	/* These two outlive the compositor: hwrx-3dof keeps publishing the glasses'
 	 * pose and never exits by itself, and the overlay sessions only vanish after
 	 * the runtime does. Left alive they keep the install folder locked, so the
@@ -1326,15 +1345,21 @@ stop_our_runtime(void)
 	kill_by_name(L"posehost.exe");
 	kill_by_name(L"monado-service.exe");
 	kill_by_name(L"hwrx-desktop.exe");
-	kill_by_name(L"hwrx-panel.exe");
+	if (!g_keep_panel) kill_by_name(L"hwrx-panel.exe");
 	kill_by_name(L"hwrx-overlay.exe");
 	kill_by_name(L"hwrx-3dof.exe");
 	kill_by_name(L"hwrx-fusion.exe");
 	kill_by_name(L"hwrx-watch.exe");
 
 	/* Losing the compositor is exactly when the panel can go phantom; the reset
-	 * script is the only thing that both waits and recovers it. */
-	reset_display(150000);
+	 * script is the only thing that both waits and recovers it. If no runtime
+	 * process was alive there is nothing to release, so a plain X close stays
+	 * instant instead of cycling the display. */
+	if (had_runtime) {
+		reset_display(150000);
+	} else {
+		logline("stop_our_runtime: no runtime processes, skipping display reset");
+	}
 	wait_process_gone(L"posehost.exe", 5000);
 
 	/* The guard mutex is what blocks the official assistant from starting. If it
@@ -1406,6 +1431,26 @@ handover_to_official(void)
 	if (mark != NULL) {
 		CloseHandle(mark);
 	}
+	return 0;
+}
+
+/* Cleanup half of the hand-over, used by the control centre's X button and
+ * OpenVR flow: stop our runtime, point OpenXR back at SteamVR, but do NOT
+ * start the assistant (the caller decides whether to open it). */
+static int
+cleanup_runtime_only(void)
+{
+	HANDLE mark = handover_mark();
+	if (mark == NULL) {
+		logline("cleanup-runtime: another hand-over is in flight, continuing");
+	}
+	logline("cleanup-runtime: stopping our runtime");
+	stop_our_runtime();
+	sync_active_runtime(L"steamvr");
+	if (mark != NULL) {
+		CloseHandle(mark);
+	}
+	logline("cleanup-runtime: finished");
 	return 0;
 }
 
@@ -1668,6 +1713,12 @@ parse_args(int argc, wchar_t **argv)
 			g_mode_to = 1;
 		} else if (wcscmp(argv[i], L"--to-official") == 0) {
 			g_mode_to = 2;
+		} else if (wcscmp(argv[i], L"--cleanup-runtime") == 0) {
+			g_mode_to = 3;
+		} else if (wcscmp(argv[i], L"--overlay-only") == 0) {
+			g_mode_to = 4;
+		} else if (wcscmp(argv[i], L"--keep-panel") == 0) {
+			g_keep_panel = 1;
 		} else if (wcscmp(argv[i], L"--paths") == 0) {
 			g_show_paths = 1;
 		} else if (wcscmp(argv[i], L"--sync-openxr") == 0) {
@@ -1764,7 +1815,11 @@ run_main(int argc, wchar_t **argv)
 	/* Headless modes: the control centre's single OpenXR/OpenVR button runs the
 	 * same hand-over as the row in the assistant's nav, just without a window. */
 	if (g_mode_to != 0) {
-		int rc = (g_mode_to == 1) ? handover_to_runtime() : handover_to_official();
+		int rc = 0;
+		if (g_mode_to == 1) rc = handover_to_runtime();
+		else if (g_mode_to == 2) rc = handover_to_official();
+		else if (g_mode_to == 3) rc = cleanup_runtime_only();
+		else if (g_mode_to == 4) { spawn_overlay(); rc = 0; }
 		logline("headless mode %d finished rc=%d", g_mode_to, rc);
 		return rc;
 	}

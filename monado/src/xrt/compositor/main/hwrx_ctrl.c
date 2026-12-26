@@ -47,8 +47,102 @@ static int32_t g_btn_map[HWRX_BTN_COUNT] = {
 	HWRX_BTN_TGT_TRIGGER, HWRX_BTN_TGT_GRIP, HWRX_BTN_TGT_PRIMARY, HWRX_BTN_TGT_SECONDARY, HWRX_BTN_TGT_STICK_CLICK, HWRX_BTN_TGT_MENU_SYSTEM,
 };
 static uint64_t g_input_seq = 0;
+static int32_t g_ctrl_calib_valid[2] = {0, 0};
+static float g_ctrl_calib_q[2][4] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+static uint32_t g_ctrl_calib_gen = 0;
 static CRITICAL_SECTION g_state_lock;
 static bool g_state_lock_ready = false;
+
+/* ------------------------------------------------- 6DoF controller calib */
+
+static void
+ctrl_calib_publish(void)
+{
+	if (g_ctrl == NULL) {
+		return;
+	}
+#ifdef _WIN32
+	InterlockedIncrement((volatile LONG *)&g_ctrl->ctrl_calib_seq); /* odd: writing */
+	MemoryBarrier();
+#endif
+	g_ctrl->ctrl_calib_gen = g_ctrl_calib_gen;
+	for (int h = 0; h < 2; h++) {
+		g_ctrl->ctrl_calib_valid[h] = g_ctrl_calib_valid[h];
+		for (int k = 0; k < 4; k++) {
+			g_ctrl->ctrl_calib_q[h][k] = g_ctrl_calib_q[h][k];
+		}
+	}
+#ifdef _WIN32
+	MemoryBarrier();
+	InterlockedIncrement((volatile LONG *)&g_ctrl->ctrl_calib_seq); /* even: stable */
+#endif
+}
+
+static void
+ctrl_calib_path(char *out, size_t n)
+{
+	const char *state = hwrx_settings_path();
+	snprintf(out, n, "%s.ctrl6dof", (state != NULL && state[0] != '\0') ? state : "hwrx.desktop.state");
+}
+
+static void
+ctrl_calib_reset_defaults(void)
+{
+	for (int h = 0; h < 2; h++) {
+		g_ctrl_calib_valid[h] = 0;
+		g_ctrl_calib_q[h][0] = 0.0f;
+		g_ctrl_calib_q[h][1] = 0.0f;
+		g_ctrl_calib_q[h][2] = 0.0f;
+		g_ctrl_calib_q[h][3] = 1.0f;
+	}
+}
+
+static void
+ctrl_calib_save_to_file(void)
+{
+	char path[600];
+	ctrl_calib_path(path, sizeof(path));
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) {
+		U_LOG_W("HWRX-CTRL: cannot write %s", path);
+		return;
+	}
+	for (int h = 0; h < 2; h++) {
+		fprintf(f, "%d %.9g %.9g %.9g %.9g\n", (int)g_ctrl_calib_valid[h],
+		        (double)g_ctrl_calib_q[h][0], (double)g_ctrl_calib_q[h][1], (double)g_ctrl_calib_q[h][2],
+		        (double)g_ctrl_calib_q[h][3]);
+	}
+	fclose(f);
+}
+
+static void
+ctrl_calib_load_from_file(void)
+{
+	ctrl_calib_reset_defaults();
+	char path[600];
+	ctrl_calib_path(path, sizeof(path));
+	FILE *f = fopen(path, "rb");
+	if (f == NULL) {
+		return;
+	}
+	for (int h = 0; h < 2; h++) {
+		int v = 0;
+		float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+		if (fscanf(f, "%d %f %f %f %f", &v, &x, &y, &z, &w) != 5) {
+			break;
+		}
+		float n2 = x * x + y * y + z * z + w * w;
+		if (v != 0 && n2 > 1e-6f) {
+			float inv = 1.0f / sqrtf(n2);
+			g_ctrl_calib_valid[h] = 1;
+			g_ctrl_calib_q[h][0] = x * inv;
+			g_ctrl_calib_q[h][1] = y * inv;
+			g_ctrl_calib_q[h][2] = z * inv;
+			g_ctrl_calib_q[h][3] = w * inv;
+		}
+	}
+	fclose(f);
+}
 
 /* ------------------------------------------------------------ state write */
 
@@ -330,6 +424,44 @@ ctrl_handle_cmd(int role, int kind, float f0, float f1, int i0, int i1)
 		}
 		break;
 	}
+	case HWRX_CMD_CTRL_CALIB_SET: {
+		int h = i0;
+		if (h < 0 || h > 1 || g_ctrl == NULL) {
+			break;
+		}
+		float x = g_ctrl->ctrl_calib_cmd_q[0];
+		float y = g_ctrl->ctrl_calib_cmd_q[1];
+		float z = g_ctrl->ctrl_calib_cmd_q[2];
+		float w = g_ctrl->ctrl_calib_cmd_q[3];
+		float n2 = x * x + y * y + z * z + w * w;
+		if (n2 < 1e-6f || n2 > 4.0f) {
+			U_LOG_W("HWRX-CTRL: 6dof calib rejected hand=%d q-norm2=%.4f", h, (double)n2);
+			break;
+		}
+		float inv = 1.0f / sqrtf(n2);
+		g_ctrl_calib_valid[h] = 1;
+		g_ctrl_calib_q[h][0] = x * inv;
+		g_ctrl_calib_q[h][1] = y * inv;
+		g_ctrl_calib_q[h][2] = z * inv;
+		g_ctrl_calib_q[h][3] = w * inv;
+		g_ctrl_calib_gen++;
+		ctrl_calib_save_to_file();
+		ctrl_calib_publish();
+		U_LOG_I("HWRX-CTRL: 6dof calib SET %s q=(%.5f %.5f %.5f %.5f) (role %d)", h == 0 ? "L" : "R",
+		        (double)g_ctrl_calib_q[h][0], (double)g_ctrl_calib_q[h][1], (double)g_ctrl_calib_q[h][2],
+		        (double)g_ctrl_calib_q[h][3], role);
+		break;
+	}
+	case HWRX_CMD_CTRL_CALIB_RESET:
+		ctrl_calib_reset_defaults();
+		g_ctrl_calib_gen++;
+		/* Also clear legacy overlay gun trims saved by older builds/states. */
+		hwrx_settings_set("gun_yaw", 0.0f);
+		hwrx_settings_set("gun_pitch", 35.0f);
+		ctrl_calib_save_to_file();
+		ctrl_calib_publish();
+		U_LOG_I("HWRX-CTRL: 6dof calib RESET to factory defaults (role %d)", role);
+		break;
 	case HWRX_CMD_NONE:
 	default: break;
 	}
@@ -542,6 +674,9 @@ hwrx_ctrl_runtime_init(void)
 	g_ctrl_profile = ctrl_load_ctrl_profile();
 	U_LOG_I("HWRX-CTRL: controller profile %s", g_ctrl_profile == 1 ? "generic" : "touch");
 	ctrl_load_btn_map();
+	ctrl_calib_load_from_file();
+	ctrl_calib_publish();
+	U_LOG_I("HWRX-CTRL: 6dof calib loaded L=%d R=%d", (int)g_ctrl_calib_valid[0], (int)g_ctrl_calib_valid[1]);
 
 	/* Publish the configured seated-app mode for clients: run_runtime.ps1 maps
 	 * driver.seated_app_mode (hwrx.config.json) to HWRX_SEATED_APP_MODE here;

@@ -2,6 +2,13 @@
 rem Locate Visual Studio Build Tools and initialize the x64 MSVC environment.
 rem Usage (from another batch file, already inside setlocal):
 rem     call "%~dp0build_env.cmd"
+set "LOCAL_VS=%~dp0..\..\VSBuildTools"
+if exist "%LOCAL_VS%\VC\Auxiliary\Build\vcvars64.bat" (
+    call "%LOCAL_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+    if errorlevel 1 exit /b 1
+    echo [build_env] VS=%LOCAL_VS%
+    exit /b 0
+)
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" (
     echo [build_env] vswhere.exe not found. Install Visual Studio Build Tools with the C++ workload.

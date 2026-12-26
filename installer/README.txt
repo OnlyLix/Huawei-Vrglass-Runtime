@@ -20,7 +20,8 @@ HWvrglass Runtime V1.1 安装说明
      （即 C:\Users\<用户名>\AppData\Local\Programs\HWvrglass-Runtime），可点「浏览」更改。
   4. 点「安装」释放全部文件并完成配置，完成后点「完成」：
      · 桌面和开始菜单生成「VRGlass 助手」快捷方式：打开后先启动华为官方助手，并在侧栏附带 OpenXR 切换按钮。
-     · 注册计划任务 HwrxSetOpenXR（用于免 UAC 切换 OpenXR 运行时）。
+     · 安装根目录生成 OpenXR.exe：可直接启动控制中心与 OpenXR 运行时；若官方助手已打开，控制中心会显示「官方助手已打开，请关闭」并等待其关闭后继续。
+     · 注册计划任务 HwrxSetOpenXR（用于免 UAC 切换 OpenXR 运行时）与 HwrxStopConflicts（用于启动时以高权限关闭官方助手 / SteamVR）。
      · 将本运行时设为系统 OpenXR 运行时（原设置自动备份）。
      · 将 <安装目录>\tools 加入用户 PATH（OpenXR 游戏自动找到 openxr_loader.dll）。
      · 在安装目录根放置 uninstall.exe。
@@ -32,12 +33,14 @@ HWvrglass Runtime V1.1 安装说明
 
 三、卸载
   · 运行安装目录里的 uninstall.exe（会请求管理员权限）。
-  · 它会停止运行时进程、恢复原 OpenXR 运行时设置、移除 HwrxSetOpenXR 计划任务与 PATH 项、
+  · 它会停止运行时进程、恢复原 OpenXR 运行时设置、移除 HwrxSetOpenXR 与 HwrxStopConflicts 计划任务及 PATH 项、
     删除桌面和开始菜单的「VRGlass 助手」快捷方式，并删除整个安装目录。
 
 四、注意事项
   · 本项目是社区非官方非盈利项目，不包含华为官方驱动和官方助手。
   · 如果之后移动了官方助手的位置，重新运行一遍安装向导覆盖安装即可更新路径与快捷方式。
   · 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF。
+  · 6DoF 手柄指向有偏差时，可在 VR 主菜单 →「校准空间」→「6DoF 手柄校准」中分别校准左右手并保存；「恢复默认」可清除。
+  · 控制中心右上角 X 只清理运行时并关闭窗口；需要回到官方助手时点击首页「OpenVR」按钮。
   · 面板点亮（hwrx-light / hwrx-pcmode）有概率失败，失败时重连官方助手恢复。
   · 安装程序为 .NET Framework 4.x 程序，Windows 10/11 自带运行环境。

@@ -10,7 +10,8 @@
 #   3. if the panel disappeared during the stop, recover it before continuing.
 param(
 	[switch]$SkipGuard,
-	[switch]$Force
+	[switch]$Force,
+	[int]$BootPanelPid = 0
 )
 
 # Everything below is located from this script's own folder, so the same file
@@ -334,7 +335,15 @@ Stop-Graceful 'hwrx-3dof' 900
 Stop-Graceful 'hwrx-fusion' 900
 # One control centre only: a survivor from the previous session would sit next
 # to the new one (two "OpenVR" windows on the desktop at the same time).
-Stop-Graceful 'hwrx-panel' 1500
+# When panel.exe --boot is the orchestrator it is already showing the startup
+# status, so keep that exact PID alive across the runtime start.
+$bootPanelAlive = $false
+if ($BootPanelPid -gt 0) {
+	$bootPanelAlive = ($null -ne (Get-Process -Id $BootPanelPid -ErrorAction SilentlyContinue))
+}
+if (-not $bootPanelAlive) {
+	Stop-Graceful 'hwrx-panel' 1500
+}
 Start-Sleep -Milliseconds 400
 
 # The old instance has let go of its logs by now; trim before the new one opens
@@ -618,7 +627,10 @@ if ((Get-LocalFlag 'watch_enabled' $true) -and (Test-Path $watchExe)) {
 $panel = Join-Path $M 'tools\panel\hwrx-panel.exe'
 if (-not (Test-Path $panel)) { $panel = Join-Path $M 'tools\hwrx-panel.exe' }
 $panelProc = $null
-if (Test-Path $panel) {
+if ($bootPanelAlive) {
+	$panelProc = Get-Process -Id $BootPanelPid -ErrorAction SilentlyContinue
+	Write-Guard ("panel: keeping the boot control centre pid={0}" -f $BootPanelPid)
+} elseif (Test-Path $panel) {
 	$panelProc = Start-Process -FilePath $panel -WorkingDirectory (Split-Path $panel) -PassThru
 } else {
 	Write-Guard 'panel: control centre exe missing, no OpenVR button'
@@ -644,7 +656,13 @@ Write-Guard 'started posehost + monado-service + overlay desktop/menu'
 # 按 PID 收掉——服务被点 X 优雅退出时也不会留下残留。只认自己的 PID。
 if ($svcProc) {
 	$sup = Join-Path $PSScriptRoot 'supervise_runtime.ps1'
-	$extra = @($poseProc, $dof3Proc, $fusionProc, $ovlDeskProc, $ovlMenuProc, $panelProc, $watchProc) | Where-Object { $_ } | ForEach-Object { $_.Id }
+	$supObjs = @($poseProc, $dof3Proc, $fusionProc, $ovlDeskProc, $ovlMenuProc, $panelProc, $watchProc)
+	if ($bootPanelAlive) {
+		# The boot panel owns its own close/open-assistant lifecycle; the
+		# supervisor must not tear it down mid-hand-over.
+		$supObjs = $supObjs | Where-Object { $_ -and $_.Id -ne $BootPanelPid }
+	}
+	$extra = $supObjs | Where-Object { $_ } | ForEach-Object { $_.Id }
 	if (Test-Path $sup) {
 		# 守护进程必须用「当前这个 PowerShell 宿主」启动：机器上不一定装了
 		# PowerShell 7（pwsh 不在系统 PATH 里），写死 pwsh 会启动失败，留下

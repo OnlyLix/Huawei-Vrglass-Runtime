@@ -14,6 +14,7 @@ call "%ROOT%tools\watch\build.cmd" || goto :fail
 call "%ROOT%tools\light\build_light.cmd" || goto :fail
 call "%ROOT%tools\light\build_pcmode.cmd" || goto :fail
 call "%ROOT%fakehost\build_posehost.cmd" || goto :fail
+call "%ROOT%launcher\build.cmd" || goto :fail
 echo.
 echo All tools built successfully.
 exit /b 0

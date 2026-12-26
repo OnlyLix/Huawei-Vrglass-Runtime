@@ -1448,6 +1448,32 @@ hw_ext_refresh_pose(struct huawei_ctrl *hc)
 
 #endif
 
+/* Per-hand calibration correction published by the runtime control channel
+ * (overlay menu -> hwrx_ctrl.c -> Local\HuaweiXR_Ctrl). Returns 1 when the
+ * hand has an active correction; otherwise the caller keeps the factory frame. */
+static int
+hw_ctrl_get_calib_q(bool left, struct xrt_quat *out)
+{
+	const struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+	if (ctrl == NULL) {
+		return 0;
+	}
+	int32_t valid[2];
+	float q[2][4];
+	if (!hwrx_shm_ctrl_calib_read(ctrl, valid, q, NULL)) {
+		return 0;
+	}
+	int h = left ? 0 : 1;
+	if (!valid[h]) {
+		return 0;
+	}
+	out->x = q[h][0];
+	out->y = q[h][1];
+	out->z = q[h][2];
+	out->w = q[h][3];
+	return 1;
+}
+
 static void
 hw_ctrl_refresh_pose(struct huawei_ctrl *hc)
 {
@@ -1542,6 +1568,18 @@ hw_ctrl_refresh_pose(struct huawei_ctrl *hc)
 			hw_quat_mul(&pose.orientation, &q_ctrl_aim, &q_aim);
 			math_quat_normalize(&q_aim);
 			pose.orientation = q_aim;
+
+			/* Per-hand user calibration (right-multiplied in the same local
+			 * model/aim frame the OpenXR grip/aim poses and the overlay use).
+			 * It is applied before the pose is stored, so both third-party
+			 * apps and the overlay read the same corrected orientation. */
+			struct xrt_quat q_cal;
+			if (hw_ctrl_get_calib_q(hc->left, &q_cal)) {
+				struct xrt_quat q_calibrated;
+				hw_quat_mul(&pose.orientation, &q_cal, &q_calibrated);
+				math_quat_normalize(&q_calibrated);
+				pose.orientation = q_calibrated;
+			}
 
 			/* Calibration correction, in the same local frame the app uses. */
 			pose.position.x += g_hand_off[hc->left ? 0 : 1].x;

@@ -25,6 +25,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,8 @@ static wchar_t g_light_ps1[600];
 static wchar_t g_switch_exe[600];
 static wchar_t g_assistant_exe[600];
 static wchar_t g_selfcheck_exe[600];
+static wchar_t g_root_w[600];
+static wchar_t g_reset_ps1[600];
 
 #define CONFIG_PATH g_cfg_path
 #define FLOOR_PATH g_floor_path
@@ -114,6 +117,7 @@ resolve_layout(void)
 		if (wcscmp(before, root) == 0) break;
 	}
 
+	wcscpy_s(g_root_w, _countof(g_root_w), root);
 	swprintf_s(tmp, _countof(tmp), L"%ls\\hwrx.config.json", root);
 	to_ansi(tmp, g_cfg_path, (int)_countof(g_cfg_path));
 	swprintf_s(tmp, _countof(tmp), L"%ls\\hwrx.floor.txt", root);
@@ -145,6 +149,14 @@ resolve_layout(void)
 		tmp[0] = 0;
 	}
 	wcscpy_s(g_light_ps1, _countof(g_light_ps1), tmp);
+
+	/* Display probe used after runtime start and by the startup status. */
+	if (!p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\hwrx-display-reset.ps1", root), tmp)) &&
+	    !p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\packaging\\hwrx-display-reset.ps1", root), tmp)) &&
+	    !p_exists((swprintf_s(tmp, _countof(tmp), L"%ls\\tools\\switch\\hwrx-display-reset.ps1", root), tmp))) {
+		tmp[0] = 0;
+	}
+	wcscpy_s(g_reset_ps1, _countof(g_reset_ps1), tmp);
 
 	/* The dev tree keeps the switcher in tools\switch, the package keeps it in
 	 * tools next to the panel. Missing this made the OpenVR row a dead button:
@@ -1495,6 +1507,321 @@ close_after_handover(void)
 	if (g_main != NULL) DestroyWindow(g_main);
 }
 
+/* ------------------------------------------------------------------ */
+/* Startup / close state machine                                      */
+/* ------------------------------------------------------------------ */
+/* Flow requested for the control centre:
+ *   open window immediately -> "正在启动"
+ *   close assistant + SteamVR -> "启动成功"
+ *   then start runtime -> probe glasses -> show connected / missing
+ * X button: "正在关闭" -> cleanup runtime -> close window only.
+ * OpenVR row: same cleanup -> close window -> open official assistant. */
+#define HWRX_WM_CLOSE_NOW (WM_APP + 0x51)
+
+static int g_boot_mode = 0;
+static int g_boot_direct = 0; /* --boot-direct: wait for an already-open official assistant to be closed before starting */
+static volatile LONG g_closing = 0;
+static volatile LONG g_abort_boot = 0;
+static volatile LONG g_close_requested = 0;
+static volatile LONG g_close_open_assistant = 0;
+static wchar_t g_phase_text[200];
+
+static void
+set_phase_text(const wchar_t *text)
+{
+	wcsncpy_s(g_phase_text, _countof(g_phase_text), text ? text : L"", _TRUNCATE);
+	if (g_main != NULL) {
+		InvalidateRect(g_main, NULL, FALSE);
+	}
+}
+
+/* Small diagnostic log for the boot/close state machine. Written next to the
+ * installed runtime so a failed close can be diagnosed without a debugger. */
+static void
+boot_log(const wchar_t *fmt, ...)
+{
+	if (g_root_w[0] == 0) {
+		return;
+	}
+	wchar_t path[700];
+	wchar_t line[600];
+	swprintf_s(path, _countof(path), L"%ls\\hwrx-panel-boot.log", g_root_w);
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	int n = swprintf_s(line, _countof(line), L"[%02u:%02u:%02u.%03u] ",
+	                   (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond, (unsigned)st.wMilliseconds);
+	va_list ap;
+	va_start(ap, fmt);
+	if (n >= 0 && n < (int)_countof(line)) {
+		_vsnwprintf_s(line + n, _countof(line) - (size_t)n, _TRUNCATE, fmt, ap);
+	}
+	va_end(ap);
+	FILE *f = NULL;
+	if (_wfopen_s(&f, path, L"a, ccs=UTF-8") == 0 && f != NULL) {
+		fwprintf(f, L"%ls\n", line);
+		fclose(f);
+	}
+}
+
+static DWORD
+run_cmd_wait(const wchar_t *cmdline, DWORD timeout_ms, volatile LONG *abort_flag)
+{
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	ZeroMemory(&si, sizeof(si));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	ZeroMemory(&pi, sizeof(pi));
+	wchar_t cmdbuf[1400];
+	if (cmdline == NULL || wcslen(cmdline) >= _countof(cmdbuf)) {
+		return 0xFFFFFFFFu;
+	}
+	wcscpy_s(cmdbuf, _countof(cmdbuf), cmdline);
+	if (!CreateProcessW(NULL, cmdbuf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		return 0xFFFFFFFFu;
+	}
+	DWORD code = 0xFFFFFFFFu;
+	ULONGLONG start = GetTickCount64();
+	for (;;) {
+		DWORD w = WaitForSingleObject(pi.hProcess, 100);
+		if (w == WAIT_OBJECT_0) {
+			GetExitCodeProcess(pi.hProcess, &code);
+			break;
+		}
+		if ((abort_flag != NULL && *abort_flag) || GetTickCount64() - start > timeout_ms) {
+			TerminateProcess(pi.hProcess, 0xFFFFFFFFu);
+			break;
+		}
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return code;
+}
+
+static DWORD
+run_ps_wait(const wchar_t *script, const wchar_t *extra_args, DWORD timeout_ms, volatile LONG *abort_flag)
+{
+	if (script == NULL || script[0] == 0) {
+		return 0xFFFFFFFFu;
+	}
+	wchar_t cmd[1200];
+	swprintf_s(cmd, _countof(cmd),
+	           L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\" %ls",
+	           script, extra_args ? extra_args : L"");
+	return run_cmd_wait(cmd, timeout_ms, abort_flag);
+}
+
+static bool
+conflict_proc_running(void)
+{
+	static const wchar_t *names[] = {
+		L"HwPCVRAssistant.exe", L"vrserver.exe", L"vrmonitor.exe",
+		L"vrcompositor.exe", L"vrdashboard.exe", L"vrwebhelper.exe"
+	};
+	for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+		if (proc_running(names[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void
+close_conflicting_apps(void)
+{
+	static const wchar_t *names[] = {
+		L"HwPCVRAssistant.exe", L"vrserver.exe", L"vrmonitor.exe",
+		L"vrcompositor.exe", L"vrdashboard.exe", L"vrwebhelper.exe"
+	};
+	boot_log(L"closing conflicts begin");
+	for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+		wchar_t cmd[256];
+		swprintf_s(cmd, _countof(cmd), L"taskkill.exe /IM %ls", names[i]);
+		DWORD rc = run_cmd_wait(cmd, 3000, NULL);
+		if (proc_running(names[i])) {
+			boot_log(L"taskkill %ls rc=%lu still running", names[i], rc);
+		}
+	}
+	Sleep(300);
+	for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+		if (proc_running(names[i])) {
+			wchar_t cmd[256];
+			swprintf_s(cmd, _countof(cmd), L"taskkill.exe /F /IM %ls", names[i]);
+			DWORD rc = run_cmd_wait(cmd, 3000, NULL);
+			boot_log(L"taskkill /F %ls rc=%lu", names[i], rc);
+		}
+	}
+	for (int i = 0; i < 15; i++) {
+		if (!conflict_proc_running()) break;
+		if (g_abort_boot) break;
+		Sleep(100);
+	}
+	/* The official assistant is manifested requireAdministrator whenever it
+	 * was started through ShellExecute runas, so a medium-integrity panel gets
+	 * Access Denied from taskkill /F. Hand that case to the elevated scheduled
+	 * task installed with the runtime (HwrxStopConflicts), which closes the
+	 * assistant and SteamVR silently without a UAC prompt. */
+	if (conflict_proc_running()) {
+		boot_log(L"still running after direct taskkill, triggering HwrxStopConflicts");
+		DWORD rc = run_cmd_wait(L"schtasks.exe /Run /TN HwrxStopConflicts", 8000, NULL);
+		boot_log(L"schtasks /Run HwrxStopConflicts rc=%lu", rc);
+		if (rc == 0) {
+			for (int i = 0; i < 200; i++) {
+				if (!conflict_proc_running()) break;
+				if (g_abort_boot) break;
+				Sleep(100);
+			}
+		}
+	}
+	for (int i = 0; i < 50; i++) {
+		if (!conflict_proc_running()) break;
+		if (g_abort_boot) break;
+		Sleep(100);
+	}
+	if (conflict_proc_running()) {
+		boot_log(L"WARNING: conflicts remain after elevated stop task");
+	} else {
+		boot_log(L"conflicts closed");
+	}
+}
+
+static bool
+probe_glasses_now(void)
+{
+	if (g_reset_ps1[0] == 0) {
+		return false;
+	}
+	DWORD rc = run_ps_wait(g_reset_ps1, L"-Quiet -ProbeOnly", 20000, &g_abort_boot);
+	return rc == 0;
+}
+
+static void
+spawn_overlay_after_close(void)
+{
+	if (g_switch_exe[0] == 0) {
+		return;
+	}
+	wchar_t cmd[700];
+	swprintf_s(cmd, _countof(cmd), L"\"%ls\" --overlay-only", g_switch_exe);
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	ZeroMemory(&si, sizeof(si));
+	si.cb = sizeof(si);
+	ZeroMemory(&pi, sizeof(pi));
+	if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+	                   DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+	                   NULL, NULL, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+}
+
+static DWORD WINAPI
+boot_worker(void *unused)
+{
+	(void)unused;
+	/* Mandatory first line: close the exclusive programs while the menu
+	 * shows "正在启动". Direct launch (OpenXR.exe) first waits for a running
+	 * official assistant to be closed by the user instead of killing it. */
+	set_phase_text(L"正在启动");
+	if (g_boot_direct && proc_running(L"HwPCVRAssistant.exe")) {
+		boot_log(L"direct boot: official assistant is running, waiting for user to close it");
+		set_phase_text(L"官方助手已打开，请关闭");
+		while (!g_abort_boot && proc_running(L"HwPCVRAssistant.exe")) {
+			Sleep(200);
+		}
+		if (g_abort_boot) {
+			return 0;
+		}
+		boot_log(L"direct boot: official assistant closed, starting boot flow");
+		set_phase_text(L"正在启动");
+	}
+	close_conflicting_apps();
+	if (g_abort_boot) {
+		return 0;
+	}
+	set_phase_text(L"启动成功");
+	Sleep(450);
+	if (g_abort_boot) {
+		return 0;
+	}
+
+	set_phase_text(L"启动成功 · 正在启动运行时…");
+	wchar_t extra[128] = L"";
+	wchar_t script_copy[600];
+	wcscpy_s(script_copy, _countof(script_copy), g_run_ps1);
+	if (wcsstr(script_copy, L"run_runtime.ps1") != NULL) {
+		swprintf_s(extra, _countof(extra), L"-BootPanelPid %lu", (unsigned long)GetCurrentProcessId());
+	}
+	DWORD rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+	if (g_abort_boot) {
+		return 0;
+	}
+	if (rc != 0) {
+		/* Same single recovery attempt as the switch: let the display reset
+		 * run once, then re-check the runtime guard. */
+		run_ps_wait(g_reset_ps1, L"-Quiet", 60000, &g_abort_boot);
+		if (!g_abort_boot) {
+			Sleep(1500);
+			rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+		}
+	}
+	if (g_abort_boot) {
+		return 0;
+	}
+	bool glasses = probe_glasses_now();
+	if (rc == 0) {
+		set_phase_text(glasses ? L"启动成功 · 已检测到眼镜" : L"启动成功 · 未检测到眼镜接入");
+	} else {
+		set_phase_text(glasses ? L"启动成功 · 运行时启动失败" : L"启动成功 · 未检测到眼镜接入");
+	}
+	return 0;
+}
+
+static void
+start_boot_flow(void)
+{
+	InterlockedExchange(&g_abort_boot, 0);
+	set_phase_text(L"正在启动");
+	HANDLE t = CreateThread(NULL, 0, boot_worker, NULL, 0, NULL);
+	if (t != NULL) CloseHandle(t);
+}
+
+static DWORD WINAPI
+close_worker(void *param)
+{
+	BOOL to_official = (param != NULL) ? TRUE : FALSE;
+	if (g_switch_exe[0] != 0) {
+		wchar_t cmd[700];
+		swprintf_s(cmd, _countof(cmd), L"\"%ls\" --cleanup-runtime --keep-panel", g_switch_exe);
+		run_cmd_wait(cmd, 180000, NULL);
+	}
+	InterlockedExchange(&g_close_open_assistant, to_official ? 1 : 0);
+	InterlockedExchange(&g_close_requested, 1);
+	if (g_main != NULL) {
+		PostMessageW(g_main, HWRX_WM_CLOSE_NOW, 0, 0);
+	}
+	return 0;
+}
+
+static void
+begin_close(bool to_official)
+{
+	if (InterlockedCompareExchange(&g_closing, 1, 0) != 0) {
+		return;
+	}
+	InterlockedExchange(&g_abort_boot, 1);
+	InterlockedExchange(&g_close_open_assistant, to_official ? 1 : 0);
+	set_phase_text(L"正在关闭");
+	if (g_main != NULL) {
+		InvalidateRect(g_main, NULL, FALSE);
+		UpdateWindow(g_main);
+	}
+	HANDLE t = CreateThread(NULL, 0, close_worker, (LPVOID)(INT_PTR)(to_official ? 1 : 0), 0, NULL);
+	if (t != NULL) CloseHandle(t);
+}
+
 /* Panel light-up: HID PC-mode command + forced extend mode, in the background.
  * The button just kicks the script; the home page reads its log back. */
 static ULONGLONG g_light_tick;
@@ -1780,6 +2107,51 @@ static wchar_t g_status[160] = L"就绪";
 static DWORD g_status_until;
 static ULONGLONG g_last_dev_probe;
 static bool g_dirty;
+/* True when at least one unsaved edit belongs to a setting that only takes
+ * effect after the runtime restarts; the header then offers only
+ * "保存并重启运行时" instead of "保存". */
+static bool g_dirty_restart;
+
+static bool
+setting_needs_restart(int idx)
+{
+	if (idx < 0 || idx >= NSET) {
+		return false;
+	}
+	const struct setting *s = &SETTINGS[idx];
+	/* These are written to hwrx.desktop.state (desktop/preview/IPD) or pushed
+	 * live over the ext shared memory (CF20 offsets/profile/deadzone), so a
+	 * plain save is enough. */
+	if (strcmp(s->section, "desktop") == 0 || strcmp(s->section, "preview") == 0) {
+		return false;
+	}
+	if (strcmp(s->section, "developer") == 0) {
+		return false;
+	}
+	if (strcmp(s->section, "render") == 0 && strcmp(s->key, "ipd_mm") == 0) {
+		return false;
+	}
+	if (strcmp(s->section, "cf20") == 0) {
+		return strcmp(s->key, "enabled") == 0;
+	}
+	return true;
+}
+
+static void
+refresh_dirty(void)
+{
+	g_dirty = false;
+	g_dirty_restart = false;
+	for (int i = 0; i < NSET; i++) {
+		if (!is_changed(i)) {
+			continue;
+		}
+		g_dirty = true;
+		if (setting_needs_restart(i)) {
+			g_dirty_restart = true;
+		}
+	}
+}
 
 /* Controller profile / button map: edited on the 输入 page, pushed straight to
  * the runtime through the control block (no 保存 step) and mirrored into the
@@ -2885,6 +3257,7 @@ save_all(void)
 		CopyFileA(CONFIG_PATH, dst, FALSE);
 	}
 	g_dirty = false;
+	g_dirty_restart = false;
 	orig_sync();
 	say(L"已保存到配置");
 }
@@ -3216,7 +3589,7 @@ draw_home(float x, float y, float w)
 	 * on, the button is named after the other one and does the whole hand-over
 	 * (pressing OpenVR stops our runtime and opens the official assistant). */
 	card(bx, by, bx + 160, by + 34);
-	text_center(g_svc_running ? L"OpenVR" : L"OpenXR", bx, by, 160, 34, g_f_body, C_ACCENT);
+	text_center((g_svc_running || g_boot_mode) ? L"OpenVR" : L"OpenXR", bx, by, 160, 34, g_f_body, C_ACCENT);
 	add_hit(bx, by, bx + 160, by + 34, A_MODE, 0);
 
 	bx += 172;
@@ -3325,6 +3698,7 @@ static void
 draw_display(float x, float y, float w)
 {
 	float ny = draw_section_card(x, y, w, "compositor", L"合成与呈现", P_DISPLAY);
+	ny = draw_section_card(x, ny, w, "runtime", L"运行时", P_DISPLAY);
 	ny = draw_section_card(x, ny, w, "render", L"渲染与光学", P_DISPLAY);
 	g_content_h = ny;
 }
@@ -3746,7 +4120,11 @@ paint(HWND hwnd)
 
 	/* status bar is drawn last (see below), so cards cannot cover the toast */
 	wchar_t st[200];
-	swprintf_s(st, 200, L"%ls", g_status);
+	if (g_phase_text[0] != 0) {
+		wcsncpy_s(st, _countof(st), g_phase_text, _TRUNCATE);
+	} else {
+		swprintf_s(st, 200, L"%ls", g_status);
+	}
 
 	/* content */
 	float x = SIDE_W + 28;
@@ -3759,21 +4137,23 @@ paint(HWND hwnd)
 	if (g_dirty) {
 		float bh = 28, by = top + 4;
 		float rx = x + w;
-		float bw1 = 68, bw2 = 68, bw3 = 148;
-		float x1 = rx - bw1, x2 = x1 - 8 - bw2, x3 = x2 - 8 - bw3;
+		float bw_revert = 68;
+		float bw_primary = g_dirty_restart ? 148.0f : 68.0f;
+		float x1 = rx - bw_primary;
+		float x2 = x1 - 8 - bw_revert;
 
+		/* One primary action only: restart-requiring edits get
+		 * "保存并重启运行时" (no plain save); hot-reloadable edits get
+		 * "保存" (no restart button). 撤销 stays next to it. */
 		g_brush->SetColor(C_ACCENT);
-		g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x1, by, x1 + bw1, by + bh), 6, 6), g_brush);
-		text_center(L"保存", x1, by + 2, bw1, bh - 2, g_f_small, D2D1::ColorF(0.06f, 0.07f, 0.09f));
-		add_hit(x1, by, x1 + bw1, by + bh, A_SAVE, 0);
+		g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x1, by, x1 + bw_primary, by + bh), 6, 6), g_brush);
+		text_center(g_dirty_restart ? L"保存并重启运行时" : L"保存", x1, by + 2, bw_primary, bh - 2, g_f_small,
+		            D2D1::ColorF(0.06f, 0.07f, 0.09f));
+		add_hit(x1, by, x1 + bw_primary, by + bh, g_dirty_restart ? A_SAVE_RESTART : A_SAVE, 0);
 
-		card(x2, by, x2 + bw2, by + bh);
-		text_center(L"撤销", x2, by + 2, bw2, bh - 2, g_f_small, C_TEXT);
-		add_hit(x2, by, x2 + bw2, by + bh, A_REVERT, 0);
-
-		card(x3, by, x3 + bw3, by + bh);
-		text_center(L"保存并重启运行时", x3, by + 2, bw3, bh - 2, g_f_small, C_TEXT);
-		add_hit(x3, by, x3 + bw3, by + bh, A_SAVE_RESTART, 0);
+		card(x2, by, x2 + bw_revert, by + bh);
+		text_center(L"撤销", x2, by + 2, bw_revert, bh - 2, g_f_small, C_TEXT);
+		add_hit(x2, by, x2 + bw_revert, by + bh, A_REVERT, 0);
 	}
 	top += 40;
 
@@ -3858,9 +4238,14 @@ paint(HWND hwnd)
 
 			text(title, tx + pad, ty + 8, tw - pad * 2, 24, g_f_body, C_TEXT);
 			text(body, tx + pad, ty + 32, tw - pad * 2, 56, g_f_small, D2D1::ColorF(0.78f, 0.80f, 0.84f));
-			const wchar_t *foot = g_hover >= 0 && SETTINGS[g_hover].page == P_DESKTOP
-				? L"保存后桌面窗口 0.5 秒内更新，不用重启运行时。"
-				: L"保存写入 hwrx.config.json；运行时重启后生效。校准页的“应用”是即时生效的。";
+			const wchar_t *foot;
+			if (g_hover >= 0 && SETTINGS[g_hover].page == P_DESKTOP) {
+				foot = L"保存后桌面窗口 0.5 秒内更新，不用重启运行时。";
+			} else if (g_hover >= 0 && !setting_needs_restart(g_hover)) {
+				foot = L"保存后立即生效，不用重启运行时。";
+			} else {
+				foot = L"保存并重启运行时后生效；校准页的“应用”是即时生效的。";
+			}
 			text(foot, tx + pad, ty + th - 26, tw - pad * 2, 22, g_f_small, C_DIM);
 		}
 	}
@@ -3902,7 +4287,7 @@ hit_test(float px, float py)
 static void
 mark_edited(int idx)
 {
-	g_dirty = true;
+	refresh_dirty();
 	FILE *f = fopen(g_edit_log, "a");
 	if (f != NULL) {
 		fprintf(f, "%s.%s = %s (was %s)\n", SETTINGS[idx].section, SETTINGS[idx].key, g_val[idx],
@@ -4060,6 +4445,10 @@ apply_action(int act, int idx)
 		struct HwrxLayerInfo *li = &list.items[idx];
 		char msg[256];
 		int want = !li->enabled;
+		if (want && !li->compatible) {
+			say(L"该层不兼容，不能启用");
+			break;
+		}
 		int rc = hwrx_layer_set_enabled(li->name, want, msg, sizeof(msg));
 		if (rc != 0 && strstr(msg, "administrator") != NULL) {
 			rc = hwrx_layer_elevated_action(want ? "--enable" : "--disable", li->name, msg, sizeof(msg));
@@ -4195,6 +4584,7 @@ apply_action(int act, int idx)
 	case A_REVERT:
 		config_load();
 		g_dirty = false;
+		g_dirty_restart = false;
 		say(L"已放弃未保存的修改");
 		break;
 
@@ -4205,13 +4595,12 @@ apply_action(int act, int idx)
 		break;
 
 	case A_MODE:
-		/* The button always carries the name of where you are going. Going back
-		 * to the assistant also closes this window once the hand-over is done,
-		 * so the runtime side never leaves a second, stale switch behind - the
-		 * assistant page keeps the only "OpenXR" the user should ever see. */
-		if (g_svc_running) {
-			say(L"正在切回官方助手：先停掉我们的运行时，再拉起助手…");
-			close_after_handover();
+		/* The button always carries the name of where you are going. On the
+		 * runtime side (including a boot that failed before services came up),
+		 * OpenVR first runs the shared close logic ("正在关闭" + cleanup), then
+		 * closes this window and only afterwards opens the official assistant. */
+		if (g_svc_running || g_boot_mode) {
+			begin_close(true);
 			break;
 		}
 		if (assistant_running()) {
@@ -4285,7 +4674,7 @@ apply_action(int act, int idx)
 				snprintf(g_val[i], sizeof(g_val[i]), "false");
 			}
 		}
-		g_dirty = true;
+		refresh_dirty();
 		say(L"已填入出厂值，保存后才生效");
 		break;
 	}
@@ -4674,6 +5063,12 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_CLOSE:
+		/* Top-right X: show "正在关闭" immediately, clean the runtime in a
+		 * worker, and close this window once cleanup finishes. It does not
+		 * bring the official assistant back; the OpenVR row does that. */
+		if (g_closing || g_close_requested) {
+			return 0;
+		}
 		if (g_dirty) {
 			int r = MessageBoxW(hwnd, L"有未保存的修改。\n\n是：保存并退出\n否：放弃修改并退出",
 			                    L"HUAWEI XR 控制中心", MB_YESNO | MB_ICONQUESTION);
@@ -4681,15 +5076,13 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 				save_all();
 			}
 		}
-		/* Closing this window is the same act as pressing OpenVR: our runtime
-		 * goes down and the official assistant comes back, so the two ways out
-		 * of our UI can never leave the glasses in a half state. The window is
-		 * hidden first and only destroyed once the hand-over has actually
-		 * finished, so the user never watches a dead frame while services die. */
-		if (g_svc_running) {
-			close_after_handover();
-			return 0;
-		}
+		begin_close(false);
+		return 0;
+
+	case HWRX_WM_CLOSE_NOW:
+		InterlockedExchange(&g_close_requested, 1);
+		InvalidateRect(hwnd, NULL, FALSE);
+		UpdateWindow(hwnd);
 		DestroyWindow(hwnd);
 		return 0;
 
@@ -4697,6 +5090,9 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		float x = (float)GET_X_LPARAM(lp);
 		float y = (float)GET_Y_LPARAM(lp);
 		int h = hit_test(x, y);
+		if (g_boot_mode) {
+			boot_log(L"click x=%.0f y=%.0f nhits=%d hit=%d", x, y, g_nhits, h);
+		}
 		if (h >= 0) {
 			apply_action(g_hits[h].act, g_hits[h].arg);
 			InvalidateRect(hwnd, NULL, FALSE);
@@ -4744,7 +5140,12 @@ int WINAPI
 wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
 	(void)prev;
-	(void)cmd;
+	if (cmd != NULL && wcsstr(cmd, L"--boot-direct") != NULL) {
+		g_boot_mode = 1;
+		g_boot_direct = 1;
+	} else if (cmd != NULL && wcsstr(cmd, L"--boot") != NULL) {
+		g_boot_mode = 1;
+	}
 
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	resolve_layout();
@@ -4811,10 +5212,18 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	             ww, wh, SWP_NOZORDER);
 	ShowWindow(hwnd, show);
 
+	if (g_boot_mode) {
+		start_boot_flow();
+	}
+
 	MSG msg;
 	while (GetMessageW(&msg, NULL, 0, 0) > 0) {
 		TranslateMessage(&msg);
 		DispatchMessageW(&msg);
+	}
+
+	if (g_close_open_assistant) {
+		spawn_overlay_after_close();
 	}
 
 	CoUninitialize();

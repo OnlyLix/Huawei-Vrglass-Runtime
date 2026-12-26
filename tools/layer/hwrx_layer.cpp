@@ -148,6 +148,42 @@ path_exists(const std::string &p)
 	return a != INVALID_FILE_ATTRIBUTES;
 }
 
+/* Detect 32-bit x86 layer DLLs so the 64-bit runtime does not advertise them
+ * as compatible. Unknown/unreadable files are not flagged (keeps minimal test
+ * fixtures and %ENV% paths working). */
+static bool
+dll_is_x86(const std::string &p)
+{
+	if (p.empty() || p.find('%') != std::string::npos) {
+		return false;
+	}
+	std::wstring w = utf8_to_wide(p.c_str());
+	HANDLE h = CreateFileW(w.c_str(), GENERIC_READ,
+	                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+	                       FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	unsigned char buf[4096];
+	DWORD rd = 0;
+	BOOL ok = ReadFile(h, buf, sizeof(buf), &rd, NULL);
+	CloseHandle(h);
+	if (!ok || rd < 0x40 || buf[0] != 'M' || buf[1] != 'Z') {
+		return false;
+	}
+	DWORD pe = 0;
+	memcpy(&pe, buf + 0x3C, sizeof(pe));
+	if (pe + 6 > rd) {
+		return false;
+	}
+	if (buf[pe] != 'P' || buf[pe + 1] != 'E' || buf[pe + 2] != 0 || buf[pe + 3] != 0) {
+		return false;
+	}
+	WORD machine = 0;
+	memcpy(&machine, buf + pe + 4, sizeof(machine));
+	return machine == 0x014c; /* IMAGE_FILE_MACHINE_I386 */
+}
+
 static std::string
 join_path(const std::string &dir, const std::string &leaf)
 {
@@ -562,9 +598,17 @@ fill_from_manifest(struct HwrxLayerInfo *li, const std::string &manifest, std::s
 	const JVal *dis = layer->get("disable_environment");
 	bool has_disable_env = dis != NULL && dis->type == JVal::STR && !dis->s.empty();
 	li->has_disable_env = has_disable_env ? 1 : 0;
+	if (has_disable_env) {
+		copy_str(li->disable_env, sizeof(li->disable_env), dis->s);
+	}
 	if (!lib_ok) {
 		li->compatible = 0;
 		copy_str(li->status, sizeof(li->status), "incompatible: layer DLL not found");
+	} else if (dll_is_x86(lib_full)) {
+		li->is_x86 = 1;
+		li->compatible = 0;
+		copy_str(li->status, sizeof(li->status),
+		         "incompatible: 32-bit (x86) layer DLL, 64-bit runtime cannot load it");
 	} else if (li->implicit && !has_disable_env) {
 		li->compatible = 0;
 		copy_str(li->status, sizeof(li->status),
@@ -742,22 +786,6 @@ hwrx_layers_scan(struct HwrxLayerList *out)
 	return out->count;
 }
 
-static struct HwrxLayerInfo *
-find_layer(struct HwrxLayerList *list, const char *key)
-{
-	if (key == NULL) {
-		return NULL;
-	}
-	std::string lk = lower_ascii(key);
-	for (int i = 0; i < list->count; i++) {
-		if (lower_ascii(list->items[i].name) == lk ||
-		    lower_ascii(list->items[i].manifest) == lk) {
-			return &list->items[i];
-		}
-	}
-	return NULL;
-}
-
 static void
 set_msg(char *msg, size_t msg_len, const char *text)
 {
@@ -777,17 +805,11 @@ del_reg_value(int hive, const std::string &sub, const char *name)
 	}
 }
 
-int
-hwrx_layer_set_enabled(const char *name_or_manifest, int enable, char *msg, size_t msg_len)
+static int
+set_one_enabled_ex(struct HwrxLayerInfo *li, int enable, int allow_x86_reg, char *msg, size_t msg_len)
 {
-	struct HwrxLayerList list;
-	hwrx_layers_scan(&list);
-	struct HwrxLayerInfo *li = find_layer(&list, name_or_manifest);
-	if (li == NULL) {
-		set_msg(msg, msg_len, "layer not found");
-		return -2;
-	}
-	if (enable && !li->compatible) {
+	bool compat_ok = li->compatible || (allow_x86_reg && li->is_x86);
+	if (enable && !compat_ok) {
 		char b[320];
 		snprintf(b, sizeof(b), "refuse to enable %s: %s", li->name, li->status);
 		set_msg(msg, msg_len, b);
@@ -804,11 +826,9 @@ hwrx_layer_set_enabled(const char *name_or_manifest, int enable, char *msg, size
 	 * it under HKCU\...\ApiLayers\Implicit instead of Explicit; no launcher
 	 * (hwrx-layer --run) or startup item is then needed. */
 	bool use_implicit = li->implicit != 0;
-	bool migrate_from_explicit = false;
 	if (enable && !li->implicit && li->has_disable_env && li->compatible) {
 		if (!(li->registered && li->hive == 0)) {
 			use_implicit = true;
-			migrate_from_explicit = true;
 		}
 	}
 	std::string sub = reg_root() + (use_implicit ? "\\Implicit" : "\\Explicit");
@@ -845,11 +865,116 @@ hwrx_layer_set_enabled(const char *name_or_manifest, int enable, char *msg, size
 	}
 	char b[256];
 	if (enable && use_implicit) {
-		snprintf(b, sizeof(b), "%s: enabled globally (HKCU Implicit, applies to every new app)", li->name);
+		snprintf(b, sizeof(b), "%s: enabled globally (%s Implicit, applies to every new app)", li->name,
+		         hive_name(hive));
 	} else {
 		snprintf(b, sizeof(b), "%s: %s", li->name, enable ? "enabled (takes effect on next app start)" : "disabled");
 	}
 	set_msg(msg, msg_len, b);
+	return 0;
+}
+
+static int
+set_one_enabled(struct HwrxLayerInfo *li, int enable, char *msg, size_t msg_len)
+{
+	return set_one_enabled_ex(li, enable, 0, msg, msg_len);
+}
+
+int
+hwrx_layer_set_enabled(const char *name_or_manifest, int enable, char *msg, size_t msg_len)
+{
+	if (name_or_manifest == NULL || name_or_manifest[0] == '\0') {
+		set_msg(msg, msg_len, "layer not found");
+		return -2;
+	}
+	struct HwrxLayerList list;
+	hwrx_layers_scan(&list);
+	std::string lk = lower_ascii(name_or_manifest);
+	/* Exact manifest path targets one specific manifest (useful for
+	 * architecture-specific duplicates). */
+	for (int i = 0; i < list.count; i++) {
+		if (lower_ascii(list.items[i].manifest) == lk) {
+			return set_one_enabled(&list.items[i], enable, msg, msg_len);
+		}
+	}
+	/* A layer name may own several manifests (e.g. OFXR Bridge registers the
+	 * same name for x64 and x86). Toggle every manifest with that name so the
+	 * registrations stay consistent. An x86 duplicate is written along with
+	 * the compatible x64 sibling when enabling a name group, because tools
+	 * such as OFXR Bridge disarm everything if one of their registrations is
+	 * left disabled; the x86 manifest is still reported incompatible in the
+	 * UI and ignored by the 64-bit loader. */
+	int matched = 0;
+	int group_compat = 0;
+	for (int i = 0; i < list.count; i++) {
+		if (lower_ascii(list.items[i].name) == lk) {
+			matched++;
+			if (list.items[i].compatible) {
+				group_compat++;
+			}
+		}
+	}
+	if (matched == 0) {
+		set_msg(msg, msg_len, "layer not found");
+		return -2;
+	}
+	if (enable && group_compat == 0) {
+		char b[320];
+		for (int i = 0; i < list.count; i++) {
+			if (lower_ascii(list.items[i].name) == lk) {
+				snprintf(b, sizeof(b), "refuse to enable %s: %s", list.items[i].name, list.items[i].status);
+				break;
+			}
+		}
+		set_msg(msg, msg_len, b);
+		return -3;
+	}
+	int ok = 0;
+	int fail = 0;
+	std::string last_msg;
+	for (int i = 0; i < list.count; i++) {
+		struct HwrxLayerInfo *li = &list.items[i];
+		if (lower_ascii(li->name) != lk) {
+			continue;
+		}
+		if (enable && !li->compatible && !li->is_x86) {
+			if (li->registered && li->enabled) {
+				char tmp[256];
+				if (set_one_enabled(li, 0, tmp, sizeof(tmp)) != 0) {
+					fail++;
+					if (last_msg.empty()) {
+						last_msg = tmp;
+					}
+				}
+			}
+			continue;
+		}
+		int allow_x86 = (enable && li->is_x86 && group_compat > 0) ? 1 : 0;
+		char tmp[256] = {0};
+		int rc = set_one_enabled_ex(li, enable, allow_x86, tmp, sizeof(tmp));
+		if (rc == 0) {
+			ok++;
+			if (tmp[0] != '\0') {
+				last_msg = tmp;
+			}
+		} else {
+			fail++;
+			if (last_msg.empty()) {
+				last_msg = tmp;
+			}
+		}
+	}
+	if (fail > 0) {
+		char b[420];
+		if (ok > 0) {
+			snprintf(b, sizeof(b), "%s (partial: %d ok, %d failed)", last_msg.c_str(), ok, fail);
+		} else {
+			snprintf(b, sizeof(b), "%s", last_msg.empty() ? "layer update failed" : last_msg.c_str());
+		}
+		set_msg(msg, msg_len, b);
+		return -1;
+	}
+	set_msg(msg, msg_len, last_msg.empty() ? "layer updated" : last_msg.c_str());
 	return 0;
 }
 
@@ -869,20 +994,26 @@ hwrx_layer_disable_all(char *msg, size_t msg_len)
 			continue;
 		}
 		char tmp[256];
-		if (hwrx_layer_set_enabled(li->name[0] ? li->name : li->manifest, 0, tmp, sizeof(tmp)) == 0) {
+		if (set_one_enabled(li, 0, tmp, sizeof(tmp)) == 0) {
 			changed++;
 		} else {
 			failed++;
+			if (msg != NULL && msg_len > 0 && strstr(tmp, "administrator") != NULL) {
+				set_msg(msg, msg_len, tmp);
+			}
 		}
 	}
 	hwrx_layer_clear_app_rules();
 	char b[160];
 	if (failed > 0) {
 		snprintf(b, sizeof(b), "disabled %d, failed %d (some layers need administrator)", changed, failed);
+		if (msg != NULL && msg_len > 0 && strstr(msg, "administrator") == NULL) {
+			set_msg(msg, msg_len, b);
+		}
 	} else {
 		snprintf(b, sizeof(b), "all layers disabled (%d changed), per-app rules cleared", changed);
+		set_msg(msg, msg_len, b);
 	}
-	set_msg(msg, msg_len, b);
 	return failed > 0 ? -1 : 0;
 }
 
@@ -1164,6 +1295,30 @@ csv_has(const char *csv, const std::string &val)
 	return false;
 }
 
+static void
+env_add_disable_env(struct HwrxLayerEnv *out, const std::string &var)
+{
+	if (out == NULL || var.empty()) {
+		return;
+	}
+	for (int i = 0; i < out->disable_env_count; i++) {
+		if (_stricmp(out->disable_envs[i], var.c_str()) == 0) {
+			return;
+		}
+	}
+	if (out->disable_env_count >= HL_MAX_ENV) {
+		return;
+	}
+	copy_str(out->disable_envs[out->disable_env_count], HL_NAME_LEN, var);
+	out->disable_env_count++;
+}
+
+static bool
+layer_key_matches(const struct HwrxLayerInfo *li, const std::string &key_lower)
+{
+	return lower_ascii(li->name) == key_lower || lower_ascii(li->manifest) == key_lower;
+}
+
 int
 hwrx_layer_build_env(const char *exe, struct HwrxLayerEnv *out)
 {
@@ -1199,20 +1354,44 @@ hwrx_layer_build_env(const char *exe, struct HwrxLayerEnv *out)
 		if (exe_l.empty() || r.exe != exe_l) {
 			continue;
 		}
-		struct HwrxLayerInfo *li = find_layer(&list, r.layer.c_str());
-		if (r.enable) {
-			if (li == NULL || !li->compatible) {
+		std::string key_l = lower_ascii(r.layer);
+		bool any = false;
+		for (int j = 0; j < list.count; j++) {
+			struct HwrxLayerInfo *li = &list.items[j];
+			if (!layer_key_matches(li, key_l)) {
 				continue;
 			}
-			std::string dir = dir_name(li->manifest);
-			if (!csv_has(out->path, dir)) {
-				csv_add(out->path, sizeof(out->path), dir);
+			any = true;
+			if (r.enable) {
+				if (!li->compatible) {
+					continue;
+				}
+				std::string dir = dir_name(li->manifest);
+				if (!csv_has(out->path, dir)) {
+					csv_add(out->path, sizeof(out->path), dir);
+				}
+				if (!csv_has(out->enable, li->name)) {
+					csv_add(out->enable, sizeof(out->enable), li->name);
+				}
+			} else if (li->implicit) {
+				/* OpenXR loader ignores XR_DISABLE_API_LAYERS for implicit
+				 * layers; they must be turned off through the manifest's
+				 * disable_environment variable (e.g. VectorXR, OFXR Bridge). */
+				if (li->disable_env[0] != '\0') {
+					env_add_disable_env(out, li->disable_env);
+				} else if (!csv_has(out->disable, li->name)) {
+					csv_add(out->disable, sizeof(out->disable), li->name);
+				}
+			} else if (!csv_has(out->disable, li->name)) {
+				csv_add(out->disable, sizeof(out->disable), li->name);
 			}
-			if (!csv_has(out->enable, li->name)) {
-				csv_add(out->enable, sizeof(out->enable), li->name);
+		}
+		if (!any && !r.enable) {
+			/* Keep a disable rule for a currently absent explicit layer so it
+			 * still applies if the layer is installed later. */
+			if (!csv_has(out->disable, r.layer)) {
+				csv_add(out->disable, sizeof(out->disable), r.layer);
 			}
-		} else if (!csv_has(out->disable, r.layer)) {
-			csv_add(out->disable, sizeof(out->disable), r.layer);
 		}
 	}
 	return 0;
@@ -1280,6 +1459,9 @@ run_app(int argc, wchar_t **argv, int start)
 	}
 	if (env.disable[0]) {
 		SetEnvironmentVariableW(L"XR_DISABLE_API_LAYERS", utf8_to_wide(env.disable).c_str());
+	}
+	for (int i = 0; i < env.disable_env_count; i++) {
+		SetEnvironmentVariableW(utf8_to_wide(env.disable_envs[i]).c_str(), L"1");
 	}
 	std::wstring cmd = quote_arg(argv[start]);
 	for (int i = start + 1; i < argc; i++) {
@@ -1415,6 +1597,9 @@ hwrx_layer_main(int argc, wchar_t **argv)
 		out_line(std::string("XR_API_LAYER_PATH=") + env.path + "\n");
 		out_line(std::string("XR_ENABLE_API_LAYERS=") + env.enable + "\n");
 		out_line(std::string("XR_DISABLE_API_LAYERS=") + env.disable + "\n");
+		for (int i = 0; i < env.disable_env_count; i++) {
+			out_line(std::string(env.disable_envs[i]) + "=1\n");
+		}
 		return 0;
 	}
 	if (wcscmp(argv[1], L"--run") == 0) {
