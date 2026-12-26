@@ -212,6 +212,8 @@ struct mswin_monitor_pick
 	int requested_index;
 	//! Substring of the device name to match, NULL for none.
 	const char *requested_name;
+	//! Exact monitor device name of the glasses panel, NULL if not found.
+	const wchar_t *requested_device;
 
 	//! Number of monitors seen so far.
 	int seen;
@@ -220,6 +222,8 @@ struct mswin_monitor_pick
 	RECT best_rect;
 	//! True when the name match already succeeded.
 	bool name_matched;
+	//! True when best is the primary monitor (auto mode prefers a secondary).
+	bool best_primary;
 };
 
 static BOOL CALLBACK
@@ -239,6 +243,15 @@ mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
 	const RECT work = mi.rcMonitor;
 	const uint32_t w = (uint32_t)(work.right - work.left);
 	const uint32_t h = (uint32_t)(work.bottom - work.top);
+
+	// Explicit panel device name (HWV0003) always wins over size heuristics.
+	if (pick->requested_device != NULL && _wcsicmp(mi.szDevice, pick->requested_device) == 0) {
+		pick->best = hm;
+		pick->best_rect = work;
+		pick->name_matched = true;
+		pick->seen++;
+		return TRUE;
+	}
 
 	// Match by device name first, it is the most explicit request.
 	if (pick->requested_name != NULL && !pick->name_matched) {
@@ -262,14 +275,21 @@ mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
 		return TRUE;
 	}
 
-	// Automatic choice when nothing specific matched: fall back to the
-	// largest non primary monitor, also when a name was requested but did
-	// not match anything.
-	if (pick->requested_index < 0 && (pick->requested_name == NULL || !pick->name_matched)) {
+	// Automatic choice when nothing specific matched: prefer the largest
+	// non-primary monitor, and only fall back to the primary if there is no
+	// secondary at all. A primary 4K display must not shadow the 3200x1600
+	// glasses panel.
+	if (pick->requested_index < 0 && !pick->name_matched) {
+		const bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
 		if (pick->best == NULL) {
 			pick->best = hm;
 			pick->best_rect = work;
-		} else if (!(mi.dwFlags & MONITORINFOF_PRIMARY)) {
+			pick->best_primary = is_primary;
+		} else if (pick->best_primary && !is_primary) {
+			pick->best = hm;
+			pick->best_rect = work;
+			pick->best_primary = false;
+		} else if (!pick->best_primary && !is_primary) {
 			const RECT cur = pick->best_rect;
 			const uint32_t cur_w = (uint32_t)(cur.right - cur.left);
 			const uint32_t cur_h = (uint32_t)(cur.bottom - cur.top);
@@ -282,6 +302,35 @@ mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
 
 	pick->seen++;
 	return TRUE;
+}
+
+/*!
+ * Find the \\.\DISPLAYx device name backed by the Huawei VR Glass panel.
+ * EnumDisplayDevices(display, 0) reports MONITOR\HWV0003\... for the panel,
+ * while external monitors use their own PnP IDs. Selecting by ID is stable
+ * with any number of monitors and any monitor sizes; the old "largest
+ * non-primary" heuristic picked a 4K secondary display instead of the
+ * 3200x1600 glasses panel and left the headset showing the extended desktop.
+ */
+static void
+find_huawei_panel_device(wchar_t *out, size_t cap)
+{
+	out[0] = 0;
+	DISPLAY_DEVICEW dd;
+	U_ZERO(&dd);
+	dd.cb = sizeof(dd);
+	for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++) {
+		DISPLAY_DEVICEW mon;
+		U_ZERO(&mon);
+		mon.cb = sizeof(mon);
+		if (!EnumDisplayDevicesW(dd.DeviceName, 0, &mon, 0)) {
+			continue;
+		}
+		if (wcsstr(mon.DeviceID, L"HWV0003") != NULL || wcsstr(mon.DeviceID, L"HUAWEIAV03") != NULL) {
+			wcsncpy_s(out, cap, dd.DeviceName, _TRUNCATE);
+			return;
+		}
+	}
 }
 
 /*!
@@ -305,6 +354,9 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
 	U_ZERO(&pick);
 	pick.requested_index = -1;
 
+	wchar_t panel_dev[64];
+	find_huawei_panel_device(panel_dev, _countof(panel_dev));
+
 	if (mon_env != NULL && mon_env[0] != '\0') {
 		char *end = NULL;
 		long idx = strtol(mon_env, &end, 10);
@@ -313,6 +365,9 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
 		} else {
 			pick.requested_name = mon_env;
 		}
+	} else if (panel_dev[0] != 0) {
+		// Auto mode with the glasses attached: target the panel explicitly.
+		pick.requested_device = panel_dev;
 	}
 
 	EnumDisplayMonitors(NULL, NULL, mswin_monitor_enum_proc, (LPARAM)&pick);

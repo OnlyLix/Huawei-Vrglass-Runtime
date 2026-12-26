@@ -1,10 +1,13 @@
-HWvrglass Runtime V1.1 安装说明
-================================
+HWvrglass Runtime V1.1.1 安装说明
+==================================
 
 本下载包包含三个文件：
-  HWvrglass-Runtime-Setup-V1.1.exe               安装程序（自带全部运行时文件）
-  Huawei-Vrglass-Runtime-V1.1-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
-  README.txt                                     本安装速查说明
+  HWvrglass-Runtime-Setup-V1.1.1.exe               安装程序（自带全部运行时文件）
+  Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
+  README.txt                                       本安装速查说明
+
+版本说明：本版为 V1.1.1；上一个公开发布版原称 V1.1，现统一记为 V1.1.0。
+为兼容已有安装、脚本与快捷方式，安装程序、默认安装目录与附件前缀仍沿用旧名 HWvrglass-Runtime / HWvrglass-Runtime-Setup。
 
 一、安装向导流程（中文，四步）
   启动安装程序时会弹出 UAC 提权（安装需要管理员权限）。
@@ -22,14 +25,14 @@ HWvrglass Runtime V1.1 安装说明
      · 桌面和开始菜单生成「VRGlass 助手」快捷方式：打开后先启动华为官方助手，并在侧栏附带 OpenXR 切换按钮。
      · 安装根目录生成 OpenXR.exe：可直接启动控制中心与 OpenXR 运行时；若官方助手已打开，控制中心会显示「官方助手已打开，请关闭」并等待其关闭后继续。
      · 注册计划任务 HwrxSetOpenXR（用于免 UAC 切换 OpenXR 运行时）与 HwrxStopConflicts（用于启动时以高权限关闭官方助手 / SteamVR）。
-     · 将本运行时设为系统 OpenXR 运行时（原设置自动备份）。
+     · 将本运行时设为系统 OpenXR 运行时并保存原始运行时快照；运行时关闭或异常退出后自动还原原设置（覆盖 64 位 / 32 位视图）。
      · 将 <安装目录>\tools 加入用户 PATH（OpenXR 游戏自动找到 openxr_loader.dll）。
      · 在安装目录根放置 uninstall.exe。
 
 二、安装之后
   · 安装目录会写入 assistant_dir.txt 与 env_paths.txt（记录的正是你在第 2 步确认的路径）。
   · 安装包里的文件已全部释放到安装目录，本下载包（setup.exe、使用说明 PDF 与本说明）不再需要，可以直接删除。
-· 详细使用方法见使用说明 PDF；在线文档见仓库 README.md 与 README_EN.md。
+  · 详细使用方法见使用说明 PDF；在线文档见仓库 README.md 与 README_EN.md。
 
 三、卸载
   · 运行安装目录里的 uninstall.exe（会请求管理员权限）。
@@ -39,8 +42,9 @@ HWvrglass Runtime V1.1 安装说明
 四、注意事项
   · 本项目是社区非官方非盈利项目，不包含华为官方驱动和官方助手。
   · 如果之后移动了官方助手的位置，重新运行一遍安装向导覆盖安装即可更新路径与快捷方式。
-  · 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF。
+  · 6DoF 套件支持热插拔：拔掉自动切回 3DoF，插回自动恢复 6DoF；眼镜拔插后合成器会自动把全屏输出迁回眼镜面板。
   · 6DoF 手柄指向有偏差时，可在 VR 主菜单 →「校准空间」→「6DoF 手柄校准」中分别校准左右手并保存；「恢复默认」可清除。
+  · 多显示器时可在 VR 呼出菜单 →「切换屏幕」选择要镜像的显示器；选择会记住该显示器的物理 ID，重启或插拔后仍优先找回它。
   · 控制中心右上角 X 只清理运行时并关闭窗口；需要回到官方助手时点击首页「OpenVR」按钮。
   · 面板点亮（hwrx-light / hwrx-pcmode）有概率失败，失败时重连官方助手恢复。
   · 安装程序为 .NET Framework 4.x 程序，Windows 10/11 自带运行环境。

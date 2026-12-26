@@ -1,15 +1,19 @@
 ══════════════════════════════════════════════════════════════════════════════
-  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.1
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
-完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.1.exe，按向导安装即可（详见下文 六、组装 Release）
-    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1-使用说明.pdf 与安装速查 README.txt。
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.1-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.1.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
+  · 版本编号：V1.1.1 为当前版；上一版原称 V1.1，现统一记为 V1.1.0（历史附件名保留）。
+  · V1.1.1 更新：多屏自动选屏与眼镜拔插自动迁移、呼出菜单切换屏幕并记住物理屏、
+    桌面原生分辨率完整显示与系统光标、运行时自动接管/还原与 32 位运行时、
+    控制中心窗口等比缩放与 −/+ 按钮重做、配置不再依赖 Python、状态保存并发修复。
 
 ──────────────────────────────────────────────────────────────────────────────
   非官方声明
@@ -43,7 +47,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.1）
+  二、功能概览（V1.1.1）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -193,8 +197,8 @@
     独占全屏失效风险。
   · 不做 FFR、多屏、截图录屏：保持直通路径简单、开销低。
   · 渲染分辨率严格按官方推荐值（单眼 1600×1600），不对应用做额外超采样；
-    仅桌面镜像窗纹理使用独立的 desktop.ss 超采样（V1.1 默认 2.0）。
-  · V1.1 起：6DoF 手柄电量按官方助手口径显示（卸电池/休眠显示「未连接」）；
+    仅桌面镜像窗纹理使用独立的 desktop.ss 超采样（V1.1.0 起默认 2.0）。
+  · V1.1.0 起：6DoF 手柄电量按官方助手口径显示（卸电池/休眠显示「未连接」）；
     合成器桌面预览窗口默认开启；超采样倍率默认值调整为 2.0。
 
   3.4  兼容性相关的关键修复（示例）
@@ -359,7 +363,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.1/
+    HWvrglass-Runtime-V1.1.1/
       OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
@@ -397,7 +401,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1-Setup\HWvrglass-Runtime-Setup-V1.1.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.1 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.1-Setup\HWvrglass-Runtime-Setup-V1.1.1.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -415,11 +419,11 @@
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.1）只有一个压缩包：
-    · HWvrglass-Runtime-V1.1-Setup.zip
+  当前 Release 附件（GitHub Releases 页面 V1.1.1）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1.1-Setup.zip
       内含：
-      - HWvrglass-Runtime-Setup-V1.1.exe（单文件安装向导）
-      - Huawei-Vrglass-Runtime-V1.1-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - HWvrglass-Runtime-Setup-V1.1.1.exe（单文件安装向导）
+      - Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
       - README.txt（安装速查说明）
       校验和：见 Release 页 SHA256SUMS.txt
 

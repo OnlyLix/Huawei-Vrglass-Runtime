@@ -2042,6 +2042,15 @@ text_center(const wchar_t *s, float x, float y, float w, float h, IDWriteTextFor
 	fmt->SetTextAlignment(old);
 }
 
+static void
+text_right(const wchar_t *s, float x, float y, float w, float h, IDWriteTextFormat *fmt, D2D1_COLOR_F c)
+{
+	DWRITE_TEXT_ALIGNMENT old = fmt->GetTextAlignment();
+	fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+	text(s, x, y, w, h, fmt, c);
+	fmt->SetTextAlignment(old);
+}
+
 /* ------------------------------------------------------------------ */
 /* UI state                                                            */
 /* ------------------------------------------------------------------ */
@@ -3093,19 +3102,50 @@ rot_state_deg(const char *key)
 	return deg[k];
 }
 
+/* Read the shared state file with DELETE sharing so the runtime's atomic
+ * rename (temp -> hwrx.desktop.state) is never blocked by the control centre. */
+static size_t
+state_read_raw(char *buf, size_t cap)
+{
+	if (buf == NULL || cap < 2) {
+		return 0;
+	}
+	buf[0] = '\0';
+	HANDLE h = INVALID_HANDLE_VALUE;
+	for (int attempt = 0; attempt < 20; attempt++) {
+		h = CreateFileA(DESKTOP_STATE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (h != INVALID_HANDLE_VALUE) {
+			break;
+		}
+		DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+			return 0;
+		}
+		Sleep(2);
+	}
+	if (h == INVALID_HANDLE_VALUE) {
+		return 0;
+	}
+	DWORD got = 0;
+	size_t n = 0;
+	while (n + 1 < cap && ReadFile(h, buf + n, (DWORD)(cap - 1 - n), &got, NULL) && got != 0) {
+		n += got;
+	}
+	CloseHandle(h);
+	buf[n] = '\0';
+	return n;
+}
+
 /* Keys written by the runtime itself (passthrough switch, IPD) live in the same
  * state file; desktop_state_write() rewrites the whole file, so carry them over. */
 static int
 state_read_int(const char *key, int fallback)
 {
-	FILE *f = fopen(DESKTOP_STATE, "rb");
-	if (f == NULL) {
+	char buf[2048];
+	if (state_read_raw(buf, sizeof(buf)) == 0) {
 		return fallback;
 	}
-	char buf[2048];
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	buf[n] = '\0';
 	size_t klen = strlen(key);
 	char *p = buf;
 	while (*p != '\0') {
@@ -3124,19 +3164,54 @@ state_read_int(const char *key, int fallback)
 	return fallback;
 }
 
+/* Read one string key (e.g. the in-VR menu's selected desktop monitor) so
+ * desktop_state_write(), which rewrites the whole file, does not drop it. */
+static void
+state_read_str(const char *key, char *out, size_t out_cap)
+{
+	if (out == NULL || out_cap == 0) {
+		return;
+	}
+	out[0] = '\0';
+	char buf[2048];
+	if (state_read_raw(buf, sizeof(buf)) == 0) {
+		return;
+	}
+	size_t klen = strlen(key);
+	char *p = buf;
+	while (*p != '\0') {
+		char *eol = strchr(p, '\n');
+		if (eol != NULL) {
+			*eol = '\0';
+		}
+		if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+			char *cr = strchr(p + klen + 1, '\r');
+			if (cr != NULL) {
+				*cr = '\0';
+			}
+			snprintf(out, out_cap, "%s", p + klen + 1);
+			return;
+		}
+		if (eol == NULL) {
+			break;
+		}
+		p = eol + 1;
+	}
+}
+
 static void
 desktop_state_write(void)
 {
 	int keep_passthrough = state_read_int("passthrough", 0);
+	char keep_monitor[128];
+	state_read_str("monitor", keep_monitor, sizeof(keep_monitor));
+	char keep_monitor_id[192];
+	state_read_str("monitor_id", keep_monitor_id, sizeof(keep_monitor_id));
 	char keep_ipd[32];
 	keep_ipd[0] = '\0';
 	{
-		FILE *rf = fopen(DESKTOP_STATE, "rb");
-		if (rf != NULL) {
-			char buf[2048];
-			size_t n = fread(buf, 1, sizeof(buf) - 1, rf);
-			fclose(rf);
-			buf[n] = '\0';
+		char buf[2048];
+		if (state_read_raw(buf, sizeof(buf)) > 0) {
 			char *p = strstr(buf, "\nipd_mm=");
 			if (p == NULL && strncmp(buf, "ipd_mm=", 7) == 0) {
 				p = buf - 1;
@@ -3206,6 +3281,12 @@ desktop_state_write(void)
 	}
 	fprintf(f, "recenter=%llu\n", (unsigned long long)g_recenter_stamp);
 	fprintf(f, "passthrough=%d\n", keep_passthrough);
+	if (keep_monitor[0] != '\0') {
+		fprintf(f, "monitor=%s\n", keep_monitor);
+	}
+	if (keep_monitor_id[0] != '\0') {
+		fprintf(f, "monitor_id=%s\n", keep_monitor_id);
+	}
 	{
 		/* The IPD row in this panel is the source of truth for the state file:
 		 * the runtime polls ipd_mm from hwrx.desktop.state and applies it live. */
@@ -3307,6 +3388,90 @@ static float g_win_w, g_win_h;
 static const float SIDE_W = 208.0f;
 static const float ROW_H = 46.0f;
 
+/* DPI + window proportional zoom.
+ *
+ * The whole control-centre UI is laid out in a fixed logical width
+ * (UI_BASE_CLIENT_W, matching the default 1180 px outer window at 96 DPI).
+ * g_dpi_scale = window DPI / 96; window width zoom = physical client width /
+ * (UI_BASE_CLIENT_W * g_dpi_scale); g_view_scale is the product and maps
+ * logical DIPs to physical pixels for both Direct2D (via the render target
+ * DPI) and mouse hit testing.  Widening or shrinking the window therefore
+ * scales every control, card and glyph uniformly and stays vector-sharp. */
+#define UI_BASE_CLIENT_W 1165.0f
+
+static float g_dpi_scale = 1.0f;
+static float g_view_scale = 1.0f;
+static float g_mouse_x = -1.0f, g_mouse_y = -1.0f;
+
+static UINT
+ui_dpi_of(HWND hwnd)
+{
+	UINT dpi = 96;
+	if (hwnd != NULL) {
+		dpi = GetDpiForWindow(hwnd);
+	} else {
+		HDC dc = GetDC(NULL);
+		if (dc != NULL) {
+			dpi = (UINT)GetDeviceCaps(dc, LOGPIXELSX);
+			ReleaseDC(NULL, dc);
+		}
+	}
+	if (dpi < 96) dpi = 96;
+	if (dpi > 480) dpi = 480;
+	return dpi;
+}
+
+static void
+ui_update_scale(HWND hwnd)
+{
+	g_dpi_scale = (float)ui_dpi_of(hwnd) / 96.0f;
+}
+
+static float
+ui_view_scale_for_client(UINT cw)
+{
+	if (cw == 0 || g_dpi_scale <= 0.0f) {
+		return g_dpi_scale > 0.0f ? g_dpi_scale : 1.0f;
+	}
+	float zoom = (float)cw / (UI_BASE_CLIENT_W * g_dpi_scale);
+	if (zoom < 0.2f) zoom = 0.2f;
+	if (zoom > 5.0f) zoom = 5.0f;
+	return g_dpi_scale * zoom;
+}
+
+/* Recompute logical client size and logical<->physical scale from the current
+ * client rect and window DPI.  Drawing and hit testing always share the same
+ * coordinate mapping. */
+static void
+ui_sync_metrics(HWND hwnd)
+{
+	RECT rc;
+	if (hwnd == NULL || !GetClientRect(hwnd, &rc)) {
+		return;
+	}
+	UINT cw = (UINT)(rc.right - rc.left);
+	UINT ch = (UINT)(rc.bottom - rc.top);
+	if (cw == 0 || ch == 0) {
+		return;
+	}
+	ui_update_scale(hwnd);
+	g_view_scale = ui_view_scale_for_client(cw);
+	g_win_w = (float)cw / g_view_scale;
+	g_win_h = (float)ch / g_view_scale;
+}
+
+static float
+ui_mouse_x(LPARAM lp)
+{
+	return (g_view_scale > 0.0f ? (float)GET_X_LPARAM(lp) / g_view_scale : (float)GET_X_LPARAM(lp));
+}
+
+static float
+ui_mouse_y(LPARAM lp)
+{
+	return (g_view_scale > 0.0f ? (float)GET_Y_LPARAM(lp) / g_view_scale : (float)GET_Y_LPARAM(lp));
+}
+
 static void
 draw_toggle(float x, float y, bool on, int idx, bool disabled)
 {
@@ -3323,6 +3488,77 @@ draw_toggle(float x, float y, bool on, int idx, bool disabled)
 	if (!disabled) {
 		add_hit(x0, y0, x0 + w, y0 + h, A_ROW, idx);
 	}
+}
+
+/* Stepper buttons, matching the VR callout menu's obvious "-" / "+" keys.
+ * The visual rectangle and add_hit() rectangle are the same x0..x1/y0..y1, so
+ * clicking the glyph or any part of the key always works. */
+#define PANEL_STEP_BTN_W 44.0f
+#define PANEL_STEP_BTN_H 32.0f
+#define PANEL_STEP_GAP 8.0f
+#define PANEL_VALUE_RIGHT_OFFSET (4.0f + PANEL_STEP_BTN_W + PANEL_STEP_GAP + PANEL_STEP_BTN_W + 12.0f)
+
+static void
+draw_step_button(float x0, float y0, float x1, float y1, bool plus, bool disabled, bool hovered)
+{
+	D2D1_COLOR_F fill_c = disabled ? D2D1::ColorF(0.12f, 0.13f, 0.16f)
+	                    : (hovered ? D2D1::ColorF(0.22f, 0.60f, 1.0f) : D2D1::ColorF(0.16f, 0.30f, 0.50f));
+	D2D1_COLOR_F edge_c = disabled ? D2D1::ColorF(0.26f, 0.28f, 0.33f)
+	                    : (hovered ? D2D1::ColorF(1.0f, 0.95f, 0.65f) : D2D1::ColorF(0.62f, 0.82f, 1.0f));
+	D2D1_COLOR_F glyph_c = disabled ? D2D1::ColorF(0.38f, 0.40f, 0.45f)
+	                     : (hovered ? D2D1::ColorF(1.0f, 0.98f, 0.86f) : D2D1::ColorF(0.95f, 0.97f, 1.0f));
+
+	g_brush->SetColor(fill_c);
+	g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, y0, x1, y1), 7.0f, 7.0f), g_brush);
+	g_brush->SetColor(edge_c);
+	g_rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, y0, x1, y1), 7.0f, 7.0f), g_brush,
+	                           hovered ? 3.0f : 2.0f);
+
+	float cx = (x0 + x1) * 0.5f;
+	float cy = (y0 + y1) * 0.5f;
+	float half = 9.0f;
+	float thick = 4.0f;
+	g_brush->SetColor(glyph_c);
+	g_rt->FillRoundedRectangle(
+		D2D1::RoundedRect(D2D1::RectF(cx - half, cy - thick * 0.5f, cx + half, cy + thick * 0.5f), thick * 0.5f, thick * 0.5f),
+		g_brush);
+	if (plus) {
+		g_rt->FillRoundedRectangle(
+			D2D1::RoundedRect(D2D1::RectF(cx - thick * 0.5f, cy - half, cx + thick * 0.5f, cy + half), thick * 0.5f,
+			                  thick * 0.5f),
+			g_brush);
+	}
+}
+
+/* Right-aligned pair of step keys: [−] [+] ending at rx - 4. */
+static void
+draw_step_buttons(float rx, float y, int dec_act, int inc_act, int arg, bool disabled)
+{
+	float by0 = y + (ROW_H - PANEL_STEP_BTN_H) * 0.5f;
+	float by1 = by0 + PANEL_STEP_BTN_H;
+	float plus_x1 = rx - 4.0f;
+	float plus_x0 = plus_x1 - PANEL_STEP_BTN_W;
+	float minus_x1 = plus_x0 - PANEL_STEP_GAP;
+	float minus_x0 = minus_x1 - PANEL_STEP_BTN_W;
+
+	bool hover_minus = !disabled && g_mouse_x >= minus_x0 && g_mouse_x <= minus_x1 &&
+	                   g_mouse_y >= by0 && g_mouse_y <= by1;
+	bool hover_plus = !disabled && g_mouse_x >= plus_x0 && g_mouse_x <= plus_x1 &&
+	                  g_mouse_y >= by0 && g_mouse_y <= by1;
+	draw_step_button(minus_x0, by0, minus_x1, by1, false, disabled, hover_minus);
+	draw_step_button(plus_x0, by0, plus_x1, by1, true, disabled, hover_plus);
+	if (!disabled) {
+		add_hit(minus_x0, by0, minus_x1, by1, dec_act, arg);
+		add_hit(plus_x0, by0, plus_x1, by1, inc_act, arg);
+	}
+}
+
+/* Value label area to the left of the two step keys. */
+static void
+step_value_text(const wchar_t *s, float rx, float y, bool disabled)
+{
+	text_right(s, rx - PANEL_VALUE_RIGHT_OFFSET - 210.0f, y, 210.0f, ROW_H, g_f_body,
+	           disabled ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
 }
 
 static void
@@ -3346,13 +3582,15 @@ draw_row(float x, float y, float w, int idx)
 
 	text(label, x, y, w * 0.55f, ROW_H, g_f_body, disabled ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
 
+	float rx = x + w;
 	/* An edited but unsaved row says so, right before its value. */
 	if (is_changed(idx)) {
 		g_brush->SetColor(C_ACCENT);
-		g_rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w - 226, y + ROW_H * 0.5f), 3.5f, 3.5f), g_brush);
+		g_rt->FillEllipse(
+			D2D1::Ellipse(D2D1::Point2F(rx - PANEL_VALUE_RIGHT_OFFSET - 210.0f - 14.0f, y + ROW_H * 0.5f), 3.5f, 3.5f),
+			g_brush);
 	}
 
-	float rx = x + w;
 	wchar_t buf[96];
 
 	if (s->kind == K_BOOL) {
@@ -3367,22 +3605,14 @@ draw_row(float x, float y, float w, int idx)
 		wchar_t cw[64];
 		val_unquote(idx, cur, sizeof(cur));
 		widen(cur, cw, 64);
-		swprintf_s(buf, 96, L"\x2039  %ls  \x203A", cw);
-		text_center(buf, rx - 200, y, 200, ROW_H, g_f_body,
-		            disabled ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
-		if (!disabled) {
-			add_hit(rx - 200, y, rx - 130, y + ROW_H, A_DEC, idx);
-			add_hit(rx - 70, y, rx - 4, y + ROW_H, A_INC, idx);
-		}
+		step_value_text(cw, rx, y, disabled);
+		draw_step_buttons(rx, y, A_DEC, A_INC, idx, disabled);
 		return;
 	}
 
 	if (s->kind == K_NUM_NULL && is_null(g_val[idx])) {
-		text_center(L"\x2039  自动  \x203A", rx - 200, y, 200, ROW_H, g_f_body, C_DIM);
-		if (!disabled) {
-			add_hit(rx - 200, y, rx - 130, y + ROW_H, A_DEC, idx);
-			add_hit(rx - 70, y, rx - 4, y + ROW_H, A_INC, idx);
-		}
+		text_right(L"自动", rx - PANEL_VALUE_RIGHT_OFFSET - 210.0f, y, 210.0f, ROW_H, g_f_body, C_DIM);
+		draw_step_buttons(rx, y, A_DEC, A_INC, idx, disabled);
 		return;
 	}
 
@@ -3390,13 +3620,9 @@ draw_row(float x, float y, float w, int idx)
 	const wchar_t *unit = L"";
 	wchar_t num[64];
 	swprintf_s(num, 64, L"%g", (double)v);
-	swprintf_s(buf, 96, L"\x2039  %ls %ls  \x203A", num, unit);
-	text_center(buf, rx - 200, y, 200, ROW_H, g_f_body,
-	            disabled ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
-	if (!disabled) {
-		add_hit(rx - 200, y, rx - 130, y + ROW_H, A_DEC, idx);
-		add_hit(rx - 70, y, rx - 4, y + ROW_H, A_INC, idx);
-	}
+	swprintf_s(buf, 96, L"%ls %ls", num, unit);
+	step_value_text(buf, rx, y, disabled);
+	draw_step_buttons(rx, y, A_DEC, A_INC, idx, disabled);
 }
 
 /* Card with section title and its rows; returns the bottom y. */
@@ -3650,25 +3876,23 @@ draw_calib(float x, float y, float w)
 	add_hit(bx1, ry, bx1 + 100, ry + ROW_H, A_APPLY_CAL + 111, 0);
 	ry += ROW_H;
 
+	float cal_rx = x + w - 20.0f;
 	text(L"站立身高", x + 20, ry, w * 0.55f, ROW_H, g_f_body, C_TEXT);
-	swprintf_s(buf, 128, L"\x2039  %.0f cm  \x203A", (double)g_height_cm);
-	text_center(buf, x + w - 220, ry, 220, ROW_H, g_f_body, C_TEXT);
-	add_hit(x + w - 220, ry, x + w - 150, ry + ROW_H, A_APPLY_CAL + 100, 0);
-	add_hit(x + w - 90, ry, x + w - 20, ry + ROW_H, A_APPLY_CAL + 101, 0);
+	swprintf_s(buf, 128, L"%.0f cm", (double)g_height_cm);
+	step_value_text(buf, cal_rx, ry, false);
+	draw_step_buttons(cal_rx, ry, A_APPLY_CAL + 100, A_APPLY_CAL + 101, 0, false);
 	ry += ROW_H;
 
 	text(L"坐姿身高", x + 20, ry, w * 0.55f, ROW_H, g_f_body, C_TEXT);
-	swprintf_s(buf, 128, L"\x2039  %.0f cm  \x203A", (double)g_seated_cm);
-	text_center(buf, x + w - 220, ry, 220, ROW_H, g_f_body, C_TEXT);
-	add_hit(x + w - 220, ry, x + w - 150, ry + ROW_H, A_APPLY_CAL + 104, 0);
-	add_hit(x + w - 90, ry, x + w - 20, ry + ROW_H, A_APPLY_CAL + 105, 0);
+	swprintf_s(buf, 128, L"%.0f cm", (double)g_seated_cm);
+	step_value_text(buf, cal_rx, ry, false);
+	draw_step_buttons(cal_rx, ry, A_APPLY_CAL + 104, A_APPLY_CAL + 105, 0, false);
 	ry += ROW_H;
 
 	text(L"地面偏移", x + 20, ry, w * 0.55f, ROW_H, g_f_body, C_TEXT);
-	swprintf_s(buf, 128, L"\x2039  %+.2f m  \x203A", (double)g_floor_off);
-	text_center(buf, x + w - 220, ry, 220, ROW_H, g_f_body, C_TEXT);
-	add_hit(x + w - 220, ry, x + w - 150, ry + ROW_H, A_APPLY_CAL + 102, 0);
-	add_hit(x + w - 90, ry, x + w - 20, ry + ROW_H, A_APPLY_CAL + 103, 0);
+	swprintf_s(buf, 128, L"%+.2f m", (double)g_floor_off);
+	step_value_text(buf, cal_rx, ry, false);
+	draw_step_buttons(cal_rx, ry, A_APPLY_CAL + 102, A_APPLY_CAL + 103, 0, false);
 	y += h + 6;
 
 	text(L"眼高 = 当前模式身高 \x2212 12 cm + 偏移；切换模式只改身高、不动地面，立即生效。改数值后点“应用并重新校准”重取参考。",
@@ -3823,17 +4047,16 @@ draw_input(float x, float y, float w)
 		float ry = ny + 42.0f;
 		text(L"手柄模式", x + 20, ry, w * 0.55f, ROW_H, g_f_body, C_TEXT);
 		wchar_t buf[64];
-		swprintf_s(buf, 64, L"\x2039  %ls  \x203A", g_ctrl_profile == 1 ? L"Generic" : L"Touch");
-		text_center(buf, rx - 200.0f, ry, 200.0f, ROW_H, g_f_body, C_TEXT);
-		add_hit(rx - 200.0f, ry, rx - 130.0f, ry + ROW_H, A_PROFILE, 0);
-		add_hit(rx - 70.0f, ry, rx - 4.0f, ry + ROW_H, A_PROFILE, 0);
+		swprintf_s(buf, 64, L"%ls", g_ctrl_profile == 1 ? L"Generic" : L"Touch");
+		step_value_text(buf, rx, ry, false);
+		draw_step_buttons(rx, ry, A_PROFILE, A_PROFILE, 0, false);
 
 		text(L"Touch：Oculus Touch 档（SteamVR 游戏多数用它）；Generic：khr 通用手柄档。点击即生效，不用保存。",
 		     x + 20, ry + ROW_H + 2.0f, w - 40, 24.0f, g_f_small, C_DIM);
 		ny += h + 14.0f;
 	}
 
-	/* 按键映射：仅开发者选项打开时显示；点 ‹ › 循环目标，立即推给运行时 */
+	/* 按键映射：仅开发者选项打开时显示；点 − / + 循环目标，立即推给运行时 */
 	if (dev_enabled()) {
 		float h = 46.0f + HWRX_BTN_COUNT * ROW_H + 36.0f;
 		card(x, ny, x + w, ny + h);
@@ -3853,13 +4076,12 @@ draw_input(float x, float y, float w)
 				v = 0;
 			}
 			wchar_t buf[64];
-			swprintf_s(buf, 64, L"\x2039  %ls  \x203A", PANEL_BTN_TARGETS[v]);
-			text_center(buf, rx - 200.0f, ry, 200.0f, ROW_H, g_f_body, C_TEXT);
-			add_hit(rx - 200.0f, ry, rx - 130.0f, ry + ROW_H, A_BTNMAP_DEC, i);
-			add_hit(rx - 70.0f, ry, rx - 4.0f, ry + ROW_H, A_BTNMAP_INC, i);
+			swprintf_s(buf, 64, L"%ls", PANEL_BTN_TARGETS[v]);
+			step_value_text(buf, rx, ry, false);
+			draw_step_buttons(rx, ry, A_BTNMAP_DEC, A_BTNMAP_INC, i, false);
 			ry += ROW_H;
 		}
-		text(L"点 ‹ 或 › 循环目标（无/扳机/握持/主键/副键/摇杆按下/菜单/系统/菜单+系统），立即生效，不用保存。",
+		text(L"点 − 或 + 循环目标（无/扳机/握持/主键/副键/摇杆按下/菜单/系统/菜单+系统），立即生效，不用保存。",
 		     x + 20, ry + 6.0f, w - 40, 24.0f, g_f_small, C_DIM);
 		ny += h + 14.0f;
 	}
@@ -3961,10 +4183,10 @@ draw_preview(float x, float y, float w)
 		add_hit(x + 20, ry, x + w - 20, ry + ROW_H, A_NONE, wi);
 		text(L"预览分辨率（随比例联动）", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body, C_TEXT);
 		wchar_t buf[64];
-		swprintf_s(buf, 64, L"\x2039  %d \x00D7 %d  \x203A", (int)(val_num(wi) + 0.5f), (int)(val_num(hi) + 0.5f));
-		text_center(buf, x + w - 20 - 200, ry, 200, ROW_H, g_f_body, C_TEXT);
-		add_hit(x + w - 20 - 200, ry, x + w - 20 - 130, ry + ROW_H, A_PREV_RES_DEC, 0);
-		add_hit(x + w - 20 - 70, ry, x + w - 20 - 4, ry + ROW_H, A_PREV_RES_INC, 0);
+		swprintf_s(buf, 64, L"%d \x00D7 %d", (int)(val_num(wi) + 0.5f), (int)(val_num(hi) + 0.5f));
+		float rx = x + w - 20.0f;
+		step_value_text(buf, rx, ry, false);
+		draw_step_buttons(rx, ry, A_PREV_RES_DEC, A_PREV_RES_INC, 0, false);
 	}
 	ry += ROW_H;
 	if (fps >= 0) {
@@ -4080,20 +4302,36 @@ paint(HWND hwnd)
 
 	RECT rc;
 	GetClientRect(hwnd, &rc);
-	g_win_w = (float)(rc.right - rc.left);
-	g_win_h = (float)(rc.bottom - rc.top);
+	UINT32 cw = (UINT32)(rc.right - rc.left);
+	UINT32 ch = (UINT32)(rc.bottom - rc.top);
 
 	/* A window can be resized by the shell without us seeing WM_SIZE in time;
-	 * keep the surface in step with the client area or the right column gets
-	 * clipped. */
-	if (g_rt_size.width != (UINT32)g_win_w || g_rt_size.height != (UINT32)g_win_h) {
-		if (g_win_w > 0 && g_win_h > 0) {
-			g_rt->Resize(D2D1::SizeU((UINT32)g_win_w, (UINT32)g_win_h));
-			g_rt_size = D2D1::SizeU((UINT32)g_win_w, (UINT32)g_win_h);
+	 * keep the surface in step with the physical client area or the right
+	 * column gets clipped. */
+	if (g_rt_size.width != cw || g_rt_size.height != ch) {
+		if (cw > 0 && ch > 0) {
+			g_rt->Resize(D2D1::SizeU(cw, ch));
+			g_rt_size = D2D1::SizeU(cw, ch);
 		}
 	}
+	if (cw == 0 || ch == 0) {
+		return;
+	}
 
+	/* Window width drives a proportional zoom of the whole UI; DPI is folded
+	 * into the same scale, so Direct2D re-rasterises every glyph crisp. */
+	ui_sync_metrics(hwnd);
+	float scale = g_view_scale > 0.0f ? g_view_scale : 1.0f;
+	g_win_w = (float)cw / scale;
+	g_win_h = (float)ch / scale;
+
+	/* Direct2D's HWND target may already inherit the window DPI, so never add
+	 * a second world Scale transform on top of it (that doubled 125% -> 156%
+	 * and made the right/bottom clip and mouse hit tests miss).  Pin the
+	 * target to exactly 96 * scale DPI and keep drawing in logical DIPs. */
+	g_rt->SetDpi(96.0f * scale, 96.0f * scale);
 	g_rt->BeginDraw();
+	g_rt->SetTransform(D2D1::Matrix3x2F::Identity());
 	g_rt->Clear(C_BG);
 	g_nhits = 0;
 
@@ -4998,8 +5236,26 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			g_rt->Resize(D2D1::SizeU(LOWORD(lp), HIWORD(lp)));
 			g_rt_size = D2D1::SizeU(LOWORD(lp), HIWORD(lp));
 		}
+		ui_sync_metrics(hwnd);
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
+
+	case WM_DPICHANGED: {
+		/* Moved to a monitor with another Windows display scale: adopt the
+		 * new factor and resize to the shell's suggested physical rect. */
+		UINT dpi = HIWORD(wp);
+		if (dpi < 96) dpi = 96;
+		if (dpi > 480) dpi = 480;
+		g_dpi_scale = (float)dpi / 96.0f;
+		const RECT *sug = (const RECT *)lp;
+		if (sug != NULL) {
+			SetWindowPos(hwnd, NULL, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top,
+			             SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		ui_sync_metrics(hwnd);
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
 
 	case WM_TIMER:
 		runtime_refresh();
@@ -5017,8 +5273,11 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_MOUSEMOVE: {
-		float x = (float)GET_X_LPARAM(lp);
-		float y = (float)GET_Y_LPARAM(lp);
+		ui_sync_metrics(hwnd);
+		float x = ui_mouse_x(lp);
+		float y = ui_mouse_y(lp);
+		g_mouse_x = x;
+		g_mouse_y = y;
 		int h = hit_test(x, y);
 		int row = -1;
 		if (h >= 0) {
@@ -5027,7 +5286,7 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 				row = g_hits[h].arg;
 			}
 		}
-		bool repaint = false;
+		bool repaint = true; /* also refreshes stepper button hover */
 		if (row >= 0) {
 			if (g_hover != row) {
 				g_hover = row;
@@ -5059,6 +5318,8 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MOUSELEAVE:
 		g_hover = -1;
 		g_tip = -1;
+		g_mouse_x = -1.0f;
+		g_mouse_y = -1.0f;
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
 
@@ -5087,8 +5348,9 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case WM_LBUTTONDOWN: {
-		float x = (float)GET_X_LPARAM(lp);
-		float y = (float)GET_Y_LPARAM(lp);
+		ui_sync_metrics(hwnd);
+		float x = ui_mouse_x(lp);
+		float y = ui_mouse_y(lp);
 		int h = hit_test(x, y);
 		if (g_boot_mode) {
 			boot_log(L"click x=%.0f y=%.0f nhits=%d hit=%d", x, y, g_nhits, h);
@@ -5140,6 +5402,15 @@ int WINAPI
 wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
 	(void)prev;
+	/* Be DPI aware before creating any window: on 125%/150%/200% Windows
+	 * display scaling, a DPI-unaware window is bitmap-stretched by DWM and all
+	 * text looks blurry.  Per-monitor v2 lets us render at native pixels. */
+	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+		SetProcessDPIAware();
+	}
+	ui_update_scale(NULL);
+	g_view_scale = g_dpi_scale;
+
 	if (cmd != NULL && wcsstr(cmd, L"--boot-direct") != NULL) {
 		g_boot_mode = 1;
 		g_boot_direct = 1;
@@ -5188,28 +5459,41 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 		return 0;
 	}
 
-	HWND hwnd = CreateWindowExW(0, WND_CLASS, WND_TITLE, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1180, 780,
-	                            NULL, NULL, inst, NULL);
+	HWND hwnd = CreateWindowExW(0, WND_CLASS, WND_TITLE, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+	                            (int)(1180.0f * g_dpi_scale + 0.5f), (int)(780.0f * g_dpi_scale + 0.5f), NULL, NULL, inst,
+	                            NULL);
 	if (hwnd == NULL) {
 		return 1;
 	}
 	g_main = hwnd;
-	/* Keep the window inside the work area on small screens. */
+	ui_update_scale(hwnd);
+	ui_sync_metrics(hwnd);
+	/* Keep the window inside the work area on small screens (work area is in
+	 * physical pixels because this process is per-monitor DPI aware). */
 	RECT work;
 	SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-	int ww = work.right - work.left - 80;
-	int wh = work.bottom - work.top - 60;
-	if (ww > 1180) {
-		ww = 1180;
+	int ww = (int)(1180.0f * g_dpi_scale + 0.5f);
+	int wh = (int)(940.0f * g_dpi_scale + 0.5f);
+	int max_w = work.right - work.left - 80;
+	int max_h = work.bottom - work.top - 60;
+	if (ww > max_w) {
+		ww = max_w;
 	}
 	/* 800 was too short for the "首页" page: the runtime card ends with the
 	 * OpenVR switch and it was being clipped off the bottom, so the only way out
 	 * of runtime mode was invisible. Let the window use the work area height. */
-	if (wh > 940) {
-		wh = 940;
+	if (wh > max_h) {
+		wh = max_h;
+	}
+	if (ww < 480) {
+		ww = 480;
+	}
+	if (wh < 360) {
+		wh = 360;
 	}
 	SetWindowPos(hwnd, NULL, work.left + (work.right - work.left - ww) / 2, work.top + (work.bottom - work.top - wh) / 2,
 	             ww, wh, SWP_NOZORDER);
+	ui_sync_metrics(hwnd);
 	ShowWindow(hwnd, show);
 
 	if (g_boot_mode) {

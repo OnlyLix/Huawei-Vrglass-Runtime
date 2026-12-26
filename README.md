@@ -2,15 +2,24 @@
 
 > 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
 
-![Version](https://img.shields.io/badge/version-V1.1-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.1-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.1** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
-- 项目名称：`Huawei-Vrglass-Runtime`（V1.1 起启用；V1.0 发布包与 V1.1 安装器文件名沿用旧名 `HWvrglass-Runtime`）
-- 当前发布版本：`V1.1`
+- 项目名称：`Huawei-Vrglass-Runtime`（V1.1.0 起启用；V1.0 发布包与 V1.1.x 安装器文件名沿用旧名 `HWvrglass-Runtime`）
+- 当前发布版本：`V1.1.1`（上一版原称 V1.1，现统一记为 `V1.1.0`）
 - 仓库地址：`https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> V1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+> V1.1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+
+### V1.1.1 更新摘要
+
+- **多显示器与热插拔**：合成器按 PnP ID 定位眼镜面板，优先最大非主屏输出，并在眼镜拔插 / 显示拓扑变化时自动迁移回眼镜面板；桌面镜像跳过眼镜面板并绑定所选显示器，GDI 回退后每 3 秒自动重试 DXGI。
+- **呼出菜单「切换屏幕」**：在非眼镜显示器间循环切换，保存稳定 PnP 显示器 ID；重启、编号漂移、插拔后仍优先找回原物理屏，运行中自动重绑定并重建交换链。桌面纹理改用显示器原生分辨率 / 宽高比，普通 16:9 屏幕左右不再缺段。
+- **运行时接管与还原**：启动时覆盖系统 OpenXR ActiveRuntime 并保存 64/32 位快照，正常关闭、强杀或崩溃退出后自动还原；补齐 32 位 x86 运行时（`runtime\x86\openxr_monado.dll`），32 位完整会话与交换链实测通过。
+- **桌面控制中心**：窗口拖拽等比缩放（内容随窗口变化、文字清晰、点击对位）；全部步进项改为圆角 `−` / `+` 按钮，绘制与命中一致。
+- **Overlay 与光标**：呼出菜单步进按钮加强；桌面镜像在 VR 中合成 Windows 系统光标。
+- **配置与稳定性**：配置映射改为纯 PowerShell（不再依赖 Python）；状态文件读写并发修复，快速连续切屏不再偶发保存失败。
 
 > **非官方声明**
 > 本项目为个人 / 社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
@@ -114,15 +123,16 @@
 
 ### 运行时界面与桌面
 
-- 控制中心 / 参数面板（`hwrx-panel`）：IPD、身高、输入、桌面、预览窗等设置。
-- 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。
-- 桌面镜像窗（`hwrx-desktop`）：三种模式——放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）；切换模式后其他模式设置自动变暗不可调。桌面纹理超采样倍率 `desktop.ss` 默认 2.0（1.0–2.5，步进 0.5）。
+- 控制中心 / 参数面板（`hwrx-panel`）：IPD、身高、输入、桌面、预览窗等设置；窗口拖拽时全部内容随窗口宽度等比缩放（DPI 与窗口缩放统一为同一比例，文字矢量重栅格化保持清晰，鼠标命中与绘制严格对位）；可调项使用圆角蓝底 `−` / `+` 按钮。
+- 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。合成器按 PnP ID（`HWV0003` / `HUAWEIAV03`）优先选用眼镜面板，自动选屏优先最大的非主屏；运行时每秒及显示拓扑变化后重新评估首选屏，眼镜拔插后自动把全屏输出迁回眼镜面板。
+- 桌面镜像窗（`hwrx-desktop` / overlay）：三种模式——放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）；切换模式后其他模式设置自动变暗不可调。桌面纹理超采样倍率 `desktop.ss` 默认 2.0（1.0–2.5，步进 0.5）；纹理默认使用所选显示器原生分辨率与宽高比（不裁切），在 VR 中合成 Windows 系统光标；多显示器时在 VR 呼出菜单「切换屏幕」选择镜像的显示器，保存稳定 PnP 显示器 ID（重启 / 插拔 / 编号漂移后仍优先找回原屏）；捕获失败或黑帧回退 GDI 后每 3 秒自动重试 DXGI。
 - 合成器内置桌面预览窗口（`preview.*`）：在 VR 画面中显示应用右眼投影纹理的裁剪画面，仅 VR 运行时可用，支持运行中开关与重置；游戏桌面窗口可缩小到右上角（`window.shrink_game`）。
 - OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；隐式层按应用禁用通过各层 manifest 的 `disable_environment` 变量生效；同名 x64 / x86 层统一开关，32 位 x86 层标为不兼容并拒绝启用（已用 VectorXR 0.21.0 与 OFXR Bridge 0.5.0 实测）；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关，下一个应用会话生效。
 - 三合一 overlay（`hwrx-overlay`）：主菜单 / 桌面 / 校准空间。
-  - 主菜单按功能分组：重置视角、瞳距、距离、大小、输入、相机透视、校准空间、枪声 / 震感等；菜单模式手模与枪模缩放为 0.5。
+  - 主菜单按功能分组：重置视角、瞳距、距离、大小、切换屏幕、输入、相机透视、校准空间、枪声 / 震感等；带步进的设置行使用醒目的圆角蓝底 `−` / `+` 按钮；菜单模式手模与枪模缩放为 0.5。
   - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航 / 俯仰；新增「6DoF 手柄校准」左右手独立采样、持久化加载与恢复默认。
   - 相机透视开关（posehost 抓帧 + 合成器背景层）。
+- 运行时接管：启动时保存原 64/32 位 OpenXR `ActiveRuntime` 快照并覆盖为本运行时，正常关闭、强杀或崩溃退出后由 `supervise_runtime.ps1` / `hwrx-switch --restore-runtime` 自动还原；同时提供 32 位 x86 运行时 DLL 与 manifest。
 - 安装根目录 `OpenXR.exe` 直接启动控制中心：显示「正在启动」→ 关闭官方助手 / SteamVR →「启动成功」→ 启动运行时并检测眼镜；官方助手已打开时保持「官方助手已打开，请关闭」等待其关闭。右上角 X 清理运行时后只关闭窗口；首页「OpenVR」按钮清理完成后再打开官方助手。
 - 控制中心设置页保存按钮按修改类型互斥显示（仅即时项显示「保存」，含重启项显示「保存并重启运行时」），保留「撤销」。
 - 一键切换器 `hwrx-switch`：官方助手 / OpenXR 运行时往返切换。
@@ -266,8 +276,8 @@ Huawei-Vrglass-Runtime/
 
 ### 方式 A：安装包安装（推荐）
 
-1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) 下载最新的 V1.1 安装包 `HWvrglass-Runtime-V1.1-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1-使用说明.pdf` 与安装说明 `README.txt`。
-2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.exe`，启动时会弹出 UAC 提权。
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) 下载最新的 V1.1.1 安装包 `HWvrglass-Runtime-V1.1.1-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf` 与安装说明 `README.txt`。
+2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.1.exe`，启动时会弹出 UAC 提权。
 3. 按中文四步向导完成：
    - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
    - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
@@ -449,7 +459,7 @@ Huawei-Vrglass-Runtime/
 | `pixel1to1` | 布尔 | `false` | 像素 1:1 显示 |
 | `distort` | 布尔 | `true` | 畸变校正 |
 | `enlarge` | 数值 | `1.6` | 放大倍数 |
-| `ss` | 数值 | `2.0` | 桌面镜像窗纹理超采样倍率（1.0–2.5，步进 0.5；V1.1 起默认 2.0，V1.0 为 2.5） |
+| `ss` | 数值 | `2.0` | 桌面镜像窗纹理超采样倍率（1.0–2.5，步进 0.5；V1.1.0 起默认 2.0，V1.0 为 2.5） |
 | `free` | 布尔 | `true` | 自由摆放 |
 
 ### `runtime` / `menu` / `preview` / `window` / `developer`
@@ -550,7 +560,7 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 ### 安装程序
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.exe                       # 图形向导（默认）
+HWvrglass-Runtime-Setup-V1.1.1.exe                     # 图形向导（默认）
   --check <输出文件>                                          # 检测本机组件并输出结果
   --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
 ```
@@ -632,7 +642,7 @@ set HWRX_DIAG_RAW=1
 仓库不包含编译好的二进制。发布时将自行编译的 exe / dll 与 `packaging/` 组合为如下目录（**不得**放入任何华为官方文件、SteamVR 文件、日志或个人配置）：
 
 ```text
-HWvrglass-Runtime-V1.1/
+HWvrglass-Runtime-V1.1.1/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # build_installer.cmd 编译后放入
@@ -668,8 +678,8 @@ installer\build_installer.cmd <发布目录> <输出exe>
 
 ### 发布附件
 
-- 当前对外版本：`V1.1`
-  - 下载包 `HWvrglass-Runtime-V1.1-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1-使用说明.pdf` 与安装速查 `README.txt`。
+- 当前对外版本：`V1.1.1`
+  - 下载包 `HWvrglass-Runtime-V1.1.1-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.1.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf` 与安装速查 `README.txt`。
   - SHA256 见 Release 页 `SHA256SUMS.txt`。
 - 历史版本：V1.0（发布附件沿用旧项目名 `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`，不再更名）
 

@@ -38,6 +38,7 @@ if ($portable) {
 	$rtdir    = Join-Path $M 'runtime'
 	$pose     = Join-Path $M 'runtime\posehost.exe'
 	$manifest = Join-Path $M 'runtime\openxr_hwrx.json'
+	$manifest32 = Join-Path $M 'runtime\openxr_hwrx_x86.json'
 	$desk     = Join-Path $M 'tools\hwrx-desktop.exe'
 	$ovl      = Join-Path $M 'tools\hwrx-overlay.exe'
 	$reset    = Join-Path $M 'tools\hwrx-display-reset.ps1'
@@ -46,6 +47,7 @@ if ($portable) {
 	$rtdir    = Join-Path $M 'build\src\xrt\targets\service'
 	$pose     = Join-Path $M 'fakehost\posehost.exe'
 	$manifest = Join-Path $M 'build\openxr_monado-dev.json'
+	$manifest32 = $manifest
 	$desk     = Join-Path $M 'tools\desktop\hwrx-desktop.exe'
 	$ovl      = Join-Path $M 'tools\overlay\hwrx-overlay.exe'
 	$reset    = Join-Path $M 'tools\switch\hwrx-display-reset.ps1'
@@ -226,13 +228,20 @@ function Get-LocalFlag {
 
 function Invoke-OpenXrSelfHeal {
 	$want = [IO.Path]::GetFullPath($manifest)
+	$want32 = [IO.Path]::GetFullPath($manifest32)
 	$v64 = Read-ActiveRuntimeView 'Registry64'
 	$v32 = Read-ActiveRuntimeView 'Registry32'
 	$o64 = Test-IsOurs $v64 $want
-	$o32 = Test-IsOurs $v32 $want
-	if ($o64 -and $o32) {
-		Write-Guard 'openxr: 64/32 两个视图都指向本副本，无需处理'
+	$o32 = Test-IsOurs $v32 $want32
+	$sess = Join-Path $M 'active-runtime-session.txt'
+	if ($o64 -and $o32 -and (Test-Path -LiteralPath $sess)) {
+		Write-Guard 'openxr: 64/32 两个视图都指向本副本且有会话快照，无需处理'
 		return
+	}
+	if ($o64 -and $o32 -and -not (Test-Path -LiteralPath $sess)) {
+		# Usually a previous session crashed before restoring: keep the
+		# takeover and recreate the snapshot so this exit can restore too.
+		Write-Guard 'openxr: 64/32 都是本副本但缺少会话快照，重建快照以便退出时还原'
 	}
 	Write-Guard ("openxr: 被改走 64={0} 32={1}" -f `
 		$(if ($v64) { $v64 } else { '<未设置>' }), $(if ($v32) { $v32 } else { '<未设置>' }))
@@ -456,55 +465,63 @@ if (Test-Path $light) {
 	Write-Guard 'light: helper missing, panel may stay dark'
 }
 
-$pyCmd = Get-Command python -ErrorAction SilentlyContinue
-$py = if ($pyCmd) { $pyCmd.Source } else { $null }
-$cfgTool = Join-Path $M 'tools\hwrx_config.py'
-if ($py -and (Test-Path $py) -and (Test-Path $cfgTool)) {
-	$cfg = & $py $cfgTool 2>$null
-	if ($LASTEXITCODE -eq 0 -and $cfg) { Invoke-Expression ($cfg -join "`n") }
-	else { Write-Guard ("config: hwrx_config.py failed rc={0}, env from hwrx.config.json NOT applied" -f $LASTEXITCODE) }
-} elseif (Test-Path (Join-Path $M 'runtime\envmap.txt')) {
-	# Portable copy on a machine without our Python: read the same config straight
-	# from the JSON, using the key->environment table that ships with the runtime.
-	$mapPath = Join-Path $M 'runtime\envmap.txt'
-	$cfgPath = Join-Path $M 'hwrx.config.json'
-	if (Test-Path $cfgPath) {
-		try {
-			$cfgJson = Get-Content $cfgPath -Raw | ConvertFrom-Json
-			foreach ($line in Get-Content $mapPath) {
-				if (-not $line -or $line.StartsWith('#')) { continue }
-				$p = $line.Split('|')
-				if ($p.Count -lt 4) { continue }
-				$sec = $cfgJson.($p[0])
-				if (-not $sec) { continue }
-				$v = $sec.($p[1])
-				if ($null -eq $v) { continue }
-				switch ($p[3]) {
-					'flag'     { if (-not $v) { continue }; $val = '1' }
-					'flag_inv' { if ($v) { continue }; $val = '1' }
-					'bool'     { $val = if ($v) { '1' } else { '0' } }
-					'num'      { $val = [string]([double]$v) }
-					default    { $val = [string]$v }
-				}
-				[Environment]::SetEnvironmentVariable($p[2], $val, 'Process')
+# Apply hwrx.config.json -> process environment without depending on Python.
+# The packaged runtime ships runtime\envmap.txt; the dev tree ships packaging\envmap.txt.
+$cfgPath = Join-Path $M 'hwrx.config.json'
+if (-not (Test-Path -LiteralPath $cfgPath)) { $cfgPath = Join-Path $M 'packaging\hwrx.config.json' }
+$mapPath = @(
+	(Join-Path $M 'runtime\envmap.txt'),
+	(Join-Path $M 'packaging\envmap.txt')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ((Test-Path -LiteralPath $cfgPath) -and $mapPath) {
+	try {
+		$cfgJson = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+		foreach ($line in Get-Content -LiteralPath $mapPath -Encoding UTF8) {
+			$line = $line.Trim()
+			if (-not $line -or $line.StartsWith('#')) { continue }
+			$p = $line.Split('|')
+			if ($p.Count -lt 4) { continue }
+			$secProp = $cfgJson.PSObject.Properties[$p[0]]
+			if (-not $secProp -or $null -eq $secProp.Value) { continue }
+			$valProp = $secProp.Value.PSObject.Properties[$p[1]]
+			if (-not $valProp) { continue }
+			$v = $valProp.Value
+			if ($null -eq $v) { continue }
+			$kind = $p[3].Trim()
+			$val = $null
+			switch ($kind) {
+				'flag'     { if ($v) { $val = '1' } }
+				'flag_inv' { if (-not $v) { $val = '1' } }
+				'bool'     { $val = if ($v) { '1' } else { '0' } }
+				'num'      { try { $val = ([double]$v).ToString('0.######', [Globalization.CultureInfo]::InvariantCulture) } catch { $val = $null } }
+				default    { $val = [string]$v }
 			}
-			# Derived: output_mode direct/extended -> EXCLUSIVE/WINDOWED (same
-			# rule as tools\hwrx_config.py).
-			$om = ''
-			if ($cfgJson.compositor -and $cfgJson.compositor.output_mode) {
-				$om = ([string]$cfgJson.compositor.output_mode).Trim().ToLower()
+			if ($null -eq $val) { continue }
+			# Existing shell env wins, matching hwrx_config.py.
+			$cur = [Environment]::GetEnvironmentVariable($p[2], 'Process')
+			if ($null -ne $cur) { continue }
+			[Environment]::SetEnvironmentVariable($p[2], $val, 'Process')
+		}
+		# Derived: output_mode direct/extended -> EXCLUSIVE/WINDOWED (same
+		# rule as tools\hwrx_config.py).
+		$om = ''
+		if ($cfgJson.compositor -and $cfgJson.compositor.output_mode) {
+			$om = ([string]$cfgJson.compositor.output_mode).Trim().ToLower()
+		}
+		if ($om -eq 'direct' -or $om -eq 'extended') {
+			$direct = ($om -eq 'direct')
+			if (-not $env:XRT_COMPOSITOR_EXCLUSIVE) {
+				$env:XRT_COMPOSITOR_EXCLUSIVE = if ($direct) { '1' } else { '0' }
 			}
-			if ($om -eq 'direct' -or $om -eq 'extended') {
-				$direct = ($om -eq 'direct')
-				if (-not $env:XRT_COMPOSITOR_EXCLUSIVE) {
-					[Environment]::SetEnvironmentVariable('XRT_COMPOSITOR_EXCLUSIVE', $(if ($direct) { '1' } else { '0' }), 'Process')
-				}
-				if (-not $env:XRT_COMPOSITOR_WINDOWED) {
-					[Environment]::SetEnvironmentVariable('XRT_COMPOSITOR_WINDOWED', $(if ($direct) { '0' } else { '1' }), 'Process')
-				}
+			if (-not $env:XRT_COMPOSITOR_WINDOWED) {
+				$env:XRT_COMPOSITOR_WINDOWED = if ($direct) { '0' } else { '1' }
 			}
-		} catch { }
+		}
+	} catch {
+		Write-Guard ("config: failed to apply {0}: {1}" -f $cfgPath, $_.Exception.Message)
 	}
+} else {
+	Write-Guard 'config: hwrx.config.json or envmap.txt missing, env not applied'
 }
 
 $env:XR_RUNTIME_JSON = $manifest
@@ -573,7 +590,7 @@ if (Test-Path $dof3) {
 }
 
 # Optional CF20 BLE fixed-position 3DoF helper. Starts only when cf20.enabled
-# was mapped to HWRX_CF20_ENABLE=1 by hwrx_config.py / envmap.txt; default off.
+# was mapped to HWRX_CF20_ENABLE=1 by the config loader (envmap.txt); default off.
 $fusionProc = $null
 $cf20Enabled = ($env:HWRX_CF20_ENABLE -eq '1' -or $env:HWRX_CF20_ENABLE -eq 'true')
 if ($cf20Enabled) {

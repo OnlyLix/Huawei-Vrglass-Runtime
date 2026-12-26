@@ -204,13 +204,29 @@ cfg_reload(cfg &c, bool force)
 	}
 	c.mtime = mt;
 
-	FILE *f = NULL;
-	if (fopen_s(&f, g_state, "r") != 0 || f == NULL) {
+	char buf[2048];
+	DWORD nread = 0;
+	size_t n = 0;
+	HANDLE h = INVALID_HANDLE_VALUE;
+	for (int attempt = 0; attempt < 20; attempt++) {
+		h = CreateFileA(g_state, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+		                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (h != INVALID_HANDLE_VALUE) {
+			break;
+		}
+		DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+			return;
+		}
+		Sleep(2);
+	}
+	if (h == INVALID_HANDLE_VALUE) {
 		return;
 	}
-	char buf[2048];
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
+	while (n + 1 < sizeof(buf) && ReadFile(h, buf + n, (DWORD)(sizeof(buf) - 1 - n), &nread, NULL) && nread != 0) {
+		n += nread;
+	}
+	CloseHandle(h);
 	buf[n] = '\0';
 
 	float v;

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,18 @@ hwrx_settings_get(const char *key, float *out);
 /*! Set a value (replace in place or append). Returns false on I/O failure. */
 bool
 hwrx_settings_set(const char *key, float value);
+
+/*! Read a string value (for monitor device names etc). */
+bool
+hwrx_settings_get_str(const char *key, char *out, size_t n);
+
+/*! Set a string value (replace in place or append). */
+bool
+hwrx_settings_set_str(const char *key, const char *value);
+
+/*! Set two string keys in a single atomic file replacement. */
+bool
+hwrx_settings_set_str2(const char *key1, const char *value1, const char *key2, const char *value2);
 
 /*! Path currently used (HWRX_STATE_FILE override or the default). */
 const char *

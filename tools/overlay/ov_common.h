@@ -93,10 +93,33 @@ struct ov_desktop_cfg
 	float max_speed;
 	float pitch_follow;
 	int dup_force;
+	char monitor[64]; /* selected desktop monitor device name, empty = auto */
+	char monitor_id[192]; /* stable PnP monitor DeviceID, survives DISPLAYn renumbering */
 };
 
 void
 ov_desktop_cfg_defaults(ov_desktop_cfg *c);
+
+/*! One desktop monitor that can be mirrored (the headset panel is excluded). */
+struct ov_monitor_info
+{
+	char device[64]; /*!< e.g. "\\\\.\\DISPLAY1" */
+	char id[192];    /*!< stable PnP DeviceID, e.g. MONITOR\SKG2428\{...}\0013 */
+	int width;
+	int height;
+	int left;
+	int top;
+	int primary;
+	int area;
+};
+
+/*! Enumerate attached non-headset desktop monitors in stable order. Returns count. */
+int
+ov_monitors_enumerate(ov_monitor_info *out, int max);
+
+/*! Index of the default monitor: the primary non-headset one, else the largest. */
+int
+ov_monitors_default_index(const ov_monitor_info *list, int count);
 
 /*! Read hwrx.desktop.state into cfg (keeps current value for missing keys,
  *  applies the same clamps as the old comp_desktop.c). */

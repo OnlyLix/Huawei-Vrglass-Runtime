@@ -224,6 +224,8 @@ ov_desktop_cfg_defaults(ov_desktop_cfg *c)
 	c->max_speed = 90.0f;
 	c->pitch_follow = 0.6f;
 	c->dup_force = 0;
+	c->monitor[0] = '\0';
+	c->monitor_id[0] = '\0';
 }
 
 /* State file: one "key=value" per line; line based so "tau" never matches "curvature". */
@@ -259,14 +261,41 @@ ov_desktop_cfg_load(ov_desktop_cfg *c)
 	if (path == NULL || path[0] == '\0') {
 		path = "D:\\huawei\\monado\\hwrx.desktop.state";
 	}
+	char buf[2048];
+	size_t got = 0;
+#ifdef _WIN32
+	/* Share DELETE so the runtime's atomic settings rename is never blocked. */
+	HANDLE h = INVALID_HANDLE_VALUE;
+	for (int attempt = 0; attempt < 20; attempt++) {
+		h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+		                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (h != INVALID_HANDLE_VALUE) {
+			break;
+		}
+		if (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND) {
+			break;
+		}
+		Sleep(2);
+	}
+	if (h == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	DWORD nread = 0;
+	while (got + 1 < sizeof(buf) && ReadFile(h, buf + got, (DWORD)(sizeof(buf) - 1 - got), &nread, NULL) &&
+	       nread != 0) {
+		got += nread;
+	}
+	CloseHandle(h);
+	buf[got] = '\0';
+#else
 	FILE *f = fopen(path, "rb");
 	if (f == NULL) {
 		return;
 	}
-	char buf[2048];
-	size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+	got = fread(buf, 1, sizeof(buf) - 1, f);
 	fclose(f);
 	buf[got] = '\0';
+#endif
 
 	char v[64];
 	if (cfg_kv(buf, "on", v, sizeof(v))) c->on = atoi(v);
@@ -284,6 +313,14 @@ ov_desktop_cfg_load(ov_desktop_cfg *c)
 	if (cfg_kv(buf, "maxspeed", v, sizeof(v))) c->max_speed = (float)atof(v);
 	if (cfg_kv(buf, "pitch", v, sizeof(v))) c->pitch_follow = (float)atof(v);
 	if (cfg_kv(buf, "dup", v, sizeof(v))) c->dup_force = atoi(v) ? 1 : 2;
+	char mon[64];
+	if (cfg_kv(buf, "monitor", mon, sizeof(mon))) {
+		snprintf(c->monitor, sizeof(c->monitor), "%s", mon);
+	}
+	char mon_id[192];
+	if (cfg_kv(buf, "monitor_id", mon_id, sizeof(mon_id))) {
+		snprintf(c->monitor_id, sizeof(c->monitor_id), "%s", mon_id);
+	}
 
 	if (c->distance < 0.4f) c->distance = 0.4f;
 	if (c->distance > 6.0f) c->distance = 6.0f;

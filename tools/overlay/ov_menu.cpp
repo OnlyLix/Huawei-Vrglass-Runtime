@@ -40,10 +40,10 @@ using Microsoft::WRL::ComPtr;
 #define SU_CALIB_ROW_COUNT 15
 
 /* Step buttons inside the value rows. */
-#define SU_BTN_W 44
-#define SU_BTN_MINUS_X 510
-#define SU_BTN_PLUS_X 564
-#define SU_VALUE_RIGHT 496
+#define SU_BTN_W 52
+#define SU_BTN_MINUS_X 496
+#define SU_BTN_PLUS_X 556
+#define SU_VALUE_RIGHT 484
 
 enum
 {
@@ -58,6 +58,7 @@ enum
 	SU_K_IPD,
 	SU_K_DIST,
 	SU_K_SIZE,
+	SU_K_MONITOR,
 	SU_K_PASSTHRU,
 	SU_K_GUNSOUND,
 	SU_K_GUNVIB,
@@ -107,7 +108,8 @@ static const su_row SU_CALIB_ROWS[SU_CALIB_ROW_COUNT] = {
 static bool
 kind_has_steps(int kind)
 {
-	return kind == SU_K_IPD || kind == SU_K_DIST || kind == SU_K_SIZE || kind == SU_K_CURV || kind == SU_K_HEIGHT ||
+	return kind == SU_K_IPD || kind == SU_K_DIST || kind == SU_K_SIZE || kind == SU_K_MONITOR ||
+	       kind == SU_K_CURV || kind == SU_K_HEIGHT ||
 	       kind == SU_K_GUNSOUND || kind == SU_K_GUNVIB || kind == SU_K_GUNYAW || kind == SU_K_GUNPITCH ||
 	       kind == SU_K_CF20_YAW || kind == SU_K_CF20_PITCH;
 }
@@ -170,7 +172,8 @@ struct MenuGfx
 	ComPtr<IDWriteTextFormat> f_hint;
 	ComPtr<IDWriteTextFormat> f_status;
 	ID2D1SolidColorBrush *bg = NULL, *bar = NULL, *title = NULL, *hover = NULL, *btn = NULL, *btn_hover = NULL,
-	                     *white = NULL, *value = NULL, *hint = NULL, *status = NULL, *cursor = NULL;
+	                     *btn_border = NULL, *btn_border_hover = NULL, *white = NULL, *value = NULL, *hint = NULL,
+	                     *status = NULL, *cursor = NULL;
 	bool ready = false;
 
 	bool
@@ -208,7 +211,7 @@ struct MenuGfx
 		if (!mk(30.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, f_title) ||
 		    !mk(24.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, f_label) ||
 		    !mk(22.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, f_value_r) ||
-		    !mk(26.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, f_btn) ||
+		    !mk(32.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, f_btn) ||
 		    !mk(15.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, f_hint) ||
 		    !mk(15.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, f_status)) {
 			return false;
@@ -227,8 +230,10 @@ struct MenuGfx
 		c(0.20f, 0.55f, 1.00f, 1.0f, &bar);
 		c(0.85f, 0.92f, 1.00f, 1.0f, &title);
 		c(0.16f, 0.42f, 0.85f, 0.85f, &hover);
-		c(0.20f, 0.26f, 0.36f, 0.95f, &btn);
-		c(0.25f, 0.55f, 0.95f, 0.95f, &btn_hover);
+		c(0.16f, 0.30f, 0.50f, 1.0f, &btn);
+		c(0.22f, 0.60f, 1.00f, 1.0f, &btn_hover);
+		c(0.62f, 0.82f, 1.00f, 0.98f, &btn_border);
+		c(1.00f, 0.95f, 0.65f, 1.0f, &btn_border_hover);
 		c(1.0f, 1.0f, 1.0f, 1.0f, &white);
 		c(0.45f, 0.90f, 1.0f, 1.0f, &value);
 		c(0.75f, 0.80f, 0.90f, 0.9f, &hint);
@@ -314,6 +319,8 @@ struct Menu
 	/* Visible rows depend on state / calib, so the list is rebuilt whenever one
 	 * of those changes instead of being a fixed static table. */
 	std::vector<su_row> cur_rows;
+	std::vector<ov_monitor_info> monitors;
+	int monitor_index = -1;
 	float ipd_mm = 64.0f;
 	/* Last IPD we asked the runtime to apply; keeps the display from flickering
 	 * back for the frame(s) before the runtime publishes the new value. */
@@ -366,6 +373,43 @@ struct Menu
 	}
 
 	void
+	refresh_monitors(void)
+	{
+		ov_monitor_info list[16];
+		int n = ov_monitors_enumerate(list, 16);
+		monitors.clear();
+		for (int i = 0; i < n; i++) {
+			monitors.push_back(list[i]);
+		}
+		char cur[64] = {0};
+		hwrx_settings_get_str("monitor", cur, sizeof(cur));
+		char cur_id[192] = {0};
+		hwrx_settings_get_str("monitor_id", cur_id, sizeof(cur_id));
+		monitor_index = -1;
+		/* Stable PnP id wins over \\.\DISPLAYn because Windows renumbers
+		 * adapters after hotplug / topology changes. */
+		if (cur_id[0] != '\0') {
+			for (int i = 0; i < (int)monitors.size(); i++) {
+				if (_stricmp(monitors[i].id, cur_id) == 0) {
+					monitor_index = i;
+					break;
+				}
+			}
+		}
+		if (monitor_index < 0 && cur[0] != '\0') {
+			for (int i = 0; i < (int)monitors.size(); i++) {
+				if (_stricmp(monitors[i].device, cur) == 0) {
+					monitor_index = i;
+					break;
+				}
+			}
+		}
+		if (monitor_index < 0 && !monitors.empty()) {
+			monitor_index = ov_monitors_default_index(monitors.data(), (int)monitors.size());
+		}
+	}
+
+	void
 	rebuild_rows(void)
 	{
 		cur_rows.clear();
@@ -375,6 +419,7 @@ struct Menu
 			}
 			return;
 		}
+		refresh_monitors();
 		/* Main page, grouped. 音量 and 瞳距 were removed (瞳距 lives in 校准空间);
 		 * 手柄模式 / 按键映射 / 开发者模式 live in the control centre (hwrx-panel)
 		 * only, so this menu carries just the in-headset quick settings. */
@@ -382,6 +427,7 @@ struct Menu
 		cur_rows.push_back(su_row{SU_K_RECENTER, L"重置视角", 0});
 		cur_rows.push_back(su_row{SU_K_DIST, L"桌面距离", 0});
 		cur_rows.push_back(su_row{SU_K_SIZE, L"桌面大小", 0});
+		cur_rows.push_back(su_row{SU_K_MONITOR, L"切换屏幕", 0});
 		cur_rows.push_back(su_row{SU_K_PASSTHRU, L"相机透视", 0});
 		/* 桌面预览窗的设置不在这里：预览窗由控制中心/配置管理，呼出菜单只留显示与输入。 */
 		cur_rows.push_back(su_row{SU_K_HEADER, L"输入", 0});
@@ -457,6 +503,14 @@ struct Menu
 				swprintf(buf, n, L"关");
 			} else {
 				swprintf(buf, n, L"%.0f%%", (double)v);
+			}
+			break;
+		case SU_K_MONITOR:
+			if (!monitors.empty() && monitor_index >= 0 && monitor_index < (int)monitors.size()) {
+				swprintf(buf, n, L"%d/%d %dx%d", monitor_index + 1, (int)monitors.size(), monitors[monitor_index].width,
+				         monitors[monitor_index].height);
+			} else {
+				swprintf(buf, n, L"无可用屏幕");
 			}
 			break;
 		default: buf[0] = 0; break;
@@ -596,16 +650,28 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 			             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 			bool hov_minus = hovered && m.hover_part == SU_PART_MINUS;
 			bool hov_plus = hovered && m.hover_part == SU_PART_PLUS;
-			rt->FillRectangle(D2D1::RectF((float)SU_BTN_MINUS_X, ry + 6, (float)(SU_BTN_MINUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
-			                  hov_minus ? m.gfx.btn_hover : m.gfx.btn);
-			rt->FillRectangle(D2D1::RectF((float)SU_BTN_PLUS_X, ry + 6, (float)(SU_BTN_PLUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
-			                  hov_plus ? m.gfx.btn_hover : m.gfx.btn);
-			rt->DrawText(L"-", 1, m.gfx.f_btn.Get(),
-			             D2D1::RectF((float)SU_BTN_MINUS_X, ry + 6, (float)(SU_BTN_MINUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
-			             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-			rt->DrawText(L"+", 1, m.gfx.f_btn.Get(),
-			             D2D1::RectF((float)SU_BTN_PLUS_X, ry + 6, (float)(SU_BTN_PLUS_X + SU_BTN_W), ry + SU_ROW_H - 7),
-			             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			D2D1_RECT_F minus_rc = D2D1::RectF((float)SU_BTN_MINUS_X, ry + 4,
+			                                   (float)(SU_BTN_MINUS_X + SU_BTN_W), ry + SU_ROW_H - 4);
+			D2D1_RECT_F plus_rc = D2D1::RectF((float)SU_BTN_PLUS_X, ry + 4,
+			                                  (float)(SU_BTN_PLUS_X + SU_BTN_W), ry + SU_ROW_H - 4);
+			rt->FillRoundedRectangle(D2D1::RoundedRect(minus_rc, 7.0f, 7.0f),
+			                         hov_minus ? m.gfx.btn_hover : m.gfx.btn);
+			rt->FillRoundedRectangle(D2D1::RoundedRect(plus_rc, 7.0f, 7.0f),
+			                         hov_plus ? m.gfx.btn_hover : m.gfx.btn);
+			rt->DrawRoundedRectangle(D2D1::RoundedRect(minus_rc, 7.0f, 7.0f),
+			                         hov_minus ? m.gfx.btn_border_hover : m.gfx.btn_border,
+			                         hov_minus ? 3.0f : 2.0f);
+			rt->DrawRoundedRectangle(D2D1::RoundedRect(plus_rc, 7.0f, 7.0f),
+			                         hov_plus ? m.gfx.btn_border_hover : m.gfx.btn_border,
+			                         hov_plus ? 3.0f : 2.0f);
+			/* Thick bar glyphs stay crisp and obvious instead of relying on a
+			 * small font glyph for +/-. */
+			float mcx = (float)SU_BTN_MINUS_X + SU_BTN_W * 0.5f;
+			float pcx = (float)SU_BTN_PLUS_X + SU_BTN_W * 0.5f;
+			float ccy = ry + SU_ROW_H * 0.5f;
+			rt->FillRectangle(D2D1::RectF(mcx - 12.0f, ccy - 2.5f, mcx + 12.0f, ccy + 2.5f), m.gfx.white);
+			rt->FillRectangle(D2D1::RectF(pcx - 12.0f, ccy - 2.5f, pcx + 12.0f, ccy + 2.5f), m.gfx.white);
+			rt->FillRectangle(D2D1::RectF(pcx - 2.5f, ccy - 12.0f, pcx + 2.5f, ccy + 12.0f), m.gfx.white);
 		}
 	}
 
@@ -733,6 +799,47 @@ activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
 			m.c_size = v;
 		}
 		ov_log("menu: %s=%.2f", key, (double)v);
+		m.mark_dirty();
+		break;
+	}
+	case SU_K_MONITOR: {
+		if (m.monitors.empty()) {
+			m.set_status(L"未找到可用屏幕");
+			break;
+		}
+		int n = (int)m.monitors.size();
+		int idx = m.monitor_index;
+		if (idx < 0 || idx >= n) {
+			idx = ov_monitors_default_index(m.monitors.data(), n);
+		}
+		if (idx < 0) {
+			idx = 0;
+		}
+		if (part == SU_PART_MINUS) {
+			idx = (idx + n - 1) % n;
+		} else if (part == SU_PART_PLUS) {
+			idx = (idx + 1) % n;
+		} else {
+			break;
+		}
+		bool ok = true;
+		if (m.monitors[idx].id[0] != '\0') {
+			ok = hwrx_settings_set_str2("monitor_id", m.monitors[idx].id, "monitor",
+			                            m.monitors[idx].device);
+		} else {
+			ok = hwrx_settings_set_str("monitor", m.monitors[idx].device);
+		}
+		if (!ok) {
+			m.set_status(L"切换屏幕保存失败");
+			ov_log("menu: monitor save failed (%s [%s])", m.monitors[idx].device, m.monitors[idx].id);
+			break;
+		}
+		m.monitor_index = idx;
+		ov_log("menu: monitor -> %s [%s] (%d/%d %dx%d)", m.monitors[idx].device, m.monitors[idx].id, idx + 1, n,
+		       m.monitors[idx].width, m.monitors[idx].height);
+		wchar_t msg[96];
+		swprintf(msg, 96, L"已切到屏幕 %d/%d (%dx%d)", idx + 1, n, m.monitors[idx].width, m.monitors[idx].height);
+		m.set_status(msg);
 		m.mark_dirty();
 		break;
 	}

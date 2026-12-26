@@ -1,6 +1,43 @@
 # 更新记录
 
-## V1.1 — 2026-12-26
+## V1.1.1 — 2026-12-27
+
+> 版本编号说明：自本版起采用三段版本号；上一个公开发布版原称 V1.1，现统一记为 **V1.1.0**（历史 GitHub tag 与旧附件文件名保留原样以兼容已有下载）。
+
+### 多显示器、桌面与热插拔
+
+- 合成器自动选屏重做：按显示器稳定 PnP ID（`HWV0003` / `HUAWEIAV03`）优先定位华为眼镜面板，自动选屏改为优先最大的非主屏，无副屏时才回退主屏；运行时每秒以及显示拓扑变化后重新评估首选屏，眼镜拔插或显示器变化时自动把全屏输出窗口迁移回眼镜面板（真机物理拔插验证：输出回到眼镜面板 3200×1600 独占全屏，present 90 fps）。
+- 桌面镜像多屏：overlay 按 PnP ID + 分辨率双条件跳过眼镜面板，按所选显示器的 DXGI 输出绑定 Desktop Duplication，GDI 兜底按目标显示器矩形抓取；黑帧或 Duplication 失败回退 GDI 后每 3 秒自动重试 DXGI，恢复后自动回到 DXGI 捕获（真机黑帧与 Duplication 失败两种回退均验证可自动恢复）。
+- VR 呼出菜单新增「切换屏幕」：在全部非眼镜显示器之间循环切换，显示「当前/总数 宽x高」；保存稳定 PnP 设备 ID `monitor_id` 并兼容旧 `monitor=\\.\DISPLAYn`。重启、显示编号漂移、眼镜/显示器插拔后仍优先找回原来那块物理屏；运行时每 500 ms 解析一次目标屏，编号或 PnP ID 变化时自动重绑定并重建交换链；所选屏暂时不在时先回退默认屏，插回后自动切回。
+- 桌面镜像纹理改为选中显示器的原生分辨率与宽高比，不再按固定 16:10 居中裁切；普通 16:9 等显示器的桌面左右不再缺少一段，超宽屏 / 竖屏均完整显示（仅 `HUAWEI_DESKTOP_TEX_W` / `HUAWEI_DESKTOP_TEX_H` 同时设置时保留旧裁切调试语义）。
+- 桌面镜像在 VR 中合成 Windows 系统光标（彩色 / 掩码 / 单色光标均支持，按热点坐标 alpha 叠加，DXGI 与 GDI 两条捕获路径均生效），解决用眼镜看桌面看不到光标的问题。
+- 设置状态文件并发修复：新增 `hwrx_settings_set_str2` 单次原子写入 `monitor_id` + `monitor`；`hwrx.desktop.state` 读取统一共享 `DELETE` 打开并重试，写入加互斥锁、唯一临时文件名与共享冲突重试；修复快速连续切屏时偶发 `monitor save failed`、字段成对不一致及控制中心读取阻塞写入的问题（500 轮并发读写 + 真机快速切屏 17 次验证）。
+- 配置映射不再依赖 Python：`run_runtime.ps1` 始终使用纯 PowerShell 读取 `hwrx.config.json` + `envmap.txt`，修复未安装 Python 或命中 Windows Store 占位别名时整套配置不生效的问题；`envmap.txt` 中 `compositor.compute` 类型修正为 bool。
+
+### 运行时接管、恢复与 32 位支持
+
+- 自动覆盖 / 退出还原系统 OpenXR 运行时：启动时把原 64 位与 32 位 `ActiveRuntime` 快照到 `active-runtime-session.txt` 并覆盖为本运行时；正常关闭、强杀或崩溃退出时由 `supervise_runtime.ps1` / `hwrx-switch --restore-runtime` 精确还原双视图并删除快照；重复启动不覆盖原始快照，无快照时还原为空操作。
+- 补齐 32 位 x86 运行时：新增 `runtime\x86\openxr_monado.dll`、`runtime\x86\pthreadVCE3.dll` 与 `runtime\openxr_hwrx_x86.json`；`apply-openxr.ps1`、`hwrx-switch`、`run_runtime.ps1` 按 64/32 位视图分别写入并严格校验对应 manifest。32 位完整会话与交换链 90 帧实测通过（xrCreateInstance → xrGetSystem → D3D11 requirements → xrCreateSession → 2 视图 1600×1600 交换链 → 提交 90 帧全部成功）。
+- `hwrx-switch --sync-openxr` / `--restore-runtime` 的日志 `finished rc` 与进程退出码统一（修复日志显示 rc=1 而调用方得到 rc=0 的不一致）。
+
+### 控制中心 GUI
+
+- 控制中心窗口等比缩放：将系统 DPI 与窗口宽度缩放合并为统一比例 `g_view_scale`，绘制目标 DPI、布局与鼠标命中全部使用同一比例；拖动窗口放大 / 缩小时主菜单与各设置页内容整体等比缩放、文字保持矢量清晰、不裁切且点击位置对齐。
+- 设置项步进按钮重做：所有可调项的 `‹ 值 ›` 改为 44×32 圆角蓝底 `−` / `+` 按钮（悬停高亮），绘制矩形与鼠标命中矩形完全一致；覆盖通用枚举 / 数值 / 自动行、校准页身高与地面偏移、手柄模式、开发者按键映射与预览窗分辨率。
+- 显示页「待机会话」设置行恢复显示。
+
+### Overlay 菜单与交互
+
+- 呼出菜单所有带步进的设置行按钮改为 52×32 圆角亮蓝按钮 + 2px 浅蓝描边，悬停加亮并显示 3px 亮黄描边；`+` / `−` 改为粗横竖条绘制，更醒目且命中准确。
+- 桌面镜像光标合成（见上）。
+
+### 验证与已知边界
+
+- 真机（小魏的电脑，多显示器 + 眼镜）完成：安装向导 / 首次启动 / 菜单切换屏幕 / 快速连续切屏 17 次 / 物理拔插眼镜 / 桌面左右完整显示 / 正常退出还原 ActiveRuntime / 卸载清理。
+- 自动测试：控制中心 974 次真实点击步进与缩放回归 PASS；70 项可编辑设置 10 轮持久化（700 项次）PASS；运行时开关累计 14 个完整轮次 PASS；配置并发读写 500 轮 PASS；32 位完整会话 90 帧 PASS；x86 DLL 加载与实例级测试 PASS；VectorXR 0.21.0 / OFXR Bridge 0.5.0 / OpenXR Toolkit 层发现与兼容性检查 PASS。
+- 已知边界：未在真实游戏内验证 VectorXR / OFXR Bridge / OpenXR Toolkit 的叠加画质收益；控制中心在目标多屏不同 DPI 间的观感以本机 125% 沙箱与真机目视为准；OFXR Bridge 托盘被强杀时会留下 HKCU 注册项，需正常退出托盘或手动清理。
+
+## V1.1.0（原 V1.1）— 2026-12-26
 
 ### 运行时
 
@@ -29,15 +66,15 @@
 - 新增根目录直接启动器 `OpenXR.exe`（源码 `launcher\OpenXR.c`、构建脚本 `launcher\build.cmd`，已纳入 `build_tools.cmd`）；安装后与 `uninstall.exe` 同级。
 - 新增提权关闭脚本 `packaging\stop-conflicts.ps1` 与计划任务 `HwrxStopConflicts`；`register-openxr-task.ps1` 同时注册 `HwrxSetOpenXR` 与 `HwrxStopConflicts`，卸载器同步删除两项任务。安装程序提权后保留命令行参数（修复 `--install` 静默安装参数在 UAC 提权后丢失）。
 - 修复 `hwrx-switch` 在普通安装机上找不到官方助手启动任务标记时无法恢复助手的问题（无旧标记时改为查询实际计划任务）。
-- 更新中文使用说明 PDF（新增 `OpenXR.exe` 启动 / 关闭流程、6DoF 手柄校准、保存按钮条件显示、隐藏设置修复与层管理增强），随 V1.1 下载包重新发布。
-- 修复 V1.1 安装向导窗口标题与欢迎页仍显示 `V1.0` 的问题，统一显示 `V1.1`。
+- 更新中文使用说明 PDF（新增 `OpenXR.exe` 启动 / 关闭流程、6DoF 手柄校准、保存按钮条件显示、隐藏设置修复与层管理增强），随 V1.1.0 下载包重新发布。
+- 修复 V1.1.0 安装向导窗口标题与欢迎页仍显示 `V1.0` 的问题，统一显示版本号。
 - 验证记录：开发者模式全部设置 UI 压测 10 轮（10×70 项持久化校验全部通过，0 error / 0 warning）；真实安装目录运行时开关压测 10 轮全部通过（平均约 77.5 s/轮，无残留进程）；6DoF 手柄校准左右手采样保存、重启加载、恢复默认真机通过；VectorXR 0.21.0 / OFXR Bridge 0.5.0 层管理复测通过。
 - 新增 `tools\selfcheck\hwrx-selfcheck.exe`（运行环境自检，导出 `hwrx_selfcheck.txt`）与 `tools\watch\hwrx-watch.exe`，纳入 `build_tools.cmd`，生成的报告文件已加入 `.gitignore`。
 - 控制中心新增「导出自检报告」按钮。
 - 日志限容：启动时把 `panel_guard.log`、`watch.log`、`hwrx-switch.log`、`panel_pose.log`、`oxr_err.log`、`panel_cf20.log` 等诊断日志按“超过 1 MB 只留尾部 256 KB”裁剪，首行写裁剪说明；只裁自己产生的文件名，用户放的日志不动，写入方零改动。
 - `README.md` / `README.txt` 增补「日志与磁盘占用」「姿态链路上的定时器精度」与可选测量环境变量说明，并更新目录结构。
-- 新增英文版说明 `README_EN.md`（与 `README.md` 同目录），并在中文主 README 顶部提供链接；项目名更名为 `Huawei-Vrglass-Runtime`，V1.1 发布附件文件名与默认安装目录保持不变。
-- 新增中文使用说明 PDF `Huawei-Vrglass-Runtime-V1.1-使用说明.pdf`，随 V1.1 下载包发布；内容覆盖安装 / 启动 / 卸载、VR 主菜单与校准空间、控制中心逐页设置、全部配置项、命令行脚本与故障排查。
+- 新增英文版说明 `README_EN.md`（与 `README.md` 同目录），并在中文主 README 顶部提供链接；项目名更名为 `Huawei-Vrglass-Runtime`，V1.1.0 发布附件文件名与默认安装目录保持不变。
+- 新增中文使用说明 PDF `Huawei-Vrglass-Runtime-V1.1.0-使用说明.pdf`，随 V1.1.0 下载包发布；内容覆盖安装 / 启动 / 卸载、VR 主菜单与校准空间、控制中心逐页设置、全部配置项、命令行脚本与故障排查。
 
 ## V1.0 — 2026-12-23
 

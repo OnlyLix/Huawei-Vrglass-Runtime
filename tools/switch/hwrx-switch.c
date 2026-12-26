@@ -80,6 +80,7 @@ static const wchar_t *k_assistant_task_marker =
 static int g_assistant_override = 0;
 static int g_show_paths = 0;
 static int g_sync_openxr = 0;   /* --sync-openxr: only make ActiveRuntime ours */
+static int g_restore_runtime = 0; /* --restore-runtime: restore pre-session ActiveRuntime */
 static int g_keep_panel = 0;    /* --keep-panel: caller closes its own panel */
 
 /* Where this exe lives, and the folder it belongs to. Everything else is
@@ -1003,14 +1004,35 @@ proc_alive(const wchar_t *exe)
 }
 
 static void
-read_active_runtime(wchar_t *out, DWORD cap_bytes)
+read_active_runtime_view(DWORD wow64_flag, wchar_t *out, DWORD cap_chars)
 {
-	DWORD n = cap_bytes;
 	out[0] = 0;
-	if (RegGetValueW(HKEY_LOCAL_MACHINE, k_openxr_key, L"ActiveRuntime", RRF_RT_REG_SZ, NULL,
-	                 out, &n) != ERROR_SUCCESS) {
+	HKEY k = NULL;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, k_openxr_key, 0, KEY_QUERY_VALUE | wow64_flag, &k) != ERROR_SUCCESS ||
+	    k == NULL) {
+		return;
+	}
+	DWORD type = 0;
+	DWORD bytes = cap_chars * (DWORD)sizeof(wchar_t);
+	if (RegQueryValueExW(k, L"ActiveRuntime", NULL, &type, (LPBYTE)out, &bytes) == ERROR_SUCCESS &&
+	    (type == REG_SZ || type == REG_EXPAND_SZ)) {
+		out[cap_chars - 1] = 0;
+	} else {
 		out[0] = 0;
 	}
+	RegCloseKey(k);
+}
+
+static void
+read_active_runtime(wchar_t *out, DWORD cap_bytes)
+{
+	read_active_runtime_view(KEY_WOW64_64KEY, out, cap_bytes / (DWORD)sizeof(wchar_t));
+}
+
+static void
+read_active_runtime32(wchar_t *out, DWORD cap_bytes)
+{
+	read_active_runtime_view(KEY_WOW64_32KEY, out, cap_bytes / (DWORD)sizeof(wchar_t));
 }
 
 static int
@@ -1068,10 +1090,15 @@ openxr_value_is_ours(const wchar_t *v)
  * folder on the same machine)? sync_active_runtime("runtime") uses this so a
  * stale value left by an old/removed copy is repaired instead of accepted. */
 static int
-openxr_value_is_this_copy(const wchar_t *v)
+openxr_value_is_this_copy(const wchar_t *v, int is32)
 {
 	if (v == NULL || v[0] == 0) return 0;
 	wchar_t own[600];
+	if (is32) {
+		/* 32-bit view must point at the x86 manifest, never the x64 one. */
+		swprintf_s(own, _countof(own), L"%ls\\runtime\\openxr_hwrx_x86.json", g_root);
+		return _wcsicmp(v, own) == 0;
+	}
 	swprintf_s(own, _countof(own), L"%ls\\build\\openxr_monado-dev.json", g_root);
 	if (_wcsicmp(v, own) == 0) return 1;
 	swprintf_s(own, _countof(own), L"%ls\\runtime\\openxr_hwrx.json", g_root);
@@ -1165,14 +1192,51 @@ set_active_runtime_direct(const wchar_t *val)
 	return rc == ERROR_SUCCESS;
 }
 
-/* mode = "runtime" | "steamvr"; verified by reading the value back, because
- * schtasks only accepts the request and the elevated task writes a moment
- * later. When the helper task is missing or fails and this process is already
- * elevated, the registry is written directly instead. */
+/* The elevated task runs <root>\tools\apply-openxr.ps1 in an installed copy
+ * (packaging\apply-openxr.ps1 in a source tree). We only execute it directly as
+ * a fallback when this process is already elevated. */
+static int
+find_apply_script(wchar_t *out, size_t cap)
+{
+	swprintf_s(out, cap, L"%ls\\tools\\apply-openxr.ps1", g_root);
+	if (file_exists(out)) return 1;
+	swprintf_s(out, cap, L"%ls\\packaging\\apply-openxr.ps1", g_root);
+	if (file_exists(out)) return 1;
+	swprintf_s(out, cap, L"%ls\\apply-openxr.ps1", g_self_dir);
+	if (file_exists(out)) return 1;
+	out[0] = 0;
+	return 0;
+}
+
+/* Modes:
+ *   "runtime" - save the current 64/32 ActiveRuntime once (in the elevated
+ *               script), then point both views at this copy's manifest. This
+ *               is the "auto-takeover on open" step, modeled on ALVR-OpenXR.
+ *   "restore" - put both views back from the session snapshot and delete it.
+ *               No snapshot means no-op, so callers never steal a runtime that
+ *               was set while we were not active.
+ *   "steamvr" - restore the session when present, otherwise legacy SteamVR
+ *               fallback (used by old scripts/compat paths).
+ * The actual HKLM writes happen in the elevated task HwrxSetOpenXR; this
+ * function only writes the small target file, triggers the task and verifies
+ * BOTH 64-bit and 32-bit (WOW6432Node) views. */
 static int
 sync_active_runtime(const wchar_t *mode)
 {
 	int want_runtime = (wcscmp(mode, L"runtime") == 0);
+	int want_restore = (wcscmp(mode, L"restore") == 0);
+	int want_legacy = (wcscmp(mode, L"steamvr") == 0);
+	if (!want_runtime && !want_restore && !want_legacy) {
+		return 0;
+	}
+
+	wchar_t session[600];
+	swprintf_s(session, _countof(session), L"%ls\\active-runtime-session.txt", g_root);
+	if (want_restore && !file_exists(session)) {
+		logline("openxr: restore: no active session backup, leaving ActiveRuntime untouched");
+		return 1;
+	}
+
 	wchar_t target[600];
 	target[0] = 0;
 	if (want_runtime) {
@@ -1180,8 +1244,6 @@ sync_active_runtime(const wchar_t *mode)
 			logline("openxr: runtime manifest missing under %ls", g_root);
 			return 0;
 		}
-	} else {
-		steamvr_target(target, _countof(target));
 	}
 
 	wchar_t path[600];
@@ -1191,38 +1253,62 @@ sync_active_runtime(const wchar_t *mode)
 		logline("openxr: cannot write %ls", path);
 		return 0;
 	}
-	fputs(want_runtime ? "runtime" : "steamvr", f);
+	fputs(want_runtime ? "runtime" : (want_restore ? "restore" : "steamvr"), f);
 	fclose(f);
 
 	DWORD trc = run_blocking(L"schtasks.exe", L"/Run /TN " k_openxr_task, 4000);
 	if (trc != 0) logline("openxr: schtasks /Run %s rc=%lu", k_openxr_task, (unsigned long)trc);
 
-	wchar_t now[600];
-	now[0] = 0;
+	wchar_t v64[600], v32[600];
+	v64[0] = 0;
+	v32[0] = 0;
 	int ok = 0;
-	for (int i = 0; i < 12; i++) {
+	for (int i = 0; i < 20; i++) {
 		Sleep(250);
-		read_active_runtime(now, sizeof(now));
-		ok = want_runtime ? openxr_value_is_this_copy(now) : !openxr_value_is_ours(now);
+		read_active_runtime(v64, sizeof(v64));
+		read_active_runtime32(v32, sizeof(v32));
+		if (want_runtime) {
+			ok = openxr_value_is_this_copy(v64, 0) && openxr_value_is_this_copy(v32, 1);
+		} else if (want_restore) {
+			ok = !file_exists(session) && !openxr_value_is_ours(v64) && !openxr_value_is_ours(v32);
+		} else {
+			ok = !openxr_value_is_ours(v64) && !openxr_value_is_ours(v32);
+		}
 		if (ok) break;
 	}
+
 	if (!ok && is_elevated()) {
-		logline("openxr: helper task did not apply it, writing registry directly");
-		if (set_active_runtime_direct(target)) {
-			for (int i = 0; i < 4; i++) {
-				Sleep(150);
-				read_active_runtime(now, sizeof(now));
-				ok = want_runtime ? openxr_value_is_this_copy(now) : !openxr_value_is_ours(now);
+		wchar_t apply[600];
+		if (find_apply_script(apply, _countof(apply))) {
+			wchar_t cmd[1200];
+			swprintf_s(cmd, _countof(cmd),
+			           L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\"", apply);
+			DWORD arc = run_blocking(L"powershell.exe", cmd, 12000);
+			logline("openxr: helper task did not apply it, direct apply-openxr.ps1 rc=%lu", (unsigned long)arc);
+			for (int i = 0; i < 16; i++) {
+				Sleep(200);
+				read_active_runtime(v64, sizeof(v64));
+				read_active_runtime32(v32, sizeof(v32));
+				if (want_runtime) {
+					ok = openxr_value_is_this_copy(v64, 0) && openxr_value_is_this_copy(v32, 1);
+				} else if (want_restore) {
+					ok = !file_exists(session) && !openxr_value_is_ours(v64) && !openxr_value_is_ours(v32);
+				} else {
+					ok = !openxr_value_is_ours(v64) && !openxr_value_is_ours(v32);
+				}
 				if (ok) break;
 			}
+		} else {
+			logline("openxr: elevated fallback failed: apply-openxr.ps1 not found under %ls", g_root);
 		}
 	}
 	if (ok) {
-		logline("openxr: ActiveRuntime -> %ls", now[0] ? now : L"(none)");
+		logline("openxr: %ls -> ActiveRuntime 64=%ls 32=%ls", mode, v64[0] ? v64 : L"(none)",
+		        v32[0] ? v32 : L"(none)");
 		return 1;
 	}
-	logline("openxr: wanted %ls (%ls), still %ls", mode, target[0] ? target : L"(none)",
-	        now[0] ? now : L"(unreadable)");
+	logline("openxr: %ls failed: wanted=%ls, still 64=%ls 32=%ls", mode, target[0] ? target : mode,
+	        v64[0] ? v64 : L"(none)", v32[0] ? v32 : L"(none)");
 	return 0;
 }
 
@@ -1413,9 +1499,11 @@ handover_to_official(void)
 
 	stop_our_runtime();
 
-	/* Whoever plays next must be handed to SteamVR, not to a runtime that just
-	 * quit; otherwise a title joins a dead session and shows the panel black. */
-	sync_active_runtime(L"steamvr");
+	/* Put back whatever runtime the user had before our takeover (saved once
+	 * when we opened), not a hard-coded SteamVR path: the next app must not be
+	 * handed to a dead session, and another runtime such as VDXR/Oculus must
+	 * not be replaced with SteamVR either. No session = no-op. */
+	sync_active_runtime(L"restore");
 
 	Sleep(800);
 
@@ -1446,7 +1534,7 @@ cleanup_runtime_only(void)
 	}
 	logline("cleanup-runtime: stopping our runtime");
 	stop_our_runtime();
-	sync_active_runtime(L"steamvr");
+	sync_active_runtime(L"restore");
 	if (mark != NULL) {
 		CloseHandle(mark);
 	}
@@ -1723,6 +1811,8 @@ parse_args(int argc, wchar_t **argv)
 			g_show_paths = 1;
 		} else if (wcscmp(argv[i], L"--sync-openxr") == 0) {
 			g_sync_openxr = 1;
+		} else if (wcscmp(argv[i], L"--restore-runtime") == 0) {
+			g_restore_runtime = 1;
 		} else if (wcscmp(argv[i], L"--debug") == 0) {
 			g_debug = 1;
 		} else {
@@ -1803,13 +1893,21 @@ run_main(int argc, wchar_t **argv)
 		return 0;
 	}
 
+	if (g_restore_runtime) {
+		int ok = sync_active_runtime(L"restore");
+		int rc = ok ? 0 : 1;
+		logline("--restore-runtime finished rc=%d", rc);
+		return rc;
+	}
+
 	/* --sync-openxr: start-time self-heal helper for run_runtime.ps1 - write
 	 * openxr.target=runtime and let the elevated task (or this process when
 	 * already elevated) put ActiveRuntime back to this copy. No hand-over. */
 	if (g_sync_openxr) {
 		int ok = sync_active_runtime(L"runtime");
-		logline("--sync-openxr finished rc=%d", ok);
-		return ok ? 0 : 1;
+		int rc = ok ? 0 : 1;
+		logline("--sync-openxr finished rc=%d", rc);
+		return rc;
 	}
 
 	/* Headless modes: the control centre's single OpenXR/OpenVR button runs the
@@ -1886,11 +1984,11 @@ run_main(int argc, wchar_t **argv)
 			stop_our_runtime();
 			stopped_ours = 1;
 		}
-		/* The assistant is the SteamVR side of the switch: whichever way we got
-		 * here (handover, shortcut after a fresh install), the Khronos loader
-		 * must not stay pointed at our runtime while the assistant owns the
-		 * panel, or a SteamVR title would start our runtime behind its back. */
-		if (!handover_in_flight()) sync_active_runtime(L"steamvr");
+		/* Launching the assistant after our runtime was up must put back the
+		 * runtime that was active before us. If our runtime was not running
+		 * there is no session snapshot and this is a no-op, so launching the
+		 * assistant never overwrites another vendor's ActiveRuntime. */
+		if (!handover_in_flight()) sync_active_runtime(L"restore");
 		if (stopped_ours) Sleep(500);
 		if (!ensure_single_assistant()) {
 			/* Our runtime owns the assistant slot: there is no page to hang a
@@ -1956,3 +2054,4 @@ run_main(int argc, wchar_t **argv)
 	if (g_hook != NULL) UnhookWinEvent(g_hook);
 	return 0;
 }
+

@@ -38,4 +38,19 @@ foreach ($raw in ($ExtraPids -split ',')) {
         $killed += $id
     }
 }
+# 不管 monado-service 是被切换器优雅停掉、被强杀还是自己崩溃，运行时段结束
+# 后都把启动前保存的 OpenXR ActiveRuntime（64/32 两个视图）还原，避免我们退出
+# 后系统默认运行时还停在已关闭的本运行时上，也避免盖掉用户原来的运行时。
+# hwrx-switch --restore-runtime 在会话备份不存在时是 no-op，和 panel/切换器的
+# restore 并发调用也安全。
+$sw = Join-Path $M 'tools\hwrx-switch.exe'
+if (-not (Test-Path -LiteralPath $sw)) { $sw = Join-Path $M 'tools\switch\hwrx-switch.exe' }
+if (Test-Path -LiteralPath $sw) {
+    try {
+        $sp = Start-Process -FilePath $sw -ArgumentList '--restore-runtime' -WindowStyle Hidden -PassThru -Wait
+        Note ("active runtime restore: hwrx-switch --restore-runtime rc={0}" -f $sp.ExitCode)
+    } catch {
+        Note ("active runtime restore: failed to launch hwrx-switch: {0}" -f $_.Exception.Message)
+    }
+}
 Note ("service exited: posehost / desktop / panel stopped (supervisor; service={0} killed={1})" -f $ServiceId, ($killed -join ' '))
