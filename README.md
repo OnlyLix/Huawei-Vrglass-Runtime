@@ -16,6 +16,8 @@
 
 - **升级安装：先卸载旧版，再安装新版并保留个人设置**：安装向导与 `--install` 静默安装会先检测已有安装（目标目录、`HKCU\Software\HWvrglass-Runtime` 安装记录、桌面/开始菜单快捷方式、默认安装目录）。存在旧版本时先确认，把个人设置备份到临时目录，完整停止并卸载旧版本（恢复原 OpenXR 运行时、清理旧计划任务/PATH/快捷方式/安装目录），再释放 V1.1.2 文件并恢复设置。
 - **保留范围**：`hwrx.config.json`；根部与 `tools\` 下 `hwrx.desktop.state` 及 `hwrx.desktop.state.*`（含 6DoF 手柄校准、按键映射、档案选择、开发模式）；`profiles\` 各头显配置快照；`tools\fusion\profiles\` 下自定义手柄档案（随包默认 `cf20-default.json` / `xinput-default.json` 使用新版）。备份或旧版卸载失败会中止安装并保留备份，不删除旧数据；手动运行 `uninstall.exe` 仍会清空个人设置。
+- **运行期抢占防护与拦截名单**：运行时由提权计划任务 `HwrxGuard` 常驻守卫（`tools\guard\hwrx-guard.exe`），运行中结束官方助手、SteamVR 及已登记运行时目录中的其他 OpenXR 运行时进程并自动写回被改走的 64/32 位 `ActiveRuntime`；控制中心新增「拦截名单」页可查看并逐项“移出”，移出记录写入 `blocked-removals.txt`，在下次启动运行时生效。首次打开主菜单（启动守卫）时，守卫会执行一次初始扫描，枚举已登记 OpenXR 运行时目录及可能影响显示链路的驱动与进程，该一次性初始化可能造成短暂卡顿或帧率波动，通常很快结束，扫描完成后恢复正常；后续运行中只做增量检查。
+- **面板掉线自动恢复**：启动前 / 点亮后若眼镜面板掉为 `CM_PROB_PHANTOM`，`run_runtime.ps1` 自动启动官方助手重新枚举后关闭，再执行 pcmode/light 恢复画面；仍失败则中止启动并提示断电重插。
 - **功能继承**：V1.1.2 完整继承 V1.1.1 的多屏自动选屏与眼镜拔插、呼出菜单「切换屏幕」、桌面镜光标、控制中心等比缩放与步进按钮、32 位运行时、点亮眼镜与防黑屏、58 项精简设置等能力。
 
 > **非官方声明**
@@ -523,6 +525,8 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 | `apply-openxr.ps1` | — | 由计划任务 `HwrxSetOpenXR` 调用，按 `openxr.target` 切换 `ActiveRuntime` |
 | `register-openxr-task.ps1` | — | 注册计划任务 `HwrxSetOpenXR` 与 `HwrxStopConflicts` |
 | `stop-conflicts.ps1` | — | 由计划任务 `HwrxStopConflicts` 高权限调用，关闭官方助手 / SteamVR 并写 `tools\stop-conflicts.log` |
+| `tools\guard\hwrx-guard.exe` | `--root <目录>`；`--dry-run`；`--no-sync` | 运行期守卫：按 `blocked-runtimes.txt` 结束其他 OpenXR 运行时进程，持续校验 `ActiveRuntime` 并写回；由 `HwrxGuard` 计划任务启动 |
+| `blocked-runtimes.txt` / `blocked-removals.txt` | — | 拦截名单（6 列 TAB，`exe_name=*` 表示目录通配）与移出记录（tombstone；控制中心移出时写入，下次启动运行时生效） |
 | `tools\hwrx-display-reset.ps1` | `-Quiet`；`-ProbeOnly` | 面板异常（黑屏 / 未作为显示器挂载）时恢复显示输出；`-ProbeOnly` 只读检测面板是否可用 |
 
 ### 安装程序

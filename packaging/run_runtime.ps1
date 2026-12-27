@@ -296,6 +296,63 @@ function Get-PanelState {
 	}
 }
 
+function Restore-PanelViaAssistant {
+	# After a runtime hijack (e.g. SteamVR took ActiveRuntime) the glasses panel
+	# can drop off the bus as CM_PROB_PHANTOM. A display reset does not bring it
+	# back, but starting the official assistant re-enumerates HWV0003; once the
+	# monitor is back we close the assistant again and continue with our stack.
+	$cands = New-Object System.Collections.ArrayList
+	$epFile = Join-Path $M 'env_paths.txt'
+	if (Test-Path -LiteralPath $epFile) {
+		foreach ($line in (Get-Content -LiteralPath $epFile -Encoding UTF8)) {
+			$i = $line.IndexOf('=')
+			if ($i -gt 0 -and $line.Substring(0, $i).Trim() -eq 'assistant') {
+				$v = $line.Substring($i + 1).Trim()
+				if ($v) { [void]$cands.Add((Join-Path $v 'HwPCVRAssistant.exe')) }
+			}
+		}
+	}
+	if ($env:HWRX_ASSISTANT_DIR) { [void]$cands.Add((Join-Path $env:HWRX_ASSISTANT_DIR 'HwPCVRAssistant.exe')) }
+	[void]$cands.Add((Join-Path $M 'official\HwPCVR Assistant\HwPCVRAssistant.exe'))
+	[void]$cands.Add((Join-Path $M 'HwPCVR Assistant\HwPCVRAssistant.exe'))
+	$asst = $null
+	foreach ($c in $cands) {
+		if ($c -and (Test-Path -LiteralPath $c)) { $asst = $c; break }
+	}
+	if (-not $asst) {
+		Write-Guard 'panel recovery: official assistant not found'
+		return $false
+	}
+	if (Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue) {
+		Write-Guard 'panel recovery: HwPCVRAssistant already running, leaving it alone'
+		return $false
+	}
+	Write-Guard ("panel recovery: starting official assistant to re-enumerate panel: {0}" -f $asst)
+	try {
+		$ap = Start-Process -FilePath $asst -WorkingDirectory (Split-Path -Parent $asst) -PassThru
+	} catch {
+		Write-Guard ("panel recovery: assistant start failed: {0}" -f $_.Exception.Message)
+		return $false
+	}
+	$deadline = (Get-Date).AddMilliseconds(12000)
+	$ok = $false
+	while ((Get-Date) -lt $deadline) {
+		Start-Sleep -Milliseconds 400
+		$p = Get-PanelState
+		if ($p.Present -and $p.Tech -eq 10) { $ok = $true; break }
+	}
+	if ($ok) { Start-Sleep -Milliseconds 800 }
+	Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue | ForEach-Object {
+		try { [void]$_.CloseMainWindow() } catch { }
+	}
+	Start-Sleep -Milliseconds 600
+	Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+	Start-Sleep -Milliseconds 1500
+	$p = Get-PanelState
+	Write-Guard ("panel recovery: enumerated={0} present={1} tech={2} problem={3}" -f $ok, $p.Present, $p.Tech, $p.Problem)
+	return ($p.Present -and $p.Tech -eq 10)
+}
+
 function Stop-Graceful([string]$name, [int]$waitMs = 1500) {
 	$procs = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
 	if ($procs.Count -eq 0) { return }
@@ -324,6 +381,9 @@ if (-not $SkipGuard) {
 		Write-Guard 'guard: HwPCVRAssistant.exe is running and owns the panel, refusing to start'
 		Write-Host '官方助手正在运行并占着面板，请先从顶栏切到 OpenXR，或关闭助手后再启动。'
 		exit 2
+	}
+	if (-not $panel.Present -or $panel.Tech -ne 10) {
+		if (Restore-PanelViaAssistant) { $panel = Get-PanelState }
 	}
 	if (-not $panel.Present -or $panel.Tech -ne 10) {
 		Write-Guard 'guard: panel is not an attached DisplayPort monitor, refusing to start'
@@ -372,7 +432,10 @@ if (-not $panel.Present -or $panel.Tech -ne 10) {
 		$panel = Get-PanelState
 		Write-Guard ("after reset: present={0} problem={1} tech={2}" -f $panel.Present, $panel.Problem, $panel.Tech)
 	}
-	if (-not $panel.Present -and -not $Force) {
+	if (-not $panel.Present -or $panel.Tech -ne 10) {
+		if (Restore-PanelViaAssistant) { $panel = Get-PanelState }
+	}
+	if ((-not $panel.Present -or $panel.Tech -ne 10) -and -not $Force) {
 		Write-Guard 'guard: panel still missing, aborting start (use -Force to override)'
 		Write-Host '面板没回来，已中止启动。断开眼镜 USB-C 10 秒再插上，然后重试。'
 		exit 4
@@ -401,6 +464,7 @@ if ($epSixDof -and -not $env:HWRX_6DOF_DIR) { $env:HWRX_6DOF_DIR = $epSixDof }
 Write-Guard ("env_paths: assistant={0} 6dof={1} steamvr={2}" -f `
 	$epAssistant, $epSixDof, $envPaths['steamvr'])
 
+function Invoke-PanelWake {
 # Light the glasses. The official assistant runs DisableDirectMode() when it
 # closes, which puts the panel back into direct mode: DISPLAY2 stays as a
 # monitor object but the panel is dark, and no HID command can undo it on this
@@ -459,12 +523,41 @@ $light = Join-Path $M 'tools\light\hwrx-light.exe'
 if (-not (Test-Path $light)) { $light = Join-Path $M 'tools\hwrx-light.exe' }
 if (Test-Path $light) {
 	$lp = Start-Process -FilePath $light -ArgumentList '--timeout', '6' -WindowStyle Hidden -PassThru
-	if ($lp.WaitForExit(15000)) { Write-Guard ("light: exit={0}" -f $lp.ExitCode) }
+	if ($lp.WaitForExit(15000)) {
+		Write-Guard ("light: exit={0}" -f $lp.ExitCode)
+		# The control centre home page reads the tail of panel_light.log; record
+		# the result of this launch wake so it does not show a stale timeout.
+		try {
+			$lgtLog = Join-Path $M 'panel_light.log'
+			$lgtLine = if ($lp.ExitCode -eq 0) { '[{0:HH:mm:ss}] [light] OK: runtime wake exit=0' -f (Get-Date) } else { '[{0:HH:mm:ss}] [light] TIMEOUT: runtime wake exit={1}' -f (Get-Date), $lp.ExitCode }
+			Add-Content -LiteralPath $lgtLog -Value $lgtLine -Encoding UTF8
+		} catch { }
+	}
 	else { Write-Guard 'light: still busy after 15 s, going on' }
 } else {
 	Write-Guard 'light: helper missing, panel may stay dark'
 }
 
+}
+
+# Wake the panel, then verify it is still an attached DisplayPort monitor before
+# starting the compositor. The HWV0003 panel can drop to CM_PROB_PHANTOM right
+# after a mode change / service stop (also after a runtime hijack); starting the
+# official assistant once re-enumerates it. Re-run pcmode+light after recovery.
+Invoke-PanelWake
+$panel = Get-PanelState
+if (-not $panel.Present -or $panel.Tech -ne 10) {
+	Write-Guard ("panel lost after wake: present={0} problem={1} tech={2}; trying assistant recovery" -f $panel.Present, $panel.Problem, $panel.Tech)
+	if (Restore-PanelViaAssistant) {
+		Invoke-PanelWake
+		$panel = Get-PanelState
+	}
+}
+if (-not $panel.Present -or $panel.Tech -ne 10) {
+	Write-Guard ("guard: panel still missing after wake/recovery: present={0} problem={1} tech={2}; aborting start" -f $panel.Present, $panel.Problem, $panel.Tech)
+	Write-Host '眼镜面板没有作为显示器挂到桌面上，已中止启动；请断开眼镜 USB-C 10 秒再插上后重试。'
+	exit 5
+}
 # Apply hwrx.config.json -> process environment without depending on Python.
 # The packaged runtime ships runtime\envmap.txt; the dev tree ships packaging\envmap.txt.
 $cfgPath = Join-Path $M 'hwrx.config.json'
@@ -668,17 +761,35 @@ if (Test-Path $ovl) {
 
 Write-Guard 'started posehost + monado-service + overlay desktop/menu'
 
+# Runtime takeover guard: an already-registered elevated scheduled task
+# (HwrxGuard) is preferred; fall back to a direct process when the task has
+# not been registered yet (e.g. fresh portable copy). The guard reloads the
+# block list whenever a new monado-service session appears, and exits by
+# itself a few seconds after monado-service goes away.
+try {
+	$guardExe = Join-Path $M 'tools\guard\hwrx-guard.exe'
+	& schtasks.exe /Query /TN HwrxGuard 2>$null | Out-Null
+	if ($LASTEXITCODE -eq 0) {
+		& schtasks.exe /Run /TN HwrxGuard 2>$null | Out-Null
+		Write-Guard ("guard: HwrxGuard task started rc={0}" -f $LASTEXITCODE)
+	} elseif (Test-Path -LiteralPath $guardExe) {
+		$gp = Start-Process -FilePath $guardExe -ArgumentList @('--root', "`"$M`"") -WindowStyle Hidden -PassThru
+		Write-Guard ("guard: started directly pid={0} (HwrxGuard task not registered)" -f $gp.Id)
+	} else {
+		Write-Guard 'guard: hwrx-guard.exe missing, runtime is not guarded'
+	}
+} catch {
+	Write-Guard ("guard: launch failed: {0}" -f $_.Exception.Message)
+}
+
 # 托管交给独立进程：本脚本必须立刻返回，切换器是阻塞调用它的（VR->XR 就靠它）。
-# 守护进程等 monado-service 退出后，把本次拉起来的 posehost / 桌面镜像 / 控制中心
-# 按 PID 收掉——服务被点 X 优雅退出时也不会留下残留。只认自己的 PID。
+# 守护进程等 monado-service 退出后，把本次拉起来的 posehost / 桌面镜像等按 PID
+# 收掉——服务被点 X 优雅退出时也不会留下残留。控制中心（hwrx-panel）不交给
+# 守护进程收：只要控制中心还开着，它就负责保持运行时存活并在服务意外退出后
+# 自动拉起；用户点 X / OpenVR 时由控制中心自己清理并关闭。
 if ($svcProc) {
 	$sup = Join-Path $PSScriptRoot 'supervise_runtime.ps1'
-	$supObjs = @($poseProc, $dof3Proc, $fusionProc, $ovlDeskProc, $ovlMenuProc, $panelProc, $watchProc)
-	if ($bootPanelAlive) {
-		# The boot panel owns its own close/open-assistant lifecycle; the
-		# supervisor must not tear it down mid-hand-over.
-		$supObjs = $supObjs | Where-Object { $_ -and $_.Id -ne $BootPanelPid }
-	}
+	$supObjs = @($poseProc, $dof3Proc, $fusionProc, $ovlDeskProc, $ovlMenuProc, $watchProc)
 	$extra = $supObjs | Where-Object { $_ } | ForEach-Object { $_.Id }
 	if (Test-Path $sup) {
 		# 守护进程必须用「当前这个 PowerShell 宿主」启动：机器上不一定装了
@@ -690,10 +801,14 @@ if ($svcProc) {
 		if (-not $psHost) { $psHost = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
 		# 必须重定向：否则守护进程会继承本脚本的标准输出管道，调用方（切换器
 		# 是阻塞调用 run_runtime.ps1 的）会一直等到守护进程退出，VR->XR 就拖成 200 s。
-		Start-Process $psHost -ArgumentList @(
+		$supArgs = @(
 			'-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$sup,
 			'-ServiceId', $svcProc.Id, '-ExtraPids', ($extra -join ',')
-		) -WindowStyle Hidden `
+		)
+		if ($panelProc) {
+			$supArgs += @('-PanelPid', $panelProc.Id)
+		}
+		Start-Process $psHost -ArgumentList $supArgs -WindowStyle Hidden `
 			-RedirectStandardOutput (Join-Path $M 'panel_supervisor.log') `
 			-RedirectStandardError (Join-Path $M 'panel_supervisor.err.log') | Out-Null
 	}

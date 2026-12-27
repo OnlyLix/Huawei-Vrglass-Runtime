@@ -11,9 +11,13 @@
     压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
   · 版本编号：V1.1.2 为当前版；上一版为 V1.1.1；原 V1.1 现统一记为 V1.1.0（历史附件名保留）。
-  · V1.1.2 更新：安装包升级保留个人设置——检测到旧版本时先备份个人设置、完整卸载旧版本、
-    安装新版并恢复设置（配置、桌面/校准状态、头显快照、自定义手柄档案）；备份或旧版卸载
-    失败时中止安装并保留备份；手动卸载仍清空个人设置。其余功能与 V1.1.1 一致。
+  · V1.1.2 更新：① 安装包升级保留个人设置——检测到旧版本时先备份个人设置、完整卸载旧版本、
+    安装新版并恢复设置（配置、桌面/校准状态、头显快照、自定义手柄档案、拦截名单）；② 运行期
+    抢占防护——提权守卫拦截官方助手 / SteamVR / 其他 OpenXR 运行时并写回被改走的
+    ActiveRuntime；控制中心「拦截名单」页支持移出（下次启动运行时生效）；首次打开主菜单（启动守卫）
+    会执行一次初始扫描，枚举已登记运行时目录及可能影响显示链路的驱动与进程，该一次性初始化可能
+    造成短暂卡顿或帧率波动，通常很快结束，之后只做增量检查；③ 眼镜面板掉线
+    （phantom）自动恢复：必要时自动拉起官方助手重新枚举并重新点亮，失败则中止启动。
 
 ──────────────────────────────────────────────────────────────────────────────
   非官方声明
@@ -385,6 +389,8 @@
         hwrx-display-reset.ps1 / hwrx_config.py / openxr_loader.dll
         apply-openxr.ps1 / register-openxr-task.ps1 / stop-conflicts.ps1
         （OpenXR 运行时切换与 HwrxStopConflicts 提权关闭互斥项任务）
+        guard/hwrx-guard.exe / guard/README.txt
+        （HwrxGuard 运行期抢占防护守卫；名单 blocked-runtimes.txt 位于根目录）
         hwrx.desktop.state
         3dof/hwrx-3dof.exe
         fusion/hwrx-fusion.exe

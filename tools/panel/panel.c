@@ -225,6 +225,7 @@ enum page
 	P_PREVIEW,
 	P_LAYERS,
 	P_CALIB,
+	P_BLOCKLIST,
 	P_DEBUG,
 	P_COUNT,
 	/* Desktop sub-cards: not tabs, only used to split the desktop page by mode. */
@@ -245,6 +246,7 @@ static const wchar_t *PAGE_NAMES[P_COUNT] = {
         L"预览窗",                       /* preview */
         L"层管理",                       /* OpenXR API layers */
         L"\x6821\x51C6",                 /* calibration */
+        L"拦截名单",                     /* runtime takeover block list */
         L"\x8C03\x8BD5",                 /* debug */
 };
 
@@ -1312,30 +1314,6 @@ runtime_refresh(void)
 	g_tracking = pose_shm_alive();
 }
 
-/* Start/stop through a small PowerShell helper, which applies the config to
- * the environment the same way the test scripts do. */
-static void
-run_powershell_script(const wchar_t *script)
-{
-	wchar_t cmd[512];
-	swprintf_s(cmd, 512, L"powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%ls\"", script);
-	STARTUPINFOW si = {0};
-	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESHOWWINDOW;
-	si.wShowWindow = SW_HIDE;
-	PROCESS_INFORMATION pi = {0};
-	if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-		CloseHandle(pi.hProcess);
-		CloseHandle(pi.hThread);
-	}
-}
-
-static void
-runtime_start(void)
-{
-	run_powershell_script(g_run_ps1);
-}
-
 static void
 runtime_stop(void)
 {
@@ -1461,7 +1439,21 @@ static volatile LONG g_closing = 0;
 static volatile LONG g_abort_boot = 0;
 static volatile LONG g_close_requested = 0;
 static volatile LONG g_close_open_assistant = 0;
+/* While this control centre is open on the OpenXR side, our runtime is kept
+ * alive: stop/fix anything that would hand the glasses or the OpenXR loader
+ * to another runtime, and restart monado-service if it dies on its own. */
+static volatile LONG g_keep_runtime = 1;
+static volatile LONG g_runtime_worker_busy = 0;
+static volatile LONG g_light_busy = 0;
+static volatile LONG g_conflict_busy = 0;
+static volatile LONG g_sync_busy = 0;
+static ULONGLONG g_last_keep_try = 0;
+static int g_keep_fail_count = 0;
+static ULONGLONG g_last_conflict_clean = 0;
+static ULONGLONG g_last_openxr_check = 0;
 static wchar_t g_phase_text[200];
+
+static void say(const wchar_t *msg);
 
 static void
 set_phase_text(const wchar_t *text)
@@ -1549,6 +1541,126 @@ run_ps_wait(const wchar_t *script, const wchar_t *extra_args, DWORD timeout_ms, 
 	return run_cmd_wait(cmd, timeout_ms, abort_flag);
 }
 
+static int read_active_runtime_value(DWORD wow, wchar_t *out, DWORD cap_chars);
+
+static bool
+path_in_dir(const wchar_t *path, const wchar_t *dir)
+{
+	if (path == NULL || dir == NULL) return false;
+	size_t n = wcslen(dir);
+	while (n > 0 && (dir[n - 1] == L'\\' || dir[n - 1] == L'/')) n--;
+	if (n == 0) return false;
+	if (_wcsnicmp(path, dir, n) != 0) return false;
+	return path[n] == L'\\' || path[n] == L'/';
+}
+
+static bool
+path_in_our_root(const wchar_t *path)
+{
+	if (g_root_w[0] == 0) return false;
+	return path_in_dir(path, g_root_w);
+}
+
+/* Collect install folders of every OpenXR runtime registered on this PC
+ * (HKLM Khronos OpenXR AvailableRuntimes + current ActiveRuntime, 64 and 32
+ * bit views), excluding our own runtime.  Any process running from one of
+ * those folders belongs to another OpenXR runtime stack (SteamVR, Oculus,
+ * Virtual Desktop, another Monado/VectorXR/OXFR install, ...), so the
+ * control centre can recognise and stop it without a hard-coded name list. */
+#define HWRX_MAX_RT_DIRS 32
+static void
+add_other_runtime_dir(wchar_t (*dirs)[600], int *ndirs, const wchar_t *manifest)
+{
+	if (manifest == NULL || manifest[0] == 0) return;
+	wchar_t tmp[700];
+	wcsncpy_s(tmp, _countof(tmp), manifest, _TRUNCATE);
+	wchar_t *s = wcsrchr(tmp, L'\\');
+	if (s == NULL) return;
+	*s = 0;
+	if (tmp[0] == 0 || path_in_our_root(tmp)) return;
+	for (int i = 0; i < *ndirs; i++) {
+		if (_wcsicmp(dirs[i], tmp) == 0) return;
+	}
+	if (*ndirs < HWRX_MAX_RT_DIRS) {
+		wcsncpy_s(dirs[*ndirs], 600, tmp, _TRUNCATE);
+		(*ndirs)++;
+	}
+}
+
+static int
+collect_other_runtime_dirs(wchar_t (*dirs)[600])
+{
+	int nd = 0;
+	static const DWORD views[2] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+	for (int v = 0; v < 2; v++) {
+		HKEY k = NULL;
+		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+		                  L"SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes",
+		                  0, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | views[v], &k) == ERROR_SUCCESS && k != NULL) {
+			for (DWORD idx = 0; idx < 256; idx++) {
+				wchar_t name[700];
+				DWORD nlen = _countof(name);
+				DWORD type = 0, data = 0, bytes = sizeof(data);
+				LONG r = RegEnumValueW(k, idx, name, &nlen, NULL, &type, (LPBYTE)&data, &bytes);
+				if (r == ERROR_NO_MORE_ITEMS) break;
+				if (r != ERROR_SUCCESS) continue;
+				if (type == REG_SZ || type == REG_EXPAND_SZ) {
+					add_other_runtime_dir(dirs, &nd, name);
+				}
+			}
+			RegCloseKey(k);
+		}
+		wchar_t active[700];
+		if (read_active_runtime_value(views[v], active, _countof(active))) {
+			add_other_runtime_dir(dirs, &nd, active);
+		}
+	}
+	return nd;
+}
+
+static int
+find_other_runtime_procs(DWORD *pids, int maxp)
+{
+	if (maxp <= 0) return 0;
+	wchar_t dirs[HWRX_MAX_RT_DIRS][600];
+	int nd = collect_other_runtime_dirs(dirs);
+	if (nd == 0) return 0;
+	int n = 0;
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE) return 0;
+	PROCESSENTRY32W pe;
+	memset(&pe, 0, sizeof(pe));
+	pe.dwSize = sizeof(pe);
+	DWORD self = GetCurrentProcessId();
+	if (Process32FirstW(snap, &pe)) {
+		do {
+			if (pe.th32ProcessID <= 4 || pe.th32ProcessID == self) continue;
+			HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+			if (hp == NULL) continue;
+			wchar_t path[700];
+			DWORD cap = _countof(path);
+			bool match = false;
+			if (QueryFullProcessImageNameW(hp, 0, path, &cap)) {
+				if (!path_in_our_root(path)) {
+					for (int i = 0; i < nd; i++) {
+						if (path_in_dir(path, dirs[i])) {
+							match = true;
+							break;
+						}
+					}
+				}
+			}
+			CloseHandle(hp);
+			if (match) {
+				if (n < maxp) pids[n++] = pe.th32ProcessID;
+				else return n;
+			}
+		} while (Process32NextW(snap, &pe));
+	}
+	CloseHandle(snap);
+	return n;
+}
+
 static bool
 conflict_proc_running(void)
 {
@@ -1561,7 +1673,8 @@ conflict_proc_running(void)
 			return true;
 		}
 	}
-	return false;
+	DWORD pids[32];
+	return find_other_runtime_procs(pids, 32) > 0;
 }
 
 static void
@@ -1589,6 +1702,19 @@ close_conflicting_apps(void)
 			boot_log(L"taskkill /F %ls rc=%lu", names[i], rc);
 		}
 	}
+	/* Any process running from another registered OpenXR runtime's folder. */
+	for (int pass = 0; pass < 2; pass++) {
+		DWORD pids[HWRX_MAX_RT_DIRS];
+		int np = find_other_runtime_procs(pids, HWRX_MAX_RT_DIRS);
+		if (np <= 0) break;
+		for (int i = 0; i < np; i++) {
+			wchar_t cmd[256];
+			swprintf_s(cmd, _countof(cmd), L"taskkill.exe /F /PID %lu", (unsigned long)pids[i]);
+			DWORD rc = run_cmd_wait(cmd, 3000, NULL);
+			boot_log(L"taskkill /F /PID %lu (other OpenXR runtime) rc=%lu", (unsigned long)pids[i], rc);
+		}
+		Sleep(200);
+	}
 	for (int i = 0; i < 15; i++) {
 		if (!conflict_proc_running()) break;
 		if (g_abort_boot) break;
@@ -1598,7 +1724,8 @@ close_conflicting_apps(void)
 	 * was started through ShellExecute runas, so a medium-integrity panel gets
 	 * Access Denied from taskkill /F. Hand that case to the elevated scheduled
 	 * task installed with the runtime (HwrxStopConflicts), which closes the
-	 * assistant and SteamVR silently without a UAC prompt. */
+	 * assistant, SteamVR and any other registered OpenXR runtime silently
+	 * without a UAC prompt. */
 	if (conflict_proc_running()) {
 		boot_log(L"still running after direct taskkill, triggering HwrxStopConflicts");
 		DWORD rc = run_cmd_wait(L"schtasks.exe /Run /TN HwrxStopConflicts", 8000, NULL);
@@ -1654,10 +1781,43 @@ spawn_overlay_after_close(void)
 	}
 }
 
+/* Shared boot/restart body: close whatever owns the glasses, start our stack
+ * while keeping this control centre window alive, then probe the glasses.
+ * One recovery attempt (display reset -> start again) mirrors the hand-over. */
+static DWORD
+launch_runtime_and_probe(bool *glasses_out)
+{
+	if (glasses_out) *glasses_out = false;
+	if (g_run_ps1[0] == 0) return 0xFFFFFFFFu;
+	wchar_t extra[128] = L"";
+	wchar_t script_copy[600];
+	wcscpy_s(script_copy, _countof(script_copy), g_run_ps1);
+	if (wcsstr(script_copy, L"run_runtime.ps1") != NULL) {
+		swprintf_s(extra, _countof(extra), L"-BootPanelPid %lu", (unsigned long)GetCurrentProcessId());
+	}
+	DWORD rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+	if (g_abort_boot) return rc;
+	if (rc != 0) {
+		/* Same single recovery attempt as the switch: let the display reset
+		 * run once, then re-check the runtime guard. */
+		run_ps_wait(g_reset_ps1, L"-Quiet", 60000, &g_abort_boot);
+		if (!g_abort_boot) {
+			Sleep(1500);
+			rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+		}
+	}
+	if (!g_abort_boot && glasses_out) {
+		*glasses_out = probe_glasses_now();
+	}
+	return rc;
+}
+
 static DWORD WINAPI
 boot_worker(void *unused)
 {
 	(void)unused;
+	DWORD rc = 0xFFFFFFFFu;
+	bool glasses = false;
 	/* Mandatory first line: close the exclusive programs while the menu
 	 * shows "正在启动". Direct launch (OpenXR.exe) first waits for a running
 	 * official assistant to be closed by the user instead of killing it. */
@@ -1669,50 +1829,35 @@ boot_worker(void *unused)
 			Sleep(200);
 		}
 		if (g_abort_boot) {
-			return 0;
+			goto done;
 		}
 		boot_log(L"direct boot: official assistant closed, starting boot flow");
 		set_phase_text(L"正在启动");
 	}
 	close_conflicting_apps();
 	if (g_abort_boot) {
-		return 0;
+		goto done;
 	}
 	set_phase_text(L"启动成功");
 	Sleep(450);
 	if (g_abort_boot) {
-		return 0;
+		goto done;
 	}
 
 	set_phase_text(L"启动成功 · 正在启动运行时…");
-	wchar_t extra[128] = L"";
-	wchar_t script_copy[600];
-	wcscpy_s(script_copy, _countof(script_copy), g_run_ps1);
-	if (wcsstr(script_copy, L"run_runtime.ps1") != NULL) {
-		swprintf_s(extra, _countof(extra), L"-BootPanelPid %lu", (unsigned long)GetCurrentProcessId());
-	}
-	DWORD rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+	rc = launch_runtime_and_probe(&glasses);
 	if (g_abort_boot) {
-		return 0;
+		goto done;
 	}
-	if (rc != 0) {
-		/* Same single recovery attempt as the switch: let the display reset
-		 * run once, then re-check the runtime guard. */
-		run_ps_wait(g_reset_ps1, L"-Quiet", 60000, &g_abort_boot);
-		if (!g_abort_boot) {
-			Sleep(1500);
-			rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
-		}
-	}
-	if (g_abort_boot) {
-		return 0;
-	}
-	bool glasses = probe_glasses_now();
 	if (rc == 0) {
 		set_phase_text(glasses ? L"启动成功 · 已检测到眼镜" : L"启动成功 · 未检测到眼镜接入");
 	} else {
 		set_phase_text(glasses ? L"启动成功 · 运行时启动失败" : L"启动成功 · 未检测到眼镜接入");
 	}
+done:
+	runtime_refresh();
+	g_last_keep_try = GetTickCount64();
+	InterlockedExchange(&g_runtime_worker_busy, 0);
 	return 0;
 }
 
@@ -1720,9 +1865,14 @@ static void
 start_boot_flow(void)
 {
 	InterlockedExchange(&g_abort_boot, 0);
+	InterlockedExchange(&g_runtime_worker_busy, 1);
 	set_phase_text(L"正在启动");
 	HANDLE t = CreateThread(NULL, 0, boot_worker, NULL, 0, NULL);
-	if (t != NULL) CloseHandle(t);
+	if (t != NULL) {
+		CloseHandle(t);
+	} else {
+		InterlockedExchange(&g_runtime_worker_busy, 0);
+	}
 }
 
 static DWORD WINAPI
@@ -1749,6 +1899,7 @@ begin_close(bool to_official)
 		return;
 	}
 	InterlockedExchange(&g_abort_boot, 1);
+	InterlockedExchange(&g_keep_runtime, 0);
 	InterlockedExchange(&g_close_open_assistant, to_official ? 1 : 0);
 	set_phase_text(L"正在关闭");
 	if (g_main != NULL) {
@@ -1771,14 +1922,70 @@ static unsigned long long g_preview_reset_stamp;
 /* The glasses USB link lives behind PnP, so the button needs an elevated
  * helper. The installed HwrxStopConflicts task already runs elevated as the
  * logged-on user; leave a marker next to its script, then trigger the task.
- * If the task is unavailable (dev tree), run light_panel.ps1 directly. */
-static void
-panel_light(void)
+ * If the task is unavailable (dev tree), run light_panel.ps1 directly.
+ * The light helper has to stop the runtime while it re-initialises the panel,
+ * so a worker waits for the light result and then brings the runtime back up:
+ * an open control centre is the OpenXR side, and the runtime must stay alive
+ * for as long as it is on screen. */
+static size_t g_light_dbg_got;
+static DWORD g_light_dbg_err;
+static size_t
+read_light_tail(char *buf, size_t cap)
 {
-	g_light_tick = GetTickCount64();
+	if (cap == 0) return 0;
+	buf[0] = '\0';
+	/* Wide CreateFileW with full sharing: fopen can fail with a sharing
+	 * violation while Windows PowerShell's redirection still owns the log. */
+	wchar_t path[700];
+	swprintf_s(path, _countof(path), L"%ls\\panel_light.log", g_root_w);
+	HANDLE h = CreateFileW(path, GENERIC_READ,
+	                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) { g_light_dbg_err = GetLastError(); return 0; }
+	LARGE_INTEGER sz;
+	if (!GetFileSizeEx(h, &sz)) {
+		CloseHandle(h);
+		return 0;
+	}
+	long long n = (long long)sz.QuadPart;
+	long long want_ll = (n < (long long)cap - 1) ? n : (long long)cap - 1;
+	if (want_ll < 0) want_ll = 0;
+	long long from = n - want_ll;
+	LARGE_INTEGER pos;
+	pos.QuadPart = from;
+	if (!SetFilePointerEx(h, pos, NULL, FILE_BEGIN)) {
+		CloseHandle(h);
+		return 0;
+	}
+	DWORD want = (DWORD)want_ll;
+	DWORD got = 0;
+	if (!ReadFile(h, buf, want, &got, NULL)) got = 0;
+	CloseHandle(h);
+	/* Windows PowerShell's *>> redirection writes UTF-16LE while
+	 * Add-Content -Encoding UTF8 writes UTF-8, so the file is mixed.  Drop
+	 * NUL padding bytes so strstr()/strchr() can reach the UTF-8 marker at
+	 * the end instead of stopping at the first UTF-16 NUL. */
+	size_t w = 0;
+	for (DWORD i = 0; i < got; i++) {
+		unsigned char c = (unsigned char)buf[i];
+		if (c == 0) continue;
+		if ((c == 0xFF || c == 0xFE) && i + 1 < got && (i == 0 || (unsigned char)buf[i - 1] == 0)) continue;
+		buf[w++] = (char)c;
+	}
+	buf[w] = '\0';
+	g_light_dbg_got = w;
+	g_light_dbg_err = 0;
+	return w;
+}
+
+static DWORD WINAPI
+light_worker(void *unused)
+{
+	(void)unused;
+	bool ok = false;
+	bool queued = false;
 	wchar_t req[700];
 	swprintf_s(req, _countof(req), L"%ls\\tools\\cycle-glasses.req", g_root_w);
-	bool queued = false;
 	HANDLE h = CreateFileW(req, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
 	                       FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h != INVALID_HANDLE_VALUE) {
@@ -1787,13 +1994,114 @@ panel_light(void)
 		CloseHandle(h);
 		queued = (wrote == 1);
 	}
-	DWORD rc = 0xFFFFFFFFu;
 	if (queued) {
-		rc = run_cmd_wait(L"schtasks.exe /Run /TN HwrxStopConflicts", 8000, NULL);
+		DWORD rc = run_cmd_wait(L"schtasks.exe /Run /TN HwrxStopConflicts", 8000, NULL);
+		if (rc != 0) {
+			DeleteFileW(req);
+			queued = false;
+		}
 	}
-	if (rc != 0) {
-		if (queued) DeleteFileW(req);
-		if (g_light_ps1[0] != 0) run_powershell_script(g_light_ps1);
+	if (queued) {
+		ULONGLONG deadline = GetTickCount64() + 45000;
+		while (GetTickCount64() < deadline) {
+			if (g_closing || g_abort_boot) break;
+			char buf[1400];
+			if (read_light_tail(buf, sizeof(buf)) > 0) {
+				if (strstr(buf, "[light] OK") != NULL) {
+					ok = true;
+					break;
+				}
+				if (strstr(buf, "[light] TIMEOUT") != NULL) break;
+			}
+			Sleep(300);
+		}
+	} else if (g_light_ps1[0] != 0) {
+		run_ps_wait(g_light_ps1, L"", 45000, &g_abort_boot);
+		char buf[1400];
+		if (read_light_tail(buf, sizeof(buf)) > 0 && strstr(buf, "[light] OK") != NULL) ok = true;
+	}
+	g_light_tick = 0;
+	if (g_boot_mode) {
+		boot_log(L"light_worker result: ok=%d queued=%d got=%lu err=%lu root=%ls",
+		         ok ? 1 : 0, queued ? 1 : 0, (unsigned long)g_light_dbg_got, (unsigned long)g_light_dbg_err, g_root_w);
+	}
+	if (g_closing || g_abort_boot) {
+		InterlockedExchange(&g_light_busy, 0);
+		return 0;
+	}
+
+	/* Let any earlier worker finish, then own the restart ourselves. */
+	bool got_busy = false;
+	for (int i = 0; i < 150; i++) {
+		if (g_closing) break;
+		if (InterlockedCompareExchange(&g_runtime_worker_busy, 1, 0) == 0) {
+			got_busy = true;
+			break;
+		}
+		Sleep(200);
+	}
+	if (!got_busy) {
+		InterlockedExchange(&g_light_busy, 0);
+		return 0;
+	}
+	InterlockedExchange(&g_abort_boot, 0);
+	if (g_boot_mode) {
+		set_phase_text(ok ? L"点亮完成 · 正在启动运行时…" : L"点亮未确认 · 正在启动运行时…");
+	} else {
+		say(ok ? L"已点亮，正在启动运行时…" : L"点亮未确认，正在启动运行时…");
+	}
+	close_conflicting_apps();
+	DWORD rc = 0xFFFFFFFFu;
+	bool glasses = false;
+	if (!g_abort_boot && !g_closing) {
+		rc = launch_runtime_and_probe(&glasses);
+	}
+	runtime_refresh();
+	if (!g_closing) {
+		if (g_boot_mode) {
+			if (rc == 0) {
+				set_phase_text(glasses ? (ok ? L"点亮完成 · 运行时已启动" : L"运行时已启动")
+				                       : L"运行时已启动 · 未检测到眼镜接入");
+			} else {
+				set_phase_text(ok ? L"点亮完成 · 运行时启动失败" : L"未检测到眼镜接入");
+			}
+		} else {
+			say(rc == 0 ? L"点亮完成，运行时已启动" : L"点亮后运行时启动失败，稍后自动重试");
+		}
+	}
+	g_last_keep_try = GetTickCount64();
+	InterlockedExchange(&g_runtime_worker_busy, 0);
+	InterlockedExchange(&g_light_busy, 0);
+	return 0;
+}
+
+static void
+panel_light(void)
+{
+	if (g_closing) return;
+	if (InterlockedCompareExchange(&g_light_busy, 1, 0) != 0) {
+		say(L"正在点亮眼镜，请稍候…");
+		return;
+	}
+	if (g_runtime_worker_busy) {
+		InterlockedExchange(&g_light_busy, 0);
+		say(L"运行时正在启动或重启，请稍候再点亮");
+		return;
+	}
+	g_light_tick = GetTickCount64();
+	/* Fresh run: never let the worker read the previous cycle's OK line. */
+	wchar_t light_log_w[700];
+	swprintf_s(light_log_w, _countof(light_log_w), L"%ls\\panel_light.log", g_root_w);
+	DeleteFileW(light_log_w);
+	if (g_boot_mode) set_phase_text(L"正在点亮眼镜…");
+	say(L"正在点亮眼镜，完成后自动启动运行时…");
+	HANDLE t = CreateThread(NULL, 0, light_worker, NULL, 0, NULL);
+	if (t != NULL) {
+		CloseHandle(t);
+	} else {
+		g_light_tick = 0;
+		InterlockedExchange(&g_light_busy, 0);
+		say(L"点亮线程启动失败，请重试");
 	}
 }
 
@@ -1812,19 +2120,12 @@ panel_light_state(void)
 	}
 	last_read = now;
 
-	FILE *f = fopen(g_light_log, "rb");
-	if (f == NULL) {
+	char buf[700];
+	size_t got = read_light_tail(buf, sizeof(buf));
+	if (got == 0) {
 		wcscpy_s(msg, 96, L"\x2014");
 		return msg;
 	}
-	fseek(f, 0, SEEK_END);
-	long n = ftell(f);
-	long from = (n > 600) ? n - 600 : 0;
-	fseek(f, from, SEEK_SET);
-	char buf[700];
-	size_t got = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	buf[got] = '\0';
 
 	/* Last status line wins: the log is shared by repeated light cycles. */
 	int kind = 0; /* 0 busy, 1 lit, 2 timeout, 3 see log */
@@ -1856,6 +2157,207 @@ panel_light_state(void)
 		wcscpy_s(msg, 96, L"点亮中\x2026");
 	}
 	return msg;
+}
+
+/* ------------------------------------------------------------------ */
+/* Keep the OpenXR side alive while the control centre is open         */
+/* ------------------------------------------------------------------ */
+/* Requirement: an open OpenXR control centre always has our runtime running,
+ * and no other runtime (official assistant / SteamVR / a hijacked ActiveRuntime)
+ * is allowed to take over. The control centre calls this from its 500 ms timer.
+ * All process/registry work runs in short-lived worker threads so the UI never
+ * blocks; one worker per job at a time, with a cooldown to avoid kill loops. */
+static int
+read_active_runtime_value(DWORD wow, wchar_t *out, DWORD cap_chars)
+{
+	out[0] = 0;
+	HKEY k = NULL;
+	LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", 0,
+	                        KEY_QUERY_VALUE | wow, &k);
+	if (rc != ERROR_SUCCESS || k == NULL) return 0;
+	DWORD type = 0;
+	DWORD bytes = (cap_chars > 1 ? cap_chars - 1 : 0) * (DWORD)sizeof(wchar_t);
+	LONG q = RegQueryValueExW(k, L"ActiveRuntime", NULL, &type, (LPBYTE)out, &bytes);
+	RegCloseKey(k);
+	if (q != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+		out[0] = 0;
+		return 0;
+	}
+	out[cap_chars - 1] = 0;
+	return 1;
+}
+
+static bool
+active_runtime_view_is_ours(DWORD wow, const wchar_t *want)
+{
+	wchar_t got[700];
+	if (!read_active_runtime_value(wow, got, _countof(got))) return false;
+	wchar_t *p = got;
+	while (*p == L' ' || *p == L'\t') p++;
+	size_t n = wcslen(p);
+	while (n > 0 && (p[n - 1] == L' ' || p[n - 1] == L'\t' || p[n - 1] == L'\r' || p[n - 1] == L'\n')) {
+		p[--n] = 0;
+	}
+	if (n >= 2 && p[0] == L'"' && p[n - 1] == L'"') {
+		p[n - 1] = 0;
+		p++;
+	}
+	return _wcsicmp(p, want) == 0;
+}
+
+static bool
+openxr_views_are_ours(void)
+{
+	if (g_root_w[0] == 0) return true;
+	wchar_t m64[700], m32[700];
+	swprintf_s(m64, _countof(m64), L"%ls\\runtime\\openxr_hwrx.json", g_root_w);
+	swprintf_s(m32, _countof(m32), L"%ls\\runtime\\openxr_hwrx_x86.json", g_root_w);
+	/* Dev tree has no packaged manifests; run_runtime.ps1 deliberately leaves
+	 * the system runtime alone there, so do not churn the registry. */
+	if (GetFileAttributesW(m64) == INVALID_FILE_ATTRIBUTES) return true;
+	bool ok64 = active_runtime_view_is_ours(KEY_WOW64_64KEY, m64);
+	if (GetFileAttributesW(m32) == INVALID_FILE_ATTRIBUTES) return ok64;
+	return ok64 && active_runtime_view_is_ours(KEY_WOW64_32KEY, m32);
+}
+
+static DWORD WINAPI
+keeper_conflicts_worker(void *unused)
+{
+	(void)unused;
+	close_conflicting_apps();
+	g_last_conflict_clean = GetTickCount64();
+	InterlockedExchange(&g_conflict_busy, 0);
+	return 0;
+}
+
+static DWORD WINAPI
+keeper_sync_worker(void *unused)
+{
+	(void)unused;
+	if (g_switch_exe[0] != 0) {
+		wchar_t cmd[700];
+		swprintf_s(cmd, _countof(cmd), L"\"%ls\" --sync-openxr", g_switch_exe);
+		run_cmd_wait(cmd, 20000, NULL);
+	}
+	g_last_openxr_check = GetTickCount64();
+	InterlockedExchange(&g_sync_busy, 0);
+	return 0;
+}
+
+static DWORD WINAPI
+keeper_restart_worker(void *unused)
+{
+	(void)unused;
+	boot_log(L"keeper: runtime is down while control centre is open, restarting");
+	if (g_boot_mode) set_phase_text(L"正在启动运行时…");
+	if (!g_abort_boot && !g_closing) {
+		close_conflicting_apps();
+	}
+	DWORD rc = 0xFFFFFFFFu;
+	bool glasses = false;
+	if (!g_abort_boot && !g_closing) {
+		rc = launch_runtime_and_probe(&glasses);
+	}
+	runtime_refresh();
+	if (rc == 0) {
+		g_keep_fail_count = 0;
+	} else if (g_keep_fail_count < 5) {
+		g_keep_fail_count++;
+	}
+	if (!g_closing) {
+		if (g_boot_mode) {
+			if (rc == 0) {
+				set_phase_text(glasses ? L"运行时已自动恢复" : L"运行时已自动恢复 · 未检测到眼镜接入");
+			} else {
+				set_phase_text(L"运行时已停止 · 稍后自动重试");
+			}
+		} else {
+			say(rc == 0 ? L"运行时已自动恢复" : L"运行时恢复失败，稍后重试");
+		}
+	}
+	g_last_keep_try = GetTickCount64();
+	InterlockedExchange(&g_runtime_worker_busy, 0);
+	return 0;
+}
+
+static void
+runtime_keeper_tick(void)
+{
+	if (!g_keep_runtime || g_closing || g_close_requested) return;
+	if (g_light_busy || g_runtime_worker_busy) return;
+	ULONGLONG now = GetTickCount64();
+
+	/* Other runtimes are not allowed to work on our OpenXR side. */
+	if (conflict_proc_running()) {
+		if (now - g_last_conflict_clean > 4000 &&
+		    InterlockedCompareExchange(&g_conflict_busy, 1, 0) == 0) {
+			boot_log(L"keeper: conflicting runtime detected, closing");
+			if (g_boot_mode) set_phase_text(L"检测到其他运行时 · 正在关闭…");
+			HANDLE t = CreateThread(NULL, 0, keeper_conflicts_worker, NULL, 0, NULL);
+			if (t != NULL) CloseHandle(t);
+			else InterlockedExchange(&g_conflict_busy, 0);
+		}
+		return;
+	}
+
+	if (!g_svc_running) {
+		/* Retry with backoff instead of hammering run_runtime.ps1 every few
+		 * seconds when the glasses or panel is not available: 3s, 6s, 12s,
+		 * 24s, capped at 30s. A successful start resets the counter. */
+		DWORD backoff = 3000;
+		if (g_keep_fail_count > 0) {
+			backoff = 3000u << (g_keep_fail_count > 4 ? 4 : g_keep_fail_count - 1);
+			if (backoff > 30000) backoff = 30000;
+		}
+		if (now - g_last_keep_try < backoff) return;
+		if (InterlockedCompareExchange(&g_runtime_worker_busy, 1, 0) != 0) return;
+		if (g_closing) {
+			InterlockedExchange(&g_runtime_worker_busy, 0);
+			return;
+		}
+		InterlockedExchange(&g_abort_boot, 0);
+		g_last_keep_try = now;
+		HANDLE t = CreateThread(NULL, 0, keeper_restart_worker, NULL, 0, NULL);
+		if (t != NULL) CloseHandle(t);
+		else InterlockedExchange(&g_runtime_worker_busy, 0);
+		return;
+	}
+
+	/* Keep the system OpenXR loader pointed at this copy as well. */
+	if (now - g_last_openxr_check >= 2000) {
+		g_last_openxr_check = now;
+		if (!openxr_views_are_ours() &&
+		    InterlockedCompareExchange(&g_sync_busy, 1, 0) == 0) {
+			boot_log(L"keeper: ActiveRuntime changed, re-syncing");
+			HANDLE t = CreateThread(NULL, 0, keeper_sync_worker, NULL, 0, NULL);
+			if (t != NULL) CloseHandle(t);
+			else InterlockedExchange(&g_sync_busy, 0);
+		}
+	}
+}
+
+/* Manual restart (e.g. "保存并重启运行时") must go through the same guard so
+ * the keeper timer cannot start a second run_runtime.ps1 at the same time. */
+static void
+kick_runtime_restart(const wchar_t *msg)
+{
+	if (g_closing) return;
+	if (InterlockedCompareExchange(&g_runtime_worker_busy, 1, 0) != 0) {
+		say(L"运行时正在启动或重启，请稍候…");
+		return;
+	}
+	InterlockedExchange(&g_abort_boot, 0);
+	g_last_keep_try = GetTickCount64();
+	if (msg != NULL) {
+		if (g_boot_mode) set_phase_text(msg);
+		else say(msg);
+	}
+	HANDLE t = CreateThread(NULL, 0, keeper_restart_worker, NULL, 0, NULL);
+	if (t != NULL) {
+		CloseHandle(t);
+	} else {
+		InterlockedExchange(&g_runtime_worker_busy, 0);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -2043,7 +2545,6 @@ enum act
 	A_INC,
 	A_DEF,   /* arg: setting index, restore the shipped default */
 	A_START,
-	A_STOP,
 	A_ASSIST,
 	A_MODE,  /* the single OpenXR <-> OpenVR switch */
 	A_RECENTER,
@@ -2075,6 +2576,7 @@ enum act
 	A_LAYER_RULE_TOGGLE, /* arg: per-app rule index from last scan */
 	A_LAYER_RULE_DELETE, /* arg: per-app rule index */
 	A_LAYER_RULES_CLEAR, /* clear per-app rules only */
+	A_BLOCK_REMOVE,      /* arg: entry index in blocked-runtimes.txt */
 };
 
 struct hit
@@ -2194,6 +2696,255 @@ dev_enabled(void)
 {
 	int i = set_index("developer", "enabled");
 	return i >= 0 && g_val[i][0] != '\0' && val_bool(i);
+}
+
+/* ------------------------------------------------------------------ */
+/* Runtime takeover block list (blocked-runtimes.txt)                  */
+/* Written by hwrx-guard.exe when another OpenXR runtime tries to take */
+/* over; this page only shows entries and can move them out. Moving an */
+/* entry out takes effect the next time the runtime (and its guard)    */
+/* restarts, because the running guard keeps its loaded copy.          */
+/* ------------------------------------------------------------------ */
+
+#define BLOCK_MAX 128
+#define BLOCK_FILE_MAX (256 * 1024)
+
+struct block_item
+{
+	wchar_t dir[600];
+	wchar_t exe[260];
+	wchar_t name[260];
+	wchar_t reason[360];
+	wchar_t seen[80];
+	wchar_t source[120];
+	int line_no; /* 0-based physical line index in the file */
+};
+
+static struct block_item g_block[BLOCK_MAX];
+static int g_block_n;
+static bool g_block_loaded;
+
+static int
+block_path(wchar_t *out, int cap)
+{
+	if (g_root_w[0] == 0) {
+		out[0] = 0;
+		return 0;
+	}
+	swprintf_s(out, cap, L"%ls\\blocked-runtimes.txt", g_root_w);
+	return 1;
+}
+
+static char *
+block_read_file(DWORD *size_out)
+{
+	*size_out = 0;
+	wchar_t path[700];
+	if (!block_path(path, _countof(path))) return NULL;
+	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return NULL;
+	LARGE_INTEGER sz;
+	if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > BLOCK_FILE_MAX) {
+		CloseHandle(h);
+		return NULL;
+	}
+	DWORD n = (DWORD)sz.QuadPart;
+	char *buf = (char *)malloc(n + 1);
+	if (buf == NULL) {
+		CloseHandle(h);
+		return NULL;
+	}
+	DWORD got = 0;
+	if (n > 0 && !ReadFile(h, buf, n, &got, NULL)) got = 0;
+	CloseHandle(h);
+	buf[got] = '\0';
+	*size_out = got;
+	return buf;
+}
+
+static void
+utf8_to_wide(const char *s, int len, wchar_t *out, int cap)
+{
+	int n = 0;
+	if (len > 0 && cap > 1) {
+		n = MultiByteToWideChar(CP_UTF8, 0, s, len, out, cap - 1);
+		if (n < 0) n = 0;
+	}
+	out[n] = 0;
+}
+
+static void
+trim_wide(wchar_t *s)
+{
+	size_t n = wcslen(s);
+	while (n > 0 && (s[n - 1] == L' ' || s[n - 1] == L'\t' || s[n - 1] == L'\r' || s[n - 1] == L'\n')) {
+		s[--n] = 0;
+	}
+	wchar_t *p = s;
+	while (*p == L' ' || *p == L'\t') p++;
+	if (p != s) memmove(s, p, (wcslen(p) + 1) * sizeof(wchar_t));
+	while (n > 0 && (s[n - 1] == L'\\' || s[n - 1] == L'/')) s[--n] = 0;
+}
+
+/* Split one UTF-8 line by TAB into at most 6 wide fields. */
+static void
+block_parse_line(const char *line, int len, int line_no, struct block_item *it)
+{
+	wchar_t wide[1200];
+	utf8_to_wide(line, len, wide, _countof(wide));
+	/* Strip UTF-8 BOM decoded to U+FEFF and any trailing CR. */
+	wchar_t *p = wide;
+	if (*p == 0xFEFF) p++;
+	size_t n = wcslen(p);
+	while (n > 0 && (p[n - 1] == L'\r' || p[n - 1] == L'\n')) p[--n] = 0;
+
+	wchar_t *fields[6] = {0};
+	int nf = 0;
+	fields[nf++] = p;
+	for (wchar_t *q = p; *q != 0 && nf < 6; q++) {
+		if (*q == L'\t') {
+			*q = 0;
+			fields[nf++] = q + 1;
+		}
+	}
+	for (int i = 0; i < nf; i++) {
+		trim_wide(fields[i]);
+	}
+	if (nf < 2 || fields[0][0] == 0 || fields[1][0] == 0) return;
+	memset(it, 0, sizeof(*it));
+	wcsncpy_s(it->dir, _countof(it->dir), fields[0], _TRUNCATE);
+	wcsncpy_s(it->exe, _countof(it->exe), fields[1], _TRUNCATE);
+	if (nf > 2) wcsncpy_s(it->name, _countof(it->name), fields[2], _TRUNCATE);
+	if (nf > 3) wcsncpy_s(it->reason, _countof(it->reason), fields[3], _TRUNCATE);
+	if (nf > 4) wcsncpy_s(it->seen, _countof(it->seen), fields[4], _TRUNCATE);
+	if (nf > 5) wcsncpy_s(it->source, _countof(it->source), fields[5], _TRUNCATE);
+	if (it->name[0] == 0) wcsncpy_s(it->name, _countof(it->name), it->exe, _TRUNCATE);
+	it->line_no = line_no;
+}
+
+static void
+block_load(void)
+{
+	g_block_n = 0;
+	g_block_loaded = true;
+	DWORD size = 0;
+	char *buf = block_read_file(&size);
+	if (buf == NULL) return;
+	size_t start = 0;
+	if (size >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB &&
+	    (unsigned char)buf[2] == 0xBF) {
+		start = 3;
+	}
+	int line_no = 0;
+	size_t pos = start;
+	while (pos <= size) {
+		size_t end = pos;
+		while (end < size && buf[end] != '\n') end++;
+		size_t len = end - pos;
+		if (len > 0 && buf[pos + len - 1] == '\r') len--;
+		/* skip blank and comment lines */
+		size_t k = 0;
+		while (k < len && (buf[pos + k] == ' ' || buf[pos + k] == '\t')) k++;
+		if (k < len && buf[pos + k] != '#') {
+			if (g_block_n < BLOCK_MAX) {
+				block_parse_line(buf + pos, (int)len, line_no, &g_block[g_block_n]);
+				if (g_block[g_block_n].exe[0] != 0) g_block_n++;
+			}
+		}
+		line_no++;
+		if (end >= size) break;
+		pos = end + 1;
+	}
+	free(buf);
+}
+
+/* A removed entry is remembered as a tombstone so the guard does not simply
+ * re-add the same process on the next runtime session when it is found again
+ * through AvailableRuntimes/ActiveRuntime scanning. One line per removal:
+ *   exe_dir<TAB>exe_name<TAB>removed_at
+ * The guard treats a tombstone as an explicit "do not block this" decision. */
+static void
+block_append_tombstone(const struct block_item *it)
+{
+	wchar_t path[700], line[1400];
+	swprintf_s(path, _countof(path), L"%ls\\blocked-removals.txt", g_root_w);
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	swprintf_s(line, _countof(line), L"%ls\t%ls\t%04d-%02d-%02d %02d:%02d:%02d\r\n",
+	           it->dir, it->exe, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+	                       FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return;
+	LARGE_INTEGER sz;
+	sz.QuadPart = 0;
+	GetFileSizeEx(h, &sz);
+	DWORD wrote = 0;
+	if (sz.QuadPart == 0) {
+		const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
+		WriteFile(h, bom, 3, &wrote, NULL);
+	}
+	int bytes = WideCharToMultiByte(CP_UTF8, 0, line, -1, NULL, 0, NULL, NULL);
+	if (bytes > 1) {
+		char *u8 = (char *)malloc((size_t)bytes);
+		if (u8 != NULL) {
+			WideCharToMultiByte(CP_UTF8, 0, line, -1, u8, bytes, NULL, NULL);
+			WriteFile(h, u8, (DWORD)(bytes - 1), &wrote, NULL);
+			free(u8);
+		}
+	}
+	CloseHandle(h);
+}
+
+static bool
+block_remove_at(int idx)
+{
+	if (idx < 0 || idx >= g_block_n) return false;
+	int target_line = g_block[idx].line_no;
+	wchar_t path[700], tmp[720];
+	if (!block_path(path, _countof(path))) return false;
+	swprintf_s(tmp, _countof(tmp), L"%ls.tmp", path);
+
+	DWORD size = 0;
+	char *buf = block_read_file(&size);
+	if (buf == NULL) return false;
+	HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) {
+		free(buf);
+		return false;
+	}
+	size_t start = 0;
+	if (size >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB &&
+	    (unsigned char)buf[2] == 0xBF) {
+		start = 3;
+	}
+	DWORD wrote = 0;
+	bool ok = true;
+	if (start == 3) {
+		ok = WriteFile(h, buf, 3, &wrote, NULL) && wrote == 3;
+	}
+	size_t pos = start;
+	int line_no = 0;
+	while (ok && pos < size) {
+		size_t end = pos;
+		while (end < size && buf[end] != '\n') end++;
+		size_t copy_end = (end < size) ? end + 1 : end;
+		if (line_no != target_line) {
+			DWORD w = (DWORD)(copy_end - pos);
+			DWORD done = 0;
+			if (!WriteFile(h, buf + pos, w, &done, NULL) || done != w) ok = false;
+		}
+		line_no++;
+		pos = copy_end;
+	}
+	CloseHandle(h);
+	free(buf);
+	if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		DeleteFileW(tmp);
+		return false;
+	}
+	block_append_tombstone(&g_block[idx]);
+	return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3886,6 +4637,57 @@ draw_calib(float x, float y, float w)
 }
 
 static void
+draw_blocklist(float x, float y, float w)
+{
+	wchar_t buf[1000];
+	if (!g_block_loaded) block_load();
+
+	float hh = 70.0f;
+	card(x, y, x + w, y + hh);
+	text(L"运行期抢占防护", x + 20, y + 8, w - 40, 24, g_f_h2, C_TEXT);
+	text(L"运行时开启期间，其他 OpenXR 运行时的进程会被结束并写入本名单；移出后下次启动运行时生效。",
+	     x + 20, y + 34, w - 40, 26, g_f_small, C_DIM);
+	y += hh + 12;
+
+	if (g_block_n == 0) {
+		card(x, y, x + w, y + 70);
+		text(L"当前没有拦截记录", x + 20, y + 10, w - 40, 24, g_f_body, C_TEXT);
+		text(L"被拦截的程序会自动出现在这里，可随时移出。", x + 20, y + 38, w - 40, 22, g_f_small, C_DIM);
+		g_content_h = y + 90;
+		return;
+	}
+
+	for (int i = 0; i < g_block_n; i++) {
+		const struct block_item *it = &g_block[i];
+		float ih = 104.0f;
+		card(x, y, x + w, y + ih);
+		float tw = w - 150.0f;
+		if (tw < 120.0f) tw = 120.0f;
+
+		swprintf_s(buf, _countof(buf), L"%ls", it->name[0] ? it->name : it->exe);
+		text(buf, x + 20, y + 8, tw, 24, g_f_body, C_TEXT);
+
+		swprintf_s(buf, _countof(buf), L"程序: %ls    目录: %ls", it->exe, it->dir);
+		text(buf, x + 20, y + 34, tw, 20, g_f_small, C_DIM);
+
+		swprintf_s(buf, _countof(buf), L"原因: %ls", it->reason[0] ? it->reason : L"其他 OpenXR 运行时");
+		text(buf, x + 20, y + 54, tw, 20, g_f_small, C_DIM);
+
+		swprintf_s(buf, _countof(buf), L"首次发现: %ls    来源: %ls",
+		           it->seen[0] ? it->seen : L"-", it->source[0] ? it->source : L"-");
+		text(buf, x + 20, y + 74, tw, 20, g_f_small, C_DIM);
+
+		float bx = x + w - 108.0f, by = y + 14.0f, bw = 88.0f, bh = 34.0f;
+		card(bx, by, bx + bw, by + bh);
+		text_center(L"移出", bx, by + 2, bw, bh - 2, g_f_body, C_ACCENT);
+		add_hit(bx, by, bx + bw, by + bh, A_BLOCK_REMOVE, i);
+
+		y += ih + 10.0f;
+	}
+	g_content_h = y + 20.0f;
+}
+
+static void
 draw_debug(float x, float y, float w)
 {
 	float ny = draw_section_card(x, y, w, "compositor", L"合成器", P_DEBUG);
@@ -4393,6 +5195,8 @@ paint(HWND hwnd)
 		draw_layers(x, y, w);
 	} else if (g_page == P_CALIB) {
 		draw_calib(x, y, w);
+	} else if (g_page == P_BLOCKLIST) {
+		draw_blocklist(x, y, w);
 	} else if (g_page == P_DEBUG) {
 		draw_debug(x, y, w);
 	}
@@ -4521,6 +5325,7 @@ apply_action(int act, int idx)
 	case A_PAGE:
 		g_page = idx;
 		g_scroll = 0;
+		if (idx == P_BLOCKLIST) block_load(); /* pick up guard's latest edits */
 		break;
 
 	case A_ROW: {
@@ -4723,6 +5528,22 @@ apply_action(int act, int idx)
 		break;
 	}
 
+	case A_BLOCK_REMOVE: {
+		if (idx < 0 || idx >= g_block_n) {
+			break;
+		}
+		wchar_t nm[260];
+		wcsncpy_s(nm, _countof(nm), g_block[idx].name[0] ? g_block[idx].name : g_block[idx].exe, _TRUNCATE);
+		if (block_remove_at(idx)) {
+			block_load();
+			say(L"已移出拦截名单，下次启动运行时生效");
+			(void)nm;
+		} else {
+			say(L"移出失败，请检查 blocked-runtimes.txt 是否可写");
+		}
+		break;
+	}
+
 	case A_PREV_RESET: {
 		int pe = set_index("preview", "enabled");
 		if (pe >= 0 && !val_bool(pe)) {
@@ -4779,8 +5600,7 @@ apply_action(int act, int idx)
 
 	case A_SAVE_RESTART:
 		save_all();
-		runtime_start();
-		say(L"已保存，正在重启运行时");
+		kick_runtime_restart(L"已保存，正在重启运行时");
 		break;
 
 	case A_MODE:
@@ -4805,13 +5625,7 @@ apply_action(int act, int idx)
 			say(L"官方助手正在运行，先关掉它再启动运行时（两者抢同一台眼镜）");
 			break;
 		}
-		runtime_start();
-		say(L"正在启动运行时…");
-		break;
-
-	case A_STOP:
-		runtime_stop();
-		say(L"已停止运行时");
+		kick_runtime_restart(L"正在启动运行时…");
 		break;
 
 	case A_ASSIST:
@@ -4827,7 +5641,7 @@ apply_action(int act, int idx)
 
 	case A_LIGHT:
 		panel_light();
-		say(L"正在断开并重新连接眼镜，随后自动点亮…");
+		say(L"正在点亮眼镜，完成后自动启动运行时…");
 		break;
 
 	case A_SELFCHECK: {
@@ -5210,6 +6024,7 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 	case WM_TIMER:
 		runtime_refresh();
+		runtime_keeper_tick();
 		ctrl_panel_load();
 		if (GetTickCount() - g_last_dev_probe > 2000) {
 			g_last_dev_probe = GetTickCount();
@@ -5372,6 +6187,7 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	resolve_layout();
+	block_load();
 	create_resources();
 	ensure_desktop_section();
 	ensure_desktop_keys();

@@ -1,0 +1,9 @@
+﻿# HWvrglass-Runtime 运行期抢占拦截名单（TAB 分隔 6 列）
+# exe_dir<TAB>exe_name<TAB>display_name<TAB>reason<TAB>first_seen<TAB>source
+# exe_name=* 表示该目录及子目录下所有 exe；exe_dir=* 表示不限目录
+*	HwPCVRAssistant.exe	华为官方助手	官方助手会抢占眼镜显示链路	2026-12-27 21:45:00	preset
+*	vrserver.exe	SteamVR vrserver	运行期启动会抢占 ActiveRuntime	2026-12-27 21:45:00	preset
+*	vrmonitor.exe	SteamVR vrmonitor	其他 OpenXR 运行时: SteamVR	2026-12-27 21:45:00	preset
+*	vrcompositor.exe	SteamVR vrcompositor	其他 OpenXR 运行时: SteamVR	2026-12-27 21:45:00	preset
+*	vrdashboard.exe	SteamVR vrdashboard	其他 OpenXR 运行时: SteamVR	2026-12-27 21:45:00	preset
+*	vrwebhelper.exe	SteamVR vrwebhelper	其他 OpenXR 运行时: SteamVR	2026-12-27 21:45:00	preset

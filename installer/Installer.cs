@@ -673,6 +673,8 @@ namespace HWvrglassSetup
             try
             {
                 CopyIfExists(Path.Combine(root, "hwrx.config.json"), Path.Combine(backup, "hwrx.config.json"));
+                CopyIfExists(Path.Combine(root, "blocked-runtimes.txt"), Path.Combine(backup, "blocked-runtimes.txt"));
+                CopyIfExists(Path.Combine(root, "blocked-removals.txt"), Path.Combine(backup, "blocked-removals.txt"));
                 CopyStateFamily(root, "", backup);
                 CopyStateFamily(Path.Combine(root, "tools"), "tools", backup);
                 CopyTree(Path.Combine(root, "profiles"), Path.Combine(backup, "profiles"));
@@ -740,7 +742,7 @@ namespace HWvrglassSetup
         {
             try
             {
-                string[] names = new string[] { "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
+                string[] names = new string[] { "hwrx-guard", "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
                     "hwrx-overlay", "hwrx-3dof", "hwrx-fusion", "hwrx-switch", "hwrx-pcmode", "hwrx-light" };
                 List<Process> live = new List<Process>();
                 foreach (string n in names)
@@ -1018,6 +1020,7 @@ namespace HWvrglassSetup
             RestoreActiveRuntime(r);
             DeleteTaskIfFromRoot("HwrxSetOpenXR", r);
             DeleteTaskIfFromRoot("HwrxStopConflicts", r);
+            DeleteTaskIfFromRoot("HwrxGuard", r);
             try { Setup.RemoveUserPath(Path.Combine(r, "tools")); }
             catch (Exception ex) { err.AppendLine("移除 PATH 失败：" + ex.Message); }
             DeleteShortcutIfFromRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "VRGlass 助手.lnk"), r);

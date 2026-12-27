@@ -19,7 +19,9 @@ param(
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rt = Join-Path $root 'runtime'
 $manifest = Join-Path $rt 'openxr_hwrx.json'
+$manifest32 = Join-Path $rt 'openxr_hwrx_x86.json'
 $key = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'
+$key32 = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenXR\1'
 $backup = Join-Path $root 'active-runtime-backup.txt'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -47,6 +49,7 @@ if ($Uninstall) {
 
 $dll = Join-Path $rt 'openxr_monado.dll'
 if (-not (Test-Path $dll)) { Write-Host "[hwrx] $dll missing"; exit 1 }
+$dll32 = Join-Path $rt 'x86\openxr_monado.dll'
 
 $json = @"
 {
@@ -59,6 +62,19 @@ $json = @"
 "@
 Set-Content -Path $manifest -Value $json -Encoding ascii
 Write-Host "[hwrx] manifest: $manifest"
+if (Test-Path $dll32) {
+    $json32 = @"
+{
+    "file_format_version": "1.0.0",
+    "runtime": {
+        "name": "Huawei XR (Monado x86)",
+        "library_path": "$($dll32 -replace '\\', '\\')"
+    }
+}
+"@
+    Set-Content -Path $manifest32 -Value $json32 -Encoding ascii
+    Write-Host "[hwrx] manifest (32-bit): $manifest32"
+}
 
 if (-not (Test-Path $key)) {
     New-Item -Path $key -Force | Out-Null
@@ -89,4 +105,11 @@ if (-not (Test-Path $backup)) {
 }
 Set-ItemProperty -Path $key -Name 'ActiveRuntime' -Value $manifest
 Write-Host "[hwrx] ActiveRuntime = $manifest"
+if (Test-Path $manifest32) {
+    if (-not (Test-Path $key32)) {
+        New-Item -Path $key32 -Force | Out-Null
+    }
+    Set-ItemProperty -Path $key32 -Name 'ActiveRuntime' -Value $manifest32
+    Write-Host "[hwrx] ActiveRuntime (32-bit) = $manifest32"
+}
 Write-Host '[hwrx] done; start a game and it will use this runtime'

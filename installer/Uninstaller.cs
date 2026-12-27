@@ -88,7 +88,7 @@ namespace HWvrglassUninstall
             Console.WriteLine(string.Format("[uninstall] graceful stop: desktop={0} service={1}",
                 desktopAsked ? "event" : "none", serviceAsked ? "event" : "none"));
 
-            string[] names = new string[] { "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
+            string[] names = new string[] { "hwrx-guard", "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
                 "hwrx-overlay", "hwrx-3dof", "hwrx-fusion", "hwrx-switch", "hwrx-pcmode", "hwrx-light" };
             List<Process> live = new List<Process>();
             foreach (string n in names)
@@ -197,7 +197,7 @@ namespace HWvrglassUninstall
 
         static void DeleteTask()
         {
-            foreach (string name in new string[] { "HwrxSetOpenXR", "HwrxStopConflicts" })
+            foreach (string name in new string[] { "HwrxSetOpenXR", "HwrxStopConflicts", "HwrxGuard" })
             {
                 try
                 {
