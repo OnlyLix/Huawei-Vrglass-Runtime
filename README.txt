@@ -1,19 +1,19 @@
 ══════════════════════════════════════════════════════════════════════════════
-  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.1
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.2
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
-完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.1 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.2 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.1-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.1.1.exe，按向导安装即可（详见下文 六、组装 Release）
-    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf 与安装速查 README.txt。
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.2-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.2.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
-  · 版本编号：V1.1.1 为当前版；上一版原称 V1.1，现统一记为 V1.1.0（历史附件名保留）。
-  · V1.1.1 更新：多屏自动选屏与眼镜拔插自动迁移、呼出菜单切换屏幕并记住物理屏、
-    桌面原生分辨率完整显示与系统光标、运行时自动接管/还原与 32 位运行时、
-    控制中心窗口等比缩放与 −/+ 按钮重做、配置不再依赖 Python、状态保存并发修复。
+  · 版本编号：V1.1.2 为当前版；上一版为 V1.1.1；原 V1.1 现统一记为 V1.1.0（历史附件名保留）。
+  · V1.1.2 更新：安装包升级保留个人设置——检测到旧版本时先备份个人设置、完整卸载旧版本、
+    安装新版并恢复设置（配置、桌面/校准状态、头显快照、自定义手柄档案）；备份或旧版卸载
+    失败时中止安装并保留备份；手动卸载仍清空个人设置。其余功能与 V1.1.1 一致。
 
 ──────────────────────────────────────────────────────────────────────────────
   非官方声明
@@ -47,7 +47,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.1.1）
+  二、功能概览（V1.1.2）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -364,7 +364,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.1.1/
+    HWvrglass-Runtime-V1.1.2/
       OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
@@ -402,7 +402,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.1 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.1-Setup\HWvrglass-Runtime-Setup-V1.1.1.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.2 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.2-Setup\HWvrglass-Runtime-Setup-V1.1.2.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -410,21 +410,24 @@
   作者与 GitHub 地址）；第 2 步自动检测华为官方助手 / Steam / SteamVR / 6DoF 驱动并把路径
   从上到下排列，已检测到的自动填好，未检测到的由用户浏览资源管理器手动指定，逐项校验通过
   才能下一步（缺项不再直接报错退出）；第 3 步默认安装到 %LOCALAPPDATA%\Programs\HWvrglass-Runtime
-  （可浏览更改）；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，在桌面和开始菜单
+  （可浏览更改）；安装前会检测是否已有旧版本：若存在则先确认，备份个人设置
+  （hwrx.config.json、hwrx.desktop.state*、profiles\ 头显配置快照、tools\fusion\profiles
+  自定义手柄档案），完整卸载旧版本后再全新安装并恢复个人设置；释放全部文件、写入 assistant_dir.txt 与 env_paths.txt，在桌面和开始菜单
   创建「VRGlass 助手」快捷方式（hwrx-switch --launch，先启动官方助手，侧栏附带 OpenXR
   切换按钮），注册计划任务 HwrxSetOpenXR 与 HwrxStopConflicts，将本运行时设为系统 OpenXR
   运行时，把 <安装目录>\tools 加入用户 PATH（OpenXR 游戏可自动找到 openxr_loader.dll）。
   安装目录根部的 uninstall.exe 负责卸载：停止运行时、恢复原 OpenXR 设置、删除两项计划任务
-  与 PATH 项、删除快捷方式并删除整个安装目录。安装根目录的 OpenXR.exe 可直接启动运行时；
+  与 PATH 项、删除快捷方式并删除整个安装目录（不保留个人设置）；覆盖安装新版本时由安装向导
+  先卸载旧版本并恢复个人设置。安装根目录的 OpenXR.exe 可直接启动运行时；
   官方助手已打开时控制中心会提示“官方助手已打开，请关闭”并等待其关闭后继续。
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.1.1）只有一个压缩包：
-    · HWvrglass-Runtime-V1.1.1-Setup.zip
+  当前 Release 附件（GitHub Releases 页面 V1.1.2）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1.2-Setup.zip
       内含：
-      - HWvrglass-Runtime-Setup-V1.1.1.exe（单文件安装向导）
-      - Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - HWvrglass-Runtime-Setup-V1.1.2.exe（单文件安装向导）
+      - Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
       - README.txt（安装速查说明）
       校验和：见 Release 页 SHA256SUMS.txt
 

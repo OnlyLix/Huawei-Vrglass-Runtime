@@ -2,24 +2,21 @@
 
 > A native Windows OpenXR runtime for HUAWEI VR Glass (CV10) — unofficial community project, based on Monado 25.1.0, supporting 3DoF with the headset alone and 6DoF with the official 6DoF kit.
 
-![Version](https://img.shields.io/badge/version-V1.1.1-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.2-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.1** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.2** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
 
 - Project name: `Huawei-Vrglass-Runtime` (in use since V1.1.0; V1.0 release artifacts and the V1.1.x installer executable keep the old name `HWvrglass-Runtime`)
-- Current release: `V1.1.1` (the previous release formerly called V1.1 is now numbered `V1.1.0`)
+- Current release: `V1.1.2` (previous release: `V1.1.1`; the original V1.1 is now numbered `V1.1.0`)
 - Repository: `https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> The V1.1.1 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
+> The V1.1.2 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
 
-### V1.1.1 highlights
+### V1.1.2 highlights
 
-- **Multi-monitor and hot-plug**: the compositor locates the HUAWEI panel by PnP ID, prefers the largest non-primary display, and automatically migrates fullscreen output back to the headset panel after unplug/replug or display-topology changes; the mirrored desktop skips the headset panel, binds to the selected display, and retries DXGI every 3 seconds after a GDI fallback.
-- **In-VR "Switch screen"**: cycles through non-headset monitors, persists a stable PnP monitor ID, re-finds the original physical monitor after reboot / renumbering / replug, and rebinds capture live. Desktop texture now uses the monitor's native resolution and aspect ratio.
-- **Runtime takeover and restore**: snapshots the original 64/32-bit OpenXR ActiveRuntime on launch and restores it on clean exit, forced kill or crash; adds a 32-bit x86 runtime (`runtime\x86\openxr_monado.dll`) with a full 32-bit session/swapchain test.
-- **Control center and overlay**: proportional window scaling with sharp text and aligned mouse hit-testing; rounded blue `−` / `+` stepper buttons in the control center and the in-VR menu; Windows system cursor composited into the mirrored desktop.
-- **Config and stability**: config mapping now uses pure PowerShell (no Python dependency); concurrent state-file reads/writes fixed so rapid screen switching no longer intermittently fails to save.
-- **Panel wake-up and settings cleanup**: reworked "wake glasses" (stop runtime → `setPCMode` → PID_107E vendor HID PC-mode report + display mode 90→70→90 re-initialization), and keep the display awake while the runtime is active; removed 12 no-consumer settings and legacy config keys, leaving 58 editable settings.
+- **Upgrade install: uninstall the old version first, install the new one, keep personal settings**: the GUI installer and `--install` silent mode detect an existing installation via the target directory, the `HKCU\Software\HWvrglass-Runtime` install record, desktop / Start Menu shortcuts, and the default install directory. After confirmation, personal settings are backed up to a temporary directory, the old version is fully stopped and uninstalled (restoring the previous OpenXR runtime and cleaning old scheduled tasks / PATH / shortcuts / install folder), then V1.1.2 files are extracted and the settings are restored.
+- **What is preserved**: `hwrx.config.json`; `hwrx.desktop.state` and `hwrx.desktop.state.*` (6DoF controller calibration, button mapping, profile selection, developer mode) at the root and under `tools\`; headset snapshots under `profiles\`; and custom controller profiles under `tools\fusion\profiles\` (bundled defaults `cf20-default.json` / `xinput-default.json` are replaced with the new versions). If backup or old-version uninstall fails, installation stops and keeps the backup without deleting old data. Manual `uninstall.exe` still removes all personal settings.
+- **Inherited features**: V1.1.2 carries over all V1.1.1 capabilities, including multi-monitor auto-selection and headset hot-plug, the in-VR "Switch screen" menu, desktop cursor mirroring, proportional control-center scaling with stepper buttons, the 32-bit runtime, panel wake-up / anti-black-screen handling, and the trimmed 58-setting set.
 
 > **Unofficial notice**
 > This is an open-source project developed by individuals / the community. It is not affiliated with, sponsored by, authorized by, or endorsed by Huawei or its affiliates.
@@ -274,13 +271,14 @@ Huawei-Vrglass-Runtime/
 
 ### Option A: Installer (Recommended)
 
-1. Download the latest V1.1.1 package `HWvrglass-Runtime-V1.1.1-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf`, and the quick installation notes `README.txt`.
-2. Run `HWvrglass-Runtime-Setup-V1.1.1.exe` inside; Windows will prompt for UAC elevation.
+1. Download the latest V1.1.2 package `HWvrglass-Runtime-V1.1.2-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`, and the quick installation notes `README.txt`.
+2. Run `HWvrglass-Runtime-Setup-V1.1.2.exe` inside; Windows will prompt for UAC elevation.
 3. Complete the four-step Chinese wizard:
    - Welcome page: notice (non-profit open source, unrelated to Huawei, author and GitHub address);
    - Component paths page: auto-detect and confirm the four paths for official assistant / Steam / SteamVR / 6DoF driver (missing items can be browsed and selected manually);
    - Install location page: defaults to `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`, changeable;
    - Click “Install” to extract files and finish configuration.
+   - Upgrade: if an existing installation is detected, the wizard asks for confirmation, backs up personal settings (`hwrx.config.json`, `hwrx.desktop.state*`, per-headset snapshots under `profiles\`, and custom controller profiles under `tools\fusion\profiles\`), fully uninstalls the previous copy, then performs a clean install and restores those settings.
 4. After installation, a “VRGlass 助手” shortcut appears on the desktop and Start menu (starts the official assistant first, with an OpenXR switch button in its sidebar); the install root also provides `OpenXR.exe` for direct runtime launch.
 
 The installer writes `assistant_dir.txt` and `env_paths.txt`, registers the scheduled tasks `HwrxSetOpenXR` (UAC-free OpenXR runtime switching) and `HwrxStopConflicts` (elevated close of official assistant / SteamVR), sets this runtime as the system OpenXR runtime (the previous setting is backed up automatically), and adds `<install dir>\tools` to the user PATH.
@@ -528,12 +526,12 @@ python tools\hwrx_config.py --force    # config file takes precedence over exist
 ### Installer
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.1.exe                     # GUI wizard (default)
+HWvrglass-Runtime-Setup-V1.1.2.exe                     # GUI wizard (default)
   --check <output-file>                                      # detect local components and write results
   --install <dir> [--no-shortcuts] [--no-system]             # silent install to the specified directory (for automated tests)
 ```
 
-The `uninstall.exe` in the install directory handles uninstall: stops runtime processes, restores the original OpenXR setting, removes the `HwrxSetOpenXR` / `HwrxStopConflicts` scheduled tasks and PATH entry, deletes desktop / Start menu shortcuts, and deletes the entire install directory.
+The `uninstall.exe` in the install directory handles uninstall: stops runtime processes, restores the original OpenXR setting, removes the `HwrxSetOpenXR` / `HwrxStopConflicts` scheduled tasks and PATH entry, deletes desktop / Start menu shortcuts, and deletes the entire install directory (personal settings are not kept on explicit uninstall). When installing over an existing copy, the setup wizard first uninstalls the previous version and restores personal settings (config, desktop/calibration state, per-headset snapshots, and custom controller profiles).
 ---
 
 ## Development Guide
@@ -609,7 +607,7 @@ The following environment variables are unset by default; behavior matches defau
 The repository contains no compiled binaries. For release, combine self-built exe / dll files with `packaging/` into the following directory (**do not** include any Huawei official files, SteamVR files, logs, or personal configuration):
 
 ```text
-HWvrglass-Runtime-V1.1.1/
+HWvrglass-Runtime-V1.1.2/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # compiled by build_installer.cmd and added here
@@ -645,8 +643,8 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 
 ### Release Artifacts
 
-- Current public version: `V1.1.1`
-  - `HWvrglass-Runtime-V1.1.1-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.1.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.1-使用说明.pdf`, and quick installation notes `README.txt`.
+- Current public version: `V1.1.2`
+  - `HWvrglass-Runtime-V1.1.2-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.2.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`, and quick installation notes `README.txt`.
   - SHA256 checksums are listed in `SHA256SUMS.txt` on the Release page.
 - Historical version: V1.0 (release artifacts keep the old project name `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`; not renamed)
 

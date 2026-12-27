@@ -313,6 +313,7 @@ namespace HWvrglassUninstall
             DeleteTask();
             RemoveUserPath(Path.Combine(root, "tools"));
             DeleteShortcuts();
+            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\HWvrglass-Runtime", false); } catch { }
             CleanupAndExitSelf(self, root);
             return 0;
         }

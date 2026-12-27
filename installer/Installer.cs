@@ -1,4 +1,4 @@
-// HWvrglass Runtime V1.1.1 installer (single-file wizard, .NET Framework 4.x, C# 5).
+// HWvrglass Runtime V1.1.2 installer (single-file wizard, .NET Framework 4.x, C# 5).
 // Payload: an embedded zip produced by build_installer.cmd (the runtime package).
 // Modes:
 //   (no args)                 GUI wizard
@@ -469,10 +469,569 @@ namespace HWvrglassSetup
         const BindingFlags SetPropertyFlag = BindingFlags.SetProperty;
     }
 
+    public class ExistingInstall
+    {
+        public string Root;
+        public string Version;
+        public string Source;
+    }
+
+    // Upgrade support: when a previous copy of the runtime is installed, the
+    // installer uninstalls it first and reinstalls cleanly, carrying over the
+    // user's personal settings (config, desktop/calibration state and profiles).
+    public static class Upgrade
+    {
+        const string RegKey = @"Software\HWvrglass-Runtime";
+        static readonly string[] ShippedFusionProfiles = new string[] {
+            "cf20-default.json", "xinput-default.json"
+        };
+
+        public static string CleanDirPath(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Trim().Trim('"').Trim();
+            if (s.Length == 0) return "";
+            try { s = Path.GetFullPath(s); } catch { }
+            return s.TrimEnd('\\');
+        }
+
+        static bool SamePath(string a, string b)
+        {
+            return string.Equals(CleanDirPath(a), CleanDirPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsInstallRoot(string dir)
+        {
+            string d = CleanDirPath(dir);
+            if (d.Length == 0 || !Directory.Exists(d)) return false;
+            try
+            {
+                if (File.Exists(Path.Combine(d, "uninstall.exe"))) return true;
+                if (File.Exists(Path.Combine(d, @"tools\hwrx-switch.exe")) &&
+                    File.Exists(Path.Combine(d, "run_runtime.ps1"))) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        public static string ReadVersion(string root)
+        {
+            try
+            {
+                foreach (string name in new string[] { "CHANGELOG.txt", "README.txt", "README.md" })
+                {
+                    string p = Path.Combine(root, name);
+                    if (!File.Exists(p)) continue;
+                    string t = File.ReadAllText(p);
+                    Match m = Regex.Match(t, @"V\d+\.\d+(?:\.\d+)?");
+                    if (m.Success) return m.Value;
+                }
+            }
+            catch { }
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegKey))
+                {
+                    if (k != null)
+                    {
+                        string v = k.GetValue("Version") as string;
+                        if (!string.IsNullOrEmpty(v)) return v;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static string ReadInstallRecordDir()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegKey))
+                {
+                    if (k != null) return CleanDirPath(k.GetValue("InstallDir") as string);
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static string ShortcutTarget(string lnkPath)
+        {
+            try
+            {
+                if (!File.Exists(lnkPath)) return "";
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                if (t == null) return "";
+                object sh = Activator.CreateInstance(t);
+                object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { lnkPath });
+                string target = sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null) as string;
+                Marshal.FinalReleaseComObject(sc);
+                Marshal.FinalReleaseComObject(sh);
+                return target ?? "";
+            }
+            catch { return ""; }
+        }
+
+        static string ShortcutRoot(string lnkPath)
+        {
+            string target = ShortcutTarget(lnkPath);
+            if (target.Length == 0) return "";
+            try
+            {
+                string d = Path.GetDirectoryName(target);
+                if (string.IsNullOrEmpty(d)) return "";
+                if (string.Equals(Path.GetFileName(d), "tools", StringComparison.OrdinalIgnoreCase))
+                {
+                    DirectoryInfo parent = Directory.GetParent(d);
+                    if (parent != null) return parent.FullName.TrimEnd('\\');
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static void AddCandidate(List<ExistingInstall> list, string root, string source)
+        {
+            string d = CleanDirPath(root);
+            if (d.Length > 0) list.Add(new ExistingInstall { Root = d, Source = source });
+        }
+
+        public static ExistingInstall FindExisting(string target, bool includeGlobal)
+        {
+            List<ExistingInstall> cands = new List<ExistingInstall>();
+            AddCandidate(cands, target, "目标目录");
+            if (includeGlobal)
+            {
+                AddCandidate(cands, ReadInstallRecordDir(), "安装记录");
+                AddCandidate(cands, ShortcutRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "VRGlass 助手.lnk")), "桌面快捷方式");
+                AddCandidate(cands, ShortcutRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "VRGlass 助手.lnk")), "开始菜单快捷方式");
+                AddCandidate(cands, Shortcuts.DefaultInstallDir, "默认安装目录");
+            }
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ExistingInstall c in cands)
+            {
+                if (!seen.Add(c.Root)) continue;
+                if (!IsInstallRoot(c.Root)) continue;
+                c.Version = ReadVersion(c.Root);
+                return c;
+            }
+            return null;
+        }
+
+        static bool IsShippedFusionProfile(string name)
+        {
+            foreach (string s in ShippedFusionProfiles)
+                if (string.Equals(name, s, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        static void CopyIfExists(string src, string dst)
+        {
+            if (!File.Exists(src)) return;
+            string dir = Path.GetDirectoryName(dst);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.Copy(src, dst, true);
+        }
+
+        static void CopyStateFamily(string dir, string relDir, string backupRoot)
+        {
+            if (!Directory.Exists(dir)) return;
+            string dstDir = relDir.Length == 0 ? backupRoot : Path.Combine(backupRoot, relDir);
+            foreach (string f in Directory.GetFiles(dir, "hwrx.desktop.state*", SearchOption.TopDirectoryOnly))
+            {
+                Directory.CreateDirectory(dstDir);
+                File.Copy(f, Path.Combine(dstDir, Path.GetFileName(f)), true);
+            }
+        }
+
+        static void CopyTree(string src, string dst)
+        {
+            if (!Directory.Exists(src)) return;
+            Directory.CreateDirectory(dst);
+            foreach (string d in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+            {
+                string rel = d.Substring(src.Length).TrimStart('\\');
+                Directory.CreateDirectory(Path.Combine(dst, rel));
+            }
+            foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(src.Length).TrimStart('\\');
+                string outPath = Path.Combine(dst, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                File.Copy(f, outPath, true);
+            }
+        }
+
+        // Copies personal settings into a temp folder before the old install is
+        // removed. Throws on failure so we never uninstall without a backup.
+        public static string BackupSettings(string root)
+        {
+            string backup = Path.Combine(Path.GetTempPath(),
+                "hwrx-upgrade-" + Process.GetCurrentProcess().Id + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(backup);
+            try
+            {
+                CopyIfExists(Path.Combine(root, "hwrx.config.json"), Path.Combine(backup, "hwrx.config.json"));
+                CopyStateFamily(root, "", backup);
+                CopyStateFamily(Path.Combine(root, "tools"), "tools", backup);
+                CopyTree(Path.Combine(root, "profiles"), Path.Combine(backup, "profiles"));
+                string fprof = Path.Combine(root, @"tools\fusion\profiles");
+                if (Directory.Exists(fprof))
+                {
+                    string dst = Path.Combine(backup, @"tools\fusion\profiles");
+                    foreach (string f in Directory.GetFiles(fprof, "*.json", SearchOption.TopDirectoryOnly))
+                    {
+                        string name = Path.GetFileName(f);
+                        if (IsShippedFusionProfile(name)) continue;
+                        Directory.CreateDirectory(dst);
+                        File.Copy(f, Path.Combine(dst, name), true);
+                    }
+                }
+            }
+            catch
+            {
+                DeleteDirQuiet(backup);
+                throw;
+            }
+            return backup;
+        }
+
+        public static int RestoreSettings(string backupDir, string target)
+        {
+            if (string.IsNullOrEmpty(backupDir) || !Directory.Exists(backupDir)) return 0;
+            int n = 0;
+            foreach (string f in Directory.GetFiles(backupDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(backupDir.Length).TrimStart('\\');
+                string dest = Path.Combine(target, rel);
+                string dir = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.Copy(f, dest, true);
+                n++;
+            }
+            return n;
+        }
+
+        static bool SignalEvent(string name)
+        {
+            try
+            {
+                using (System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting(name))
+                {
+                    return ev.Set();
+                }
+            }
+            catch { return false; }
+        }
+
+        static bool ProcessBelongsRoot(Process p, string root)
+        {
+            try
+            {
+                string path = p.MainModule.FileName;
+                string prefix = CleanDirPath(root) + "\\";
+                return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return true; }
+        }
+
+        static void StopRuntimeProcesses(StringBuilder err, string root)
+        {
+            try
+            {
+                string[] names = new string[] { "hwrx-watch", "hwrx-desktop", "monado-service", "posehost", "hwrx-panel",
+                    "hwrx-overlay", "hwrx-3dof", "hwrx-fusion", "hwrx-switch", "hwrx-pcmode", "hwrx-light" };
+                List<Process> live = new List<Process>();
+                foreach (string n in names)
+                {
+                    try
+                    {
+                        foreach (Process p in Process.GetProcessesByName(n))
+                        {
+                            if (ProcessBelongsRoot(p, root)) live.Add(p);
+                            else { try { p.Dispose(); } catch { } }
+                        }
+                    }
+                    catch { }
+                }
+                if (live.Count > 0)
+                {
+                    SignalEvent(@"Local\HuaweiXR_DesktopQuit");
+                    SignalEvent(@"Local\HwrxServiceCloseRequest");
+                }
+                foreach (Process p in live)
+                {
+                    try
+                    {
+                        string n = p.ProcessName;
+                        if (string.Equals(n, "monado-service", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "hwrx-desktop", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "hwrx-panel", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow();
+                    }
+                    catch { }
+                }
+                foreach (Process p in live)
+                {
+                    try
+                    {
+                        string n = p.ProcessName;
+                        int grace = (string.Equals(n, "monado-service", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(n, "hwrx-watch", StringComparison.OrdinalIgnoreCase)) ? 6000 : 1800;
+                        int waited = 0;
+                        while (!p.HasExited && waited < grace) { System.Threading.Thread.Sleep(100); waited += 100; }
+                    }
+                    catch { }
+                }
+                foreach (Process p in live)
+                {
+                    try { if (!p.HasExited) p.Kill(); } catch { }
+                }
+                foreach (Process p in live)
+                {
+                    try { if (!p.HasExited) p.WaitForExit(2000); } catch { }
+                    try { p.Dispose(); } catch { }
+                }
+                System.Threading.Thread.Sleep(600);
+            }
+            catch (Exception ex) { err.AppendLine("停止旧运行时进程失败：" + ex.Message); }
+        }
+
+        static RegistryKey OpenHklm(string subKey, bool writable, bool wow32)
+        {
+            RegistryView view = wow32 ? RegistryView.Registry32
+                : (Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Default);
+            RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            return baseKey.OpenSubKey(subKey, writable);
+        }
+
+        static string SteamVrManifest(string root, bool x86)
+        {
+            try
+            {
+                string ep = Path.Combine(root, "env_paths.txt");
+                if (!File.Exists(ep)) return "";
+                foreach (string raw in File.ReadAllLines(ep))
+                {
+                    string line = (raw ?? "").Trim();
+                    if (!line.StartsWith("steamvr=", StringComparison.OrdinalIgnoreCase)) continue;
+                    string dir = line.Substring("steamvr=".Length).Trim().Trim('"');
+                    if (dir.Length == 0) continue;
+                    string m = Path.Combine(dir, x86 ? "steamxr_win32.json" : "steamxr_win64.json");
+                    if (File.Exists(m)) return m;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static bool IsOurManifest(string value, string root)
+        {
+            if (string.IsNullOrEmpty(value) || string.IsNullOrEmpty(root)) return false;
+            string v = value.Trim().Trim('"');
+            string prefix = CleanDirPath(root) + "\\";
+            return v.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static void RestoreActiveRuntime(string root)
+        {
+            try
+            {
+                const string keyPath = @"SOFTWARE\Khronos\OpenXR\1";
+                string manifest = Path.Combine(root, @"runtime\openxr_hwrx.json");
+                string manifest32 = Path.Combine(root, @"runtime\openxr_hwrx_x86.json");
+                string backupFile = Path.Combine(root, "active-runtime-backup.txt");
+                string restore = "";
+                if (File.Exists(backupFile))
+                {
+                    string b = (File.ReadAllText(backupFile) ?? "").Trim().Trim('\0');
+                    if (b.Length > 0 && !SamePath(b, manifest) && !SamePath(b, manifest32) &&
+                        !b.EndsWith("openxr_monado-dev.json", StringComparison.OrdinalIgnoreCase) &&
+                        !b.EndsWith("openxr_hwrx.json", StringComparison.OrdinalIgnoreCase) &&
+                        !b.EndsWith("openxr_hwrx_x86.json", StringComparison.OrdinalIgnoreCase))
+                        restore = b;
+                }
+                if (restore.Length == 0) restore = SteamVrManifest(root, false);
+
+                using (RegistryKey k = OpenHklm(keyPath, true, false))
+                {
+                    if (k != null)
+                    {
+                        string cur = (k.GetValue("ActiveRuntime", "") as string) ?? "";
+                        if (IsOurManifest(cur, root))
+                        {
+                            if (restore.Length > 0) k.SetValue("ActiveRuntime", restore, RegistryValueKind.String);
+                            else k.DeleteValue("ActiveRuntime", false);
+                        }
+                    }
+                }
+                using (RegistryKey k32 = OpenHklm(keyPath, true, true))
+                {
+                    if (k32 != null)
+                    {
+                        string cur32 = (k32.GetValue("ActiveRuntime", "") as string) ?? "";
+                        if (IsOurManifest(cur32, root))
+                        {
+                            string restore32 = SteamVrManifest(root, true);
+                            if (restore32.Length > 0) k32.SetValue("ActiveRuntime", restore32, RegistryValueKind.String);
+                            else k32.DeleteValue("ActiveRuntime", false);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static string RunCapture(string file, string args, int timeoutMs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(file, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    string o = p.StandardOutput.ReadToEnd();
+                    try { p.StandardError.ReadToEnd(); } catch { }
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    return o ?? "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        static void DeleteTaskIfFromRoot(string name, string root)
+        {
+            string xml = RunCapture("schtasks.exe", "/Query /TN " + name + " /XML", 8000);
+            if (string.IsNullOrEmpty(xml)) return;
+            if (xml.IndexOf(root, StringComparison.OrdinalIgnoreCase) < 0) return;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", "/Delete /TN " + name + " /F");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    p.WaitForExit(15000);
+                }
+            }
+            catch { }
+        }
+
+        static void DeleteShortcutIfFromRoot(string lnkPath, string root)
+        {
+            try
+            {
+                string target = ShortcutTarget(lnkPath);
+                if (target.Length == 0) return;
+                string r = root.TrimEnd('\\') + "\\";
+                if (target.StartsWith(r, StringComparison.OrdinalIgnoreCase))
+                    File.Delete(lnkPath);
+            }
+            catch { }
+        }
+
+        static void DeleteInstallRecordFor(string root)
+        {
+            bool remove = false;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegKey, false))
+                {
+                    if (k != null)
+                    {
+                        string d = CleanDirPath(k.GetValue("InstallDir") as string);
+                        if (d.Length == 0 || SamePath(d, root)) remove = true;
+                    }
+                }
+                if (remove) Registry.CurrentUser.DeleteSubKeyTree(RegKey, false);
+            }
+            catch { }
+        }
+
+        public static void WriteInstallRecord(string target, string version)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RegKey))
+                {
+                    if (k == null) return;
+                    k.SetValue("InstallDir", CleanDirPath(target), RegistryValueKind.String);
+                    k.SetValue("Version", version ?? "", RegistryValueKind.String);
+                }
+            }
+            catch { }
+        }
+
+        public static bool DeleteTree(string dir)
+        {
+            for (int attempt = 0; attempt < 25; attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) return true;
+                    foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                        try { File.Delete(f); } catch { }
+                    }
+                    foreach (string d in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(d, FileAttributes.Normal); } catch { }
+                    }
+                    Directory.Delete(dir, true);
+                    if (!Directory.Exists(dir)) return true;
+                }
+                catch { }
+                System.Threading.Thread.Sleep(400);
+            }
+            return !Directory.Exists(dir);
+        }
+
+        public static void DeleteDirQuiet(string dir)
+        {
+            try { if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) DeleteTree(dir); } catch { }
+        }
+
+        // Stops the old copy, restores its system hooks, removes its shortcuts
+        // and deletes the old install tree. Returns "" on success.
+        public static string UninstallExisting(string root)
+        {
+            StringBuilder err = new StringBuilder();
+            string r = CleanDirPath(root);
+            if (r.Length == 0 || !Directory.Exists(r)) return "";
+            try { Directory.SetCurrentDirectory(Path.GetTempPath()); } catch { }
+            StopRuntimeProcesses(err, r);
+            RestoreActiveRuntime(r);
+            DeleteTaskIfFromRoot("HwrxSetOpenXR", r);
+            DeleteTaskIfFromRoot("HwrxStopConflicts", r);
+            try { Setup.RemoveUserPath(Path.Combine(r, "tools")); }
+            catch (Exception ex) { err.AppendLine("移除 PATH 失败：" + ex.Message); }
+            DeleteShortcutIfFromRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "VRGlass 助手.lnk"), r);
+            DeleteShortcutIfFromRoot(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "VRGlass 助手.lnk"), r);
+            DeleteInstallRecordFor(r);
+            if (!DeleteTree(r)) err.AppendLine("删除旧安装目录失败：" + r);
+            return err.ToString();
+        }
+    }
+
     public class InstallerForm : Form
     {
         const string Product = "HWvrglass Runtime";
-        const string Version = "V1.1.1";
+        public const string Version = "V1.1.2";
         const string GitHubUrl = "https://github.com/OnlyLix/Huawei-Vrglass-Runtime";
 
         Panel header;
@@ -505,6 +1064,7 @@ namespace HWvrglassSetup
         Label lblDone;
 
         string installRoot = null;
+        ExistingInstall existingInstall = null;
         EnvInfo env = new EnvInfo();
 
         public InstallerForm()
@@ -693,6 +1253,7 @@ namespace HWvrglassSetup
                 "安装程序会把全部运行文件释放到该目录，并在以下位置创建「VRGlass 助手」快捷方式：\r\n" +
                 "  · 桌面\r\n" +
                 "  · 开始菜单\r\n\r\n" +
+                "如果已安装过旧版本，会先卸载旧版本，保留个人设置（配置、桌面/校准状态、手柄档案）后再安装新版本。\r\n\r\n" +
                 "点击「安装」开始写入文件。";
             note.ForeColor = Color.FromArgb(0x37, 0x41, 0x51);
             p.Controls.Add(note);
@@ -950,15 +1511,49 @@ namespace HWvrglassSetup
                 MessageBox.Show(this, "不能直接安装到盘符根目录，请选择一个文件夹。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            existingInstall = Upgrade.FindExisting(full, true);
+            if (existingInstall != null)
+            {
+                string ver = string.IsNullOrEmpty(existingInstall.Version) ? "旧版本" : existingInstall.Version;
+                DialogResult dr = MessageBox.Show(this,
+                    "检测到已安装的 " + Product + "（" + ver + "）：\r\n  " + existingInstall.Root + "\r\n\r\n" +
+                    "安装前会先卸载旧版本，并保留个人设置：\r\n" +
+                    "  · 配置与桌面/校准状态\r\n" +
+                    "  · 各头显配置档案与自定义手柄档案\r\n\r\n" +
+                    "随后再安装新版本到：\r\n  " + full + "\r\n\r\n是否继续？",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (dr != DialogResult.Yes) { existingInstall = null; return; }
+                if (!string.Equals(existingInstall.Root, full, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        if (Directory.Exists(full) && Directory.GetFileSystemEntries(full).Length > 0)
+                        {
+                            DialogResult dr2 = MessageBox.Show(this,
+                                "新安装位置已存在且不为空：\r\n" + full + "\r\n\r\n是否继续并覆盖其中同名文件？",
+                                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                            if (dr2 != DialogResult.Yes) { existingInstall = null; return; }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                try
+                {
+                    if (Directory.Exists(full) && Directory.GetFileSystemEntries(full).Length > 0)
+                    {
+                        DialogResult dr = MessageBox.Show(this,
+                            "目标文件夹已存在且不为空：\r\n" + full + "\r\n\r\n是否覆盖安装？",
+                            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (dr != DialogResult.Yes) return;
+                    }
+                }
+                catch { }
+            }
             try
             {
-                if (Directory.Exists(full) && Directory.GetFileSystemEntries(full).Length > 0)
-                {
-                    DialogResult dr = MessageBox.Show(this,
-                        "目标文件夹已存在且不为空：\r\n" + full + "\r\n\r\n是否覆盖安装？",
-                        Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (dr != DialogResult.Yes) return;
-                }
                 Directory.CreateDirectory(full);
                 string tf = Path.Combine(full, ".hwrx_write_test");
                 File.WriteAllText(tf, "test");
@@ -989,9 +1584,23 @@ namespace HWvrglassSetup
             pb.Value = 0;
             lblStatus.Text = "正在准备...";
             Application.DoEvents();
+            string backupDir = null;
+            bool upgraded = existingInstall != null;
+            bool keepBackup = false;
             try
             {
                 string target = installRoot;
+                if (existingInstall != null)
+                {
+                    lblStatus.Text = "检测到已安装的旧版本：\r\n" + existingInstall.Root + "\r\n\r\n正在备份个人设置并卸载旧版本...";
+                    Application.DoEvents();
+                    backupDir = Upgrade.BackupSettings(existingInstall.Root);
+                    keepBackup = true;
+                    string uerr = Upgrade.UninstallExisting(existingInstall.Root);
+                    if (uerr.Length > 0)
+                        throw new Exception("卸载旧版本失败：\r\n" + uerr + "\r\n\r\n个人设置备份已保留在：\r\n" + backupDir);
+                    existingInstall = null;
+                }
                 Directory.CreateDirectory(target);
 
                 Assembly asm = Assembly.GetExecutingAssembly();
@@ -1034,6 +1643,17 @@ namespace HWvrglassSetup
                     }
                 }
 
+                // Restore the user's config / state / profiles over the fresh copy.
+                if (backupDir != null)
+                {
+                    lblStatus.Text = "正在恢复个人设置...";
+                    Application.DoEvents();
+                    Upgrade.RestoreSettings(backupDir, target);
+                    Upgrade.DeleteDirQuiet(backupDir);
+                    backupDir = null;
+                    keepBackup = false;
+                }
+
                 // 写入用户确认的组件路径：run_runtime.ps1 读取 assistant_dir.txt 找 Hmd.dll
                 string assistantDir = PathCheck.Normalize(rowTxt[0].Text);
                 string steamDir = PathCheck.Normalize(rowTxt[1].Text);
@@ -1069,10 +1689,12 @@ namespace HWvrglassSetup
                 lblStatus.Text = "正在配置 OpenXR 运行时与卸载程序...";
                 Application.DoEvents();
                 errors += Setup.PostInstall(target);
+                Upgrade.WriteInstallRecord(target, InstallerForm.Version);
 
                 pb.Value = 100;
                 lblDone.Text =
                     "安装位置：\r\n  " + target + "\r\n\r\n" +
+                    (upgraded ? "已先卸载旧版本，并恢复个人设置（配置、桌面/校准状态、手柄档案）。\r\n\r\n" : "") +
                     "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n" +
                     "  · 桌面\r\n  · 开始菜单\r\n\r\n" +
                     "已将本运行时设为系统 OpenXR 运行时；需要卸载时运行安装目录里的 uninstall.exe，\r\n" +
@@ -1084,7 +1706,18 @@ namespace HWvrglassSetup
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "安装失败：\r\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string msg = "安装失败：\r\n" + ex.Message;
+                if (backupDir != null)
+                {
+                    if (keepBackup)
+                        msg += "\r\n\r\n个人设置备份已保留在：\r\n" + backupDir;
+                    else
+                    {
+                        Upgrade.DeleteDirQuiet(backupDir);
+                        backupDir = null;
+                    }
+                }
+                MessageBox.Show(this, msg, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 SetStep(2);
             }
         }
@@ -1195,6 +1828,15 @@ namespace HWvrglassSetup
                     if (changed) k.SetValue("Path", string.Join(";", keep.ToArray()), RegistryValueKind.ExpandString);
                 }
             }
+            string penv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            List<string> pkeep = new List<string>();
+            bool pchanged = false;
+            foreach (string x in penv.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (SamePath(x, dir)) { pchanged = true; continue; }
+                pkeep.Add(x);
+            }
+            if (pchanged) Environment.SetEnvironmentVariable("PATH", string.Join(";", pkeep.ToArray()));
             BroadcastEnv();
         }
 
@@ -1277,9 +1919,23 @@ namespace HWvrglassSetup
                 EnvInfo env = new EnvInfo();
                 List<CheckResult> res = EnvCheck.Run(env);
                 foreach (CheckResult r in res) if (!r.Ok) return 2;
+                string backupDir = null;
+                bool keepBackup = false;
                 try
                 {
                     string target = Path.GetFullPath(args[1]);
+                    ExistingInstall existing = Upgrade.FindExisting(target, system);
+                    if (existing != null)
+                    {
+                        backupDir = Upgrade.BackupSettings(existing.Root);
+                        keepBackup = true;
+                        string uerr = Upgrade.UninstallExisting(existing.Root);
+                        if (uerr.Length > 0)
+                        {
+                            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-error.txt"), "卸载旧版本失败：\r\n" + uerr + "\r\n\r\n个人设置备份已保留在：\r\n" + backupDir); } catch { }
+                            return 5;
+                        }
+                    }
                     Directory.CreateDirectory(target);
                     Assembly asm = Assembly.GetExecutingAssembly();
                     using (Stream s = asm.GetManifestResourceStream("HWvrglass.payload.zip"))
@@ -1291,7 +1947,11 @@ namespace HWvrglassSetup
                             string name = e.FullName.Replace('\\', '/');
                             if (name.Length == 0) continue;
                             string dest = Path.GetFullPath(Path.Combine(target, name.Replace('/', '\\')));
-                            if (!dest.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) return 3;
+                            if (!dest.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (backupDir != null) { Upgrade.DeleteDirQuiet(backupDir); backupDir = null; }
+                                return 3;
+                            }
                             if (name.EndsWith("/")) Directory.CreateDirectory(dest);
                             else
                             {
@@ -1299,6 +1959,13 @@ namespace HWvrglassSetup
                                 using (Stream src = e.Open()) using (FileStream fs = File.Create(dest)) src.CopyTo(fs);
                             }
                         }
+                    }
+                    if (backupDir != null)
+                    {
+                        Upgrade.RestoreSettings(backupDir, target);
+                        Upgrade.DeleteDirQuiet(backupDir);
+                        backupDir = null;
+                        keepBackup = false;
                     }
                     string assistantExe = WriteEnvFiles(target, env);
                     if (shortcuts)
@@ -1318,12 +1985,24 @@ namespace HWvrglassSetup
                         string perr = Setup.PostInstall(target);
                         if (perr.Length > 0)
                             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-postinstall.txt"), perr); } catch { }
+                        Upgrade.WriteInstallRecord(target, InstallerForm.Version);
                     }
                     return 0;
                 }
                 catch (Exception ex)
                 {
-                    try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-error.txt"), ex.ToString()); } catch { }
+                    string errText = ex.ToString();
+                    if (backupDir != null)
+                    {
+                        if (keepBackup)
+                            errText += "\r\n\r\n个人设置备份已保留在：\r\n" + backupDir;
+                        else
+                        {
+                            Upgrade.DeleteDirQuiet(backupDir);
+                            backupDir = null;
+                        }
+                    }
+                    try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "hwrx-setup-error.txt"), errText); } catch { }
                     return 4;
                 }
             }
