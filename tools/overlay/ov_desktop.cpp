@@ -1022,45 +1022,27 @@ struct DesktopRun
 	uint32_t gen_seen = 0;
 	long long last_ns = 0;
 
+	/* Spatial-fixed + follow_center: the desktop centre stays in the room while
+	 * the screen turns to face the headset (billboard, no roll). */
+	bool center_ok = false;
+	float center[3] = {0, 0, 0};
+	bool eff_billboard = false;
+	float eff_yaw = 0;
+	float eff_pitch = 0;
+	float eff_anchor[3] = {0, 0, 0};
+
 	void
-	follow(const hwrx_shm_pose &head, float dt)
+	reset_anchor_state(void)
 	{
-		float ty = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
-		float tp = ov_pitch_of(head.qx, head.qy, head.qz, head.qw) * cfg.pitch_follow;
-		if (!have_anchor || !cfg.follow) {
-			cur_yaw = ty;
-			cur_pitch = tp;
-			have_anchor = true;
-			return;
-		}
-		float dz = cfg.deadzone * (float)M_PI / 180.0f;
-		float hold = cfg.hold * (float)M_PI / 180.0f;
-		float maxs = cfg.max_speed * (float)M_PI / 180.0f;
-		float ey = ov_wrap_pi(ty - cur_yaw);
-		float ep = tp - cur_pitch;
-		if (fabsf(ey) < hold && fabsf(ep) < hold) {
-			return;
-		}
-		if (fabsf(ey) < dz && fabsf(ep) < dz) {
-			return;
-		}
-		float k = dt / (cfg.tau > 0.05f ? cfg.tau : 0.05f);
-		if (k > 1.0f) {
-			k = 1.0f;
-		}
-		float sy = ey * k;
-		float sp = ep * k;
-		float lim = maxs * dt;
-		if (lim > 0.0f) {
-			if (sy > lim) sy = lim;
-			if (sy < -lim) sy = -lim;
-			if (sp > lim) sp = lim;
-			if (sp < -lim) sp = -lim;
-		}
-		cur_yaw = ov_wrap_pi(cur_yaw + sy);
-		cur_pitch += sp;
+		have_anchor = false;
+		glide = false;
+		center_ok = false;
+		eff_billboard = false;
 	}
 
+	/* 观影模式 (放在眼前): a plain head-locked 2D screen at cfg.distance,
+	 * adjustable in distance, size (cfg.width) and curvature.  It always
+	 * follows both head yaw and pitch; there is no separate view-lock switch. */
 	void
 	update_anchor(const hwrx_shm_pose &head, bool head_valid, float dt, long long now, uint32_t gen)
 	{
@@ -1071,17 +1053,21 @@ struct DesktopRun
 			return;
 		}
 		float ty = ov_yaw_of(head.qx, head.qy, head.qz, head.qw);
+		float tp = ov_pitch_of(head.qx, head.qy, head.qz, head.qw);
+		if (!cfg.fixed) {
+			anchor[0] = head.px;
+			anchor[1] = head.py + DESK_LIFT_Y;
+			anchor[2] = head.pz;
+			cur_yaw = ty;
+			cur_pitch = tp;
+			have_anchor = true;
+			glide = false;
+			return;
+		}
 		/* Fixed desktop: stay level straight ahead at eye height (pitch 0).
 		 * Recenter only re-pins the yaw; the head's pitch at that moment must
 		 * not tilt the screen up/down out of view ("screen in front of eyes"). */
 		float tp_anchor = 0.0f;
-		if (!cfg.fixed) {
-			anchor[0] = head.px;
-			anchor[1] = head.py;
-			anchor[2] = head.pz;
-			follow(head, dt);
-			return;
-		}
 		if (!gen_valid) {
 			gen_valid = true;
 			gen_seen = gen;
@@ -1089,6 +1075,7 @@ struct DesktopRun
 			gen_seen = gen;
 			glide = true;
 			glide_t0 = now;
+			center_ok = false;
 			ov_log("desktop: recenter -> desktop back to level front");
 		}
 		if (!have_anchor) {
@@ -1098,12 +1085,14 @@ struct DesktopRun
 			cur_yaw = ty;
 			cur_pitch = tp_anchor;
 			have_anchor = true;
+			center_ok = false;
+			glide = false;
 			ov_log("desktop: anchor fixed at (%.2f %.2f %.2f) yaw %.1f pitch %.1f", (double)anchor[0],
 			       (double)anchor[1], (double)anchor[2], (double)(ty * 57.2957795f),
 			       (double)(tp_anchor * 57.2957795f));
 			return;
 		}
-		if (!glide || !head_valid) {
+		if (!glide) {
 			return;
 		}
 		float k = 1.0f - expf(-dt / GLIDE_TAU);
@@ -1131,10 +1120,110 @@ struct DesktopRun
 			cur_yaw = ty;
 			cur_pitch = tp_anchor;
 			glide = false;
+			center_ok = false;
 			ov_log("desktop: recentered and fixed at (%.2f %.2f %.2f) yaw %.1f pitch %.1f", (double)anchor[0],
 			       (double)anchor[1], (double)anchor[2], (double)(ty * 57.2957795f),
 			       (double)(tp_anchor * 57.2957795f));
 		}
+	}
+
+	void
+	compute_geometry(const hwrx_shm_pose &head,
+	                 bool head_valid,
+	                 bool pose_6dof,
+	                 float aspect,
+	                 ov_layer_geom *g)
+	{
+		ov_desktop_cfg gc = cfg;
+		/* 固定在空间 (including follow-center) is always a flat screen:
+		 * curvature is only available in 放在眼前 mode. */
+		if (gc.fixed) {
+			gc.curvature = 0.0f;
+		}
+		bool center_mode = gc.fixed && gc.follow_center && pose_6dof && head_valid && have_anchor && !glide;
+		eff_billboard = center_mode;
+		if (center_mode) {
+			if (!center_ok) {
+				ov_layer_geom base;
+				ov_desktop_geom(anchor, cur_yaw, cur_pitch, &gc, aspect, &base);
+				if (!base.cylinder) {
+					center[0] = base.px;
+					center[1] = base.py;
+					center[2] = base.pz;
+				} else {
+					float fx, fy, fz;
+					ov_quat_rotate(base.qx, base.qy, base.qz, base.qw, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
+					center[0] = base.px + fx * base.radius;
+					center[1] = base.py;
+					center[2] = base.pz + fz * base.radius;
+				}
+				center_ok = true;
+				ov_log("desktop: follow_center latched at centre (%.2f %.2f %.2f)", (double)center[0],
+				       (double)center[1], (double)center[2]);
+			}
+			/* Screen centre stays at `center`; its facing turns toward the head
+			 * position.  Ground-up basis (yaw+pitch, no roll) so walking a circle
+			 * around the screen always shows a complete, upright desktop. */
+			float dx = center[0] - head.px;
+			float dy = center[1] - head.py;
+			float dz = center[2] - head.pz;
+			float len = sqrtf(dx * dx + dy * dy + dz * dz);
+			float hy = sqrtf(dx * dx + dz * dz);
+			float yaw_look = cur_yaw;
+			float pitch_look = 0.0f;
+			if (len > 0.05f) {
+				if (hy > 0.01f) {
+					yaw_look = atan2f(-dx, -dz);
+				}
+				pitch_look = asinf(dy / len);
+			}
+			float theta = gc.curvature * (float)M_PI / 180.0f;
+			if (theta < 0.02f) {
+				ov_desktop_geom_at_center(center, yaw_look, pitch_look, &gc, aspect, g);
+				eff_yaw = yaw_look;
+				eff_pitch = pitch_look;
+			} else {
+				/* Cylinder is always upright: only its yaw turns toward the head. */
+				ov_desktop_geom_at_center(center, yaw_look, 0.0f, &gc, aspect, g);
+				eff_yaw = yaw_look;
+				eff_pitch = 0.0f;
+			}
+			float fwd[3];
+			ov_quat_rotate(g->qx, g->qy, g->qz, g->qw, 0.0f, 0.0f, -1.0f, &fwd[0], &fwd[1], &fwd[2]);
+			float y_off = (gc.height_pct - 50.0f) / 50.0f * 0.5f;
+			if (!g->cylinder) {
+				eff_anchor[0] = center[0] - fwd[0] * gc.distance;
+				eff_anchor[1] = center[1] - fwd[1] * gc.distance - y_off;
+				eff_anchor[2] = center[2] - fwd[2] * gc.distance;
+			} else {
+				eff_anchor[0] = g->px;
+				eff_anchor[1] = g->py - y_off;
+				eff_anchor[2] = g->pz;
+			}
+			return;
+		}
+		ov_desktop_geom(anchor, cur_yaw, cur_pitch, &gc, aspect, g);
+		eff_anchor[0] = anchor[0];
+		eff_anchor[1] = anchor[1];
+		eff_anchor[2] = anchor[2];
+		eff_yaw = cur_yaw;
+		eff_pitch = cur_pitch;
+	}
+
+	void
+	compute_flat_fallback(float aspect, ov_layer_geom *out)
+	{
+		ov_desktop_cfg flat = cfg;
+		flat.curvature = 0.0f;
+		if (flat.fixed) {
+			flat.follow_center = 0;
+		}
+		if (eff_billboard) {
+			ov_desktop_geom_at_center(center, eff_yaw, eff_pitch, &flat, aspect, out);
+		} else {
+			ov_desktop_geom(eff_anchor, eff_yaw, eff_pitch, &flat, aspect, out);
+		}
+		out->cylinder = false;
 	}
 };
 
@@ -1147,11 +1236,11 @@ publish_anchor(struct hwrx_shm_ctrl *ctrl, const DesktopRun &d, float tex_aspect
 	InterlockedIncrement((volatile LONG *)&ctrl->anchor_seq);
 	MemoryBarrier();
 	ctrl->anchor_valid = d.have_anchor ? 1u : 0u;
-	ctrl->anchor_px = d.anchor[0];
-	ctrl->anchor_py = d.anchor[1];
-	ctrl->anchor_pz = d.anchor[2];
-	ctrl->anchor_yaw = d.cur_yaw;
-	ctrl->anchor_pitch = d.cur_pitch;
+	ctrl->anchor_px = d.eff_anchor[0];
+	ctrl->anchor_py = d.eff_anchor[1];
+	ctrl->anchor_pz = d.eff_anchor[2];
+	ctrl->anchor_yaw = d.eff_yaw;
+	ctrl->anchor_pitch = d.eff_pitch;
 	ctrl->anchor_glide = d.glide ? 1.0f : 0.0f;
 	ctrl->anchor_tex_aspect = tex_aspect;
 	MemoryBarrier();
@@ -1167,12 +1256,21 @@ poll_cfg(DesktopRun *d, long long *last_poll_ms)
 	ov_desktop_cfg next = d->cfg;
 	ov_desktop_cfg_load(&next);
 	if (!d->have_cfg || memcmp(&next, &d->cfg, sizeof(next)) != 0) {
+		bool had_cfg = d->have_cfg;
+		bool fixed_changed = had_cfg && next.fixed != d->cfg.fixed;
+		bool fc_changed = had_cfg && next.follow_center != d->cfg.follow_center;
 		d->cfg = next;
 		d->have_cfg = true;
-		ov_log("desktop: cfg on=%d auto=%d d=%.2f w=%.2f curv=%.0f op=%.2f follow=%d fixed=%d height=%.0f monitor='%s' monitor_id='%s'",
+		if (fixed_changed) {
+			d->reset_anchor_state();
+		} else if (fc_changed) {
+			d->center_ok = false;
+		}
+		ov_log("desktop: cfg on=%d auto=%d d=%.2f w=%.2f curv=%.0f op=%.2f follow=%d fixed=%d follow_center=%d height=%.0f monitor='%s' monitor_id='%s'",
 		       d->cfg.on, d->cfg.auto_show, (double)d->cfg.distance, (double)d->cfg.width,
-		       (double)d->cfg.curvature, (double)d->cfg.opacity, d->cfg.follow, d->cfg.fixed,
-		       (double)d->cfg.height_pct, d->cfg.monitor, d->cfg.monitor_id);
+		       (double)(d->cfg.fixed ? 0.0f : d->cfg.curvature), (double)d->cfg.opacity,
+		       d->cfg.follow, d->cfg.fixed, d->cfg.follow_center, (double)d->cfg.height_pct, d->cfg.monitor,
+		       d->cfg.monitor_id);
 	}
 }
 
@@ -1347,6 +1445,9 @@ ov_run_desktop(OvXr *x)
 		}
 
 		d->update_anchor(head, head_valid, dt, now, st.recenter_gen);
+		ov_layer_geom g;
+		bool pose_6dof = st_ok && st.pose_6dof != 0;
+		d->compute_geometry(head, head_valid, pose_6dof, (float)tex_h / (float)tex_w, &g);
 		publish_anchor(ctrl, *d, (float)tex_h / (float)tex_w);
 
 		bool calib_on = st_ok && st.calib_active != 0;
@@ -1382,8 +1483,6 @@ ov_run_desktop(OvXr *x)
 		XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
 		xrReleaseSwapchainImage(sc, &ri);
 
-		ov_layer_geom g;
-		ov_desktop_geom(d->anchor, d->cur_yaw, d->cur_pitch, &d->cfg, (float)tex_h / (float)tex_w, &g);
 		/* The anchor lives in shm (compositor) coordinates; quad layers are
 		 * STAGE-space. Move the placed screen by the measured origin delta. */
 		struct OvStageFix fix;
@@ -1425,12 +1524,7 @@ ov_run_desktop(OvXr *x)
 		} else if (!warned_cyl) {
 			warned_cyl = true;
 			ov_log("desktop: curvature=%.0f but cylinder layer extension is unavailable, showing flat", (double)d->cfg.curvature);
-			g.cylinder = false;
-			ov_desktop_geom(d->anchor, d->cur_yaw, d->cur_pitch, &d->cfg, (float)tex_h / (float)tex_w, &g);
-			/* Force flat geometry regardless of curvature. */
-			ov_desktop_cfg flat = d->cfg;
-			flat.curvature = 0;
-			ov_desktop_geom(d->anchor, d->cur_yaw, d->cur_pitch, &flat, (float)tex_h / (float)tex_w, &g);
+			d->compute_flat_fallback((float)tex_h / (float)tex_w, &g);
 			memset(&q_layer, 0, sizeof(q_layer));
 			q_layer.type = XR_TYPE_COMPOSITION_LAYER_QUAD;
 			q_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;

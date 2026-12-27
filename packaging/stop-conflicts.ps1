@@ -11,6 +11,24 @@ function Write-Log([string]$m) {
         Add-Content -LiteralPath $log -Value $line -Encoding UTF8
     } catch { }
 }
+
+# The control centre also uses this already-registered elevated task to run
+# the "Light Glasses" USB reconnect helper: clicking the button drops a marker
+# next to this script, then runs HwrxStopConflicts. Handle that request first.
+$req = Join-Path $PSScriptRoot 'cycle-glasses.req'
+if (Test-Path -LiteralPath $req) {
+    Remove-Item -LiteralPath $req -Force -ErrorAction SilentlyContinue
+    $cycle = Join-Path $PSScriptRoot 'light_panel.ps1'
+    Write-Log 'cycle-glasses request'
+    if (Test-Path -LiteralPath $cycle) {
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        & $ps -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $cycle
+        Write-Log ('cycle-glasses exit=' + $LASTEXITCODE)
+    } else {
+        Write-Log 'cycle-glasses helper missing'
+    }
+    exit 0
+}
 $names = @('HwPCVRAssistant', 'vrserver', 'vrmonitor', 'vrcompositor', 'vrdashboard', 'vrwebhelper')
 Write-Log 'requested'
 # Ask nicely first so the assistant can release the display panel cleanly.

@@ -43,6 +43,13 @@ target_link_libraries(
 		aux_render_cache
 	)
 
+# hwrx_ctrl.c publishes the live 6DoF-kit presence (huawei_kit_connected) into
+# the overlay state block; make the static-library dependency explicit so the
+# linker always resolves it regardless of archive order.
+if(TARGET drv_huawei)
+	target_link_libraries(comp_main PRIVATE drv_huawei)
+endif()
+
 if(XRT_HAVE_XCB)
 	target_sources(comp_main PRIVATE comp_window_xcb.c)
 	target_include_directories(comp_main SYSTEM PRIVATE ${XCB_INCLUDE_DIRS})

@@ -19,6 +19,7 @@
 - **Runtime takeover and restore**: snapshots the original 64/32-bit OpenXR ActiveRuntime on launch and restores it on clean exit, forced kill or crash; adds a 32-bit x86 runtime (`runtime\x86\openxr_monado.dll`) with a full 32-bit session/swapchain test.
 - **Control center and overlay**: proportional window scaling with sharp text and aligned mouse hit-testing; rounded blue `−` / `+` stepper buttons in the control center and the in-VR menu; Windows system cursor composited into the mirrored desktop.
 - **Config and stability**: config mapping now uses pure PowerShell (no Python dependency); concurrent state-file reads/writes fixed so rapid screen switching no longer intermittently fails to save.
+- **Panel wake-up and settings cleanup**: reworked "wake glasses" (stop runtime → `setPCMode` → PID_107E vendor HID PC-mode report + display mode 90→70→90 re-initialization), and keep the display awake while the runtime is active; removed 12 no-consumer settings and legacy config keys, leaving 58 editable settings.
 
 > **Unofficial notice**
 > This is an open-source project developed by individuals / the community. It is not affiliated with, sponsored by, authorized by, or endorsed by Huawei or its affiliates.
@@ -102,7 +103,7 @@ Core capabilities:
   3. `tools/fusion/profiles/*.json` device profiles (auto-matched by source; CF20 profiles can be switched with “Next Profile” in the control center; includes button mapping, axis / deadzone, IMU axes, left/right role, and default fixed offsets). CF20 BLE addresses are cached for direct reconnection.
 
 > **Limitation**
-> Panel wake-up (`hwrx-light` / `hwrx-pcmode`) may occasionally fail; reconnect the official assistant and retry.
+> Panel wake-up re-initializes the panel via display mode `90→70→90` plus vendor HID control reports; if the panel is locked deeper or VBUS was physically cut, unplug the headset USB-C for about 10 seconds and reconnect (or reconnect the official assistant).
 
 ### Reference Spaces, Floor, and Calibration
 
@@ -124,7 +125,7 @@ Core capabilities:
 
 - Control center / settings panel (`hwrx-panel`): IPD, height, input, desktop, preview window, and other settings.
 - The compositor output window does not appear on the taskbar by default (tool window, not in Alt+Tab); only the control center remains on the taskbar. If needed, enable “Show output window in taskbar” under Developer Options on the Desktop page; restart the runtime after saving.
-- Desktop mirror window (`hwrx-desktop`): three modes — in front of you / fixed at a position in space / move to front (developer mode); after switching modes, settings of other modes become dimmed and read-only. Desktop texture supersampling `desktop.ss` defaults to 2.0 (1.0–2.5, step 0.5).
+- Desktop mirror window (`hwrx-desktop` / overlay): two modes — in front of you (2D viewing screen with distance, height, size, and curvature) / fixed in space (distance and size; curvature is disabled and forced flat; “Follow center” is available only in 6DoF and is automatically disabled and greyed out in 3DoF, keeping the screen position fixed in space while facing the headset gaze direction). Changing curvature keeps the screen center anchored. The texture uses the selected monitor's native resolution and aspect ratio, composites the Windows system cursor in VR, supports cycle-switching non-headset monitors in the VR menu and persists a stable PnP monitor ID, and retries DXGI every 3 seconds after a GDI fallback.
 - Built-in compositor desktop preview window (`preview.*`): shows a cropped view of the application's right-eye projection texture inside VR; only available while a VR session is running, with runtime toggle and reset; the game desktop window can shrink to the top-right corner (`window.shrink_game`).
 - OpenXR API Layer manager: the control center's “Layers” page lists explicit / implicit layers with pre-checks, global enable/disable, and per-application add / switch / delete rules; per-app disabling of implicit layers writes the layer manifest's `disable_environment` variable; duplicate-name x64 / x86 layers toggle together and 32-bit x86 layers are marked incompatible and refused (verified with VectorXR 0.21.0 and OFXR Bridge 0.5.0); HKLM implicit-layer operations request administrator privileges automatically; `hwrx-layer.exe` supports `--rules` and `--run` injection, all off by default. Changes take effect on the next application session.
 - All-in-one overlay (`hwrx-overlay`): main menu / desktop / calibration space.
@@ -134,7 +135,7 @@ Core capabilities:
 - Root-level `OpenXR.exe` direct launcher: opens the control center showing “正在启动” (starting) → closes the official assistant / SteamVR → shows “启动成功” (started) → starts the runtime and detects the glasses; if the official assistant is already open it shows “官方助手已打开，请关闭” and waits for it to close. The top-right X cleans up the runtime and closes the window only; the OpenVR button opens the official assistant after cleanup.
 - Control center save button is mutually exclusive by setting type: “保存” for immediate settings only, “保存并重启运行时” when any restart-required setting changed; “撤销” is preserved.
 - One-click switcher `hwrx-switch`: switches back and forth between the official assistant and the OpenXR runtime.
-- Utility tools: `hwrx-light` (wake panel), `hwrx-pcmode` (switch back to PC mode), `hwrx-display-reset.ps1` (recover display output after panel issues).
+- Utility tools: `hwrx-light` (wake panel: vendor HID PC-mode report + display mode 90→70→90 re-initialization), `hwrx-pcmode` (invokes `Hmd.dll` `setPCMode`), `hwrx-display-reset.ps1` (recover display output after panel issues).
 
 ### Advertised OpenXR Extensions (24, all can be enabled)
 
@@ -175,7 +176,7 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 
 | Area | Scope and Result |
 | --- | --- |
-| Control center settings | Simulated standard-user environment (dev environment masked); developer mode enabled and all 70 editable settings modified and saved across 10 rounds: 700 persistence checks passed, undo (immediate / restart), developer toggle, and relaunch passed; 0 errors / 0 warnings |
+| Control center settings | Simulated standard-user environment (dev environment masked); all editable settings modified and saved across 10 rounds before cleanup (70 settings / 700 persistence checks passed; after removing 12 no-consumer settings, the remaining 58 settings match the 47 environment-variable mappings); undo (immediate / restart), developer toggle, and relaunch passed; 0 errors / 0 warnings |
 | Runtime switch flow | 10 consecutive rounds on the real install directory: desktop shortcut starts official assistant + sidebar → sidebar switches to OpenXR → X close and cleanup → open official assistant again → switch to OpenXR again → OpenVR button returns to official assistant → close official assistant; 10/10 passed with no leftover processes |
 | `OpenXR.exe` direct launch | With the official assistant open, stays at “官方助手已打开，请关闭”; after closing it, continues to start the runtime and detect glasses; passed |
 | 6DoF controller calibration | On-device left / right sampling, save, reload after restart, and restore default; passed |
@@ -196,7 +197,7 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 - Do not advertise unimplemented extensions: hand tracking, eye tracking, plane detection, spatial anchors, FFR, space warp, advanced capabilities beyond D3D12 imported swapchains, etc. CTS skips these automatically and applications correctly know they are unsupported.
 - No refresh-rate switching: only 90 Hz is advertised, avoiding black screens / DXGI recreation / exclusive-fullscreen failures caused by display mode changes.
 - No FFR, multi-display, or screen capture/recording: keeps the passthrough path simple and low-overhead.
-- Application render resolution follows the official recommended value (1600×1600 per eye) with no extra supersampling for applications; only the desktop mirror texture uses separate `desktop.ss` supersampling (default 2.0).
+- Application render resolution follows the official recommended value (1600×1600 per eye) with no extra supersampling for applications; the desktop mirror texture captures at the selected monitor's native resolution.
 
 ### Key Compatibility Fixes (Examples)
 
@@ -224,7 +225,7 @@ flowchart LR
 
 - **Device side**: `posehost.exe` gets headset pose, velocity, and optical parameters through the official `Hmd.dll` installed on the user's machine and writes them to shared memory; when the 6DoF kit is absent, `hwrx-3dof.exe` publishes 3DoF poses; external CF20 / XInput controllers are unified into shared memory v3 by `hwrx-fusion.exe`.
 - **Runtime side**: `monado-service.exe` (Monado 25.1.0 + `huawei` driver + compositor changes) reads shared memory, provides sessions, swapchains, and input to OpenXR applications, and outputs directly to the headset panel in exclusive fullscreen.
-- **UI and tools side**: `hwrx-panel` is the settings entry point; `hwrx-overlay` provides the in-VR menu / desktop / calibration; `hwrx-desktop`, `hwrx-switch`, `hwrx-light`, and `hwrx-pcmode` are standalone helper tools; configuration is mapped uniformly from `hwrx.config.json` to environment variables by `tools/hwrx_config.py`.
+- **UI and tools side**: `hwrx-panel` is the settings entry point; `hwrx-overlay` provides the in-VR menu / desktop / calibration; `hwrx-desktop`, `hwrx-switch`, `hwrx-light`, and `hwrx-pcmode` are standalone helper tools; configuration is mapped uniformly from `hwrx.config.json` to environment variables by `run_runtime.ps1` + `envmap.txt` (pure PowerShell; `tools/hwrx_config.py` is a developer helper).
 
 ---
 
@@ -305,7 +306,7 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 
 ### Configuration
 
-- Runtime configuration lives in `hwrx.config.json` at the release root and is mapped to environment variables by `tools/hwrx_config.py`; changes take effect after restarting the runtime (some `desktop.*` keys are flattened to `hwrx.desktop.state` on save and hot-reloaded by the desktop window within 0.5 s).
+- Runtime configuration lives in `hwrx.config.json` at the release root and is mapped to environment variables by `run_runtime.ps1` + `envmap.txt` (pure PowerShell; `tools/hwrx_config.py` is a developer helper); changes take effect after restarting the runtime (some `desktop.*` keys are flattened to `hwrx.desktop.state` on save and hot-reloaded by the desktop window within 0.5 s).
 - See [Configuration](#configuration) for details.
 
 ### Running
@@ -342,7 +343,7 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 
 ## Configuration
 
-Config file: `hwrx.config.json` at the release root (`version: 2`). All keys are mapped to environment variables by `tools/hwrx_config.py`; **environment variables already set in the shell take precedence**, and `tools/hwrx_config.py --force` makes the config file take precedence. A value of `null` means the variable is not set and Monado or the driver uses its internal default.
+Config file: `hwrx.config.json` at the release root (`version: 2`). At runtime start, `run_runtime.ps1` maps it to environment variables via `envmap.txt` in pure PowerShell; **environment variables already set in the shell take precedence**, and `tools/hwrx_config.py --force` makes the config file take precedence (developer helper). A value of `null` means the variable is not set and Monado or the driver uses its internal default.
 
 ### `compositor` (Compositor / Runtime)
 
@@ -360,7 +361,6 @@ Config file: `hwrx.config.json` at the release root (`version: 2`). All keys are
 | `compute` | boolean | `false` | Use compute shader path |
 | `null_compositor` | boolean | `false` | Null compositor (debug) |
 | `log` | string | `"info"` | Compositor log level |
-| `print_modes` | boolean | `false` | Print display mode list at startup |
 | `window_taskbar` | boolean | `false` | Whether the compositor output window appears on the taskbar / in Alt+Tab (control center: “Show output window in taskbar”; restart required) |
 | `window_peek` | string \| null | `null` | Monado's own desktop peek window (`both` / `left` / `right`); see `preview.*` for this project's preview window |
 | `output_mode` | string | `"direct"` | Output mode: `direct` (exclusive passthrough to headset) / `extended` (headset as an extended-display window) |
@@ -372,9 +372,6 @@ Config file: `hwrx.config.json` at the release root (`version: 2`). All keys are
 | `viewport_scale_percent` | integer | `100` | Viewport scale percentage reported to applications |
 | `ipd_mm` | number | `65` | IPD (mm) |
 | `origin_offset_x` / `origin_offset_y` / `origin_offset_z` | number \| null | `null` | Tracking origin offset |
-| `predict` | boolean | `true` | Pose prediction toggle |
-| `predict_gain` | number | `1.0` | Prediction gain |
-| `predict_extra_ms` | number | `0` | Extra prediction time (ms) |
 | `distortion_off` | boolean | `false` | Disable distortion correction |
 | `dist_gain` | number | `1.0` | Distortion gain |
 | `dist_edge` | number \| null | `null` | Edge distortion parameter |
@@ -390,7 +387,6 @@ Config file: `hwrx.config.json` at the release root (`version: 2`). All keys are
 | --- | --- | --- | --- |
 | `disable` | boolean | `false` | Disable the huawei driver |
 | `log` | string | `"info"` | Driver log level |
-| `autorecenter` | boolean | `true` | Auto recenter |
 | `vendor_frame` | boolean | `true` | Use vendor frame data |
 | `origin_from_vendor` | boolean | `true` | Take origin from vendor data |
 | `seated_app_mode` | string | `"auto"` | Seated application compatibility mode (`auto`, etc.) |
@@ -401,17 +397,9 @@ Config file: `hwrx.config.json` at the release root (`version: 2`). All keys are
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `hands` | boolean | `true` | Show hand models |
 | `stick_deadzone_center` | number \| null | `null` | Thumbstick center deadzone |
 | `stick_deadzone_outer` | number \| null | `null` | Thumbstick outer deadzone |
 | `trigger_threshold` | integer | `2` | Effective trigger level (which of the 5 levels counts as pressed) |
-| `ray_start` | number | `0.04` | Ray start |
-| `ray_len` | number | `1.6` | Ray length |
-| `ray_width` | number | `0.014` | Ray width |
-| `ray_clip` | boolean | `true` | Ray clipping |
-| `hit_z` | number | `-1.2` | Hit plane Z |
-| `cursor` | boolean | `true` | Show cursor |
-| `cursor_size` | number | `0.05` | Cursor size |
 | `aim_q` | string \| null | `null` | Aim orientation override |
 
 ### `play_area` (Play Area / STAGE Boundary)
@@ -433,31 +421,17 @@ On save, these keys are flattened to `hwrx.desktop.state`; the desktop window ho
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | Enable the desktop mirror window |
-| `auto` | boolean | `true` | Auto start |
-| `mode` | string | `"放在眼前"` | Desktop window mode (in front of you / fixed position / move to front in developer mode) |
-| `compositor` | boolean | `false` | Draw the desktop in the compositor (off by default to keep the original 1:1 window) |
-| `distance_m` | number | `1.3` | Distance (m) |
-| `width_m` | number | `1.8` | Width (m) |
-| `curvature_deg` | number | `0` | Curvature (degrees) |
-| `opacity` | number | `1.0` | Opacity |
-| `follow` | boolean | `true` | Follow head |
-| `deadzone_deg` | number | `6` | Follow deadzone (degrees) |
-| `hold_deg` | number | `2` | Hold angle (degrees) |
-| `tau_s` | number | `1.0` | Follow time constant (s) |
-| `max_speed_deg` | number | `100` | Max follow angular speed (degrees/s) |
-| `pitch_follow` | number | `0.6` | Pitch follow factor |
-| `brightness` | number | `50` | Brightness |
-| `distance_pct` | number | `50` | Distance level percentage |
-| `height_pct` | number | `50` | Height level percentage |
-| `render_opt` | boolean | `true` | Render optimization |
-| `lock_view` | boolean | `false` | Lock view |
-| `multiscreen` | boolean | `false` | Multi-screen mode |
-| `rot_left` / `rot_right` | string | `"90 逆"` / `"90 顺"` | Left / right screen rotation |
-| `pixel1to1` | boolean | `false` | 1:1 pixel display |
-| `distort` | boolean | `true` | Distortion correction |
-| `enlarge` | number | `1.6` | Magnification |
-| `ss` | number | `2.0` | Desktop mirror texture supersampling (1.0–2.5, step 0.5; default 2.0 since V1.1.0, was 2.5 in V1.0) |
-| `free` | boolean | `true` | Free placement |
+| `auto` | boolean | `true` | Show only when no VR application is running: `true` shows the desktop only without an application and hides it when an app starts; `false` always overlays |
+| `monitor_id` | string | auto | Stable PnP device ID of the selected monitor (preferred); written atomically together with `monitor` by the VR “Switch screen” menu |
+| `monitor` | string | auto | Legacy display number (e.g. `\\.\DISPLAY2`); fallback only when `monitor_id` cannot be matched |
+| `mode` | string | `"放在眼前"` | Mode: in front of you / fixed in space (developer options additionally expose the “move to front” debug option) |
+| `distance_pct` | number | `50` | In front of you: distance level (0–100, step 5) |
+| `height_pct` | number | `50` | In front of you: height level (0–100, step 5) |
+| `distance_m` | number | `1.3` | Fixed in space: screen distance (0.4–6.0 m) |
+| `follow_center` | boolean | `false` | Fixed in space: follow center (available only with 6DoF; auto-cleared and disabled in 3DoF); screen center stays fixed in space while the screen faces the headset |
+| `width_m` | number | `1.8` | Screen size (width, m, 0.3–8.0); shared by both modes |
+| `curvature_deg` | number | `0` | Screen curvature (0–160°, step 5); only available in front mode, disabled and forced flat when fixed in space; curvature changes keep the screen center anchored |
+| `opacity` | number | `1.0` | Opacity (0.10–1.00, step 0.05) |
 
 ### `runtime` / `menu` / `preview` / `window` / `developer`
 
@@ -488,9 +462,6 @@ On save, these keys are flattened to `hwrx.desktop.state`; the desktop window ho
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `hud` | boolean | `true` | Show HUD |
-| `grid` | boolean | `true` | Grid test |
-| `client_cheap` | boolean | `false` | Cheap client mode |
 | `debug_gui` | boolean | `false` | Debug GUI |
 | `print_options` | boolean | `false` | Print options |
 | `debug_entrypoints` | boolean | `false` | Print OpenXR entry points |
@@ -684,7 +655,7 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 ## FAQ and Troubleshooting
 
 **Q: The headset is black after starting the runtime, or `run_runtime.ps1` reports that the panel is not mounted as a monitor?**
-A: First run `tools\hwrx-display-reset.ps1` to recover display output, or unplug the headset USB-C for 10 seconds and reconnect. Panel wake-up (`hwrx-light` / `hwrx-pcmode`) may fail probabilistically; reconnect the official assistant and retry.
+A: First click “Wake glasses” on the control center home page (stop runtime → set PC mode → vendor HID PC-mode report → display mode 90→70→90 re-initialization, up to 20 seconds). If still black, run `tools\hwrx-display-reset.ps1` or unplug the headset USB-C for about 10 seconds and reconnect. While the runtime is active the overlay requests display-awake so the glasses do not blank from display idle timeout.
 
 **Q: `run_runtime.ps1` says the official assistant is running and refuses to start?**
 A: This runtime will not start while the official assistant occupies the panel. Switch via the desktop shortcut / control center (which closes the official assistant with the elevated `HwrxStopConflicts` task), or run `OpenXR.exe`: if the official assistant is already open, the control center shows “官方助手已打开，请关闭” and continues once you close it manually.

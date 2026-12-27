@@ -231,7 +231,6 @@ enum page
 	P_DPAGE_MODE = 20,
 	P_DPAGE_FRONT,
 	P_DPAGE_SPACE,
-	P_DPAGE_PERF,
 	P_DPAGE_SHARED,
 	P_DPAGE_DEV, /* 开发者选项（仅开发者模式显示）：合成器输出窗口任务栏开关 */
 };
@@ -267,7 +266,6 @@ static const struct
         {"compositor.use_display_timing", L"用面板的真实刷新时序安排送帧，关掉则按估算时间。"},
         {"compositor.compute", L"用计算着色器做畸变，省采样器但吃 GPU 计算队列。"},
         {"compositor.null_compositor", L"只跑空合成器，不出图，用于排查驱动链路。"},
-        {"compositor.print_modes", L"启动时把可用显示模式打印到日志。"},
         {"compositor.window_taskbar", L"合成器输出窗口（把画面送到眼镜的那块窗口）是否在任务栏显示图标。默认关：按工具窗口创建，不占任务栏也不进 Alt+Tab，任务栏只留「控制中心」；打开则恢复任务栏条目。只在开发者选项打开时显示，保存后重启运行时生效。"},
         {"render.viewport_scale_percent", L"应用推荐渲染尺寸的缩放（50–150%）。默认 100%；超过 100% 会让推荐尺寸大于原生面板（受设备最大尺寸限制），部分应用可能出现交换链分配失败或掉帧等兼容问题，运行时会在日志里记兼容性提醒，遇到就调回 100%。"},
         {"render.ipd_mm", L"软件瞳距（55–71 mm），只改左右眼视图位姿。镜片机械中心固定 64 mm，畸变/色差校正仍按 64 mm；设成与眼睛实际瞳距接近的值，偏离大时边缘可能彩边或重影。"},
@@ -283,17 +281,12 @@ static const struct
         {"render.origin_offset_z", L"跟踪原点在 Z 方向的整体偏移，米。只在启动时读一次，改完要重启运行时。"},
         {"render.fov_left", L"左眼总视场角（左右合计，度），厂商约 90°（半角 40–46° 为有效范围，超出会被运行时夹回）。仅开发者选项可见。"},
         {"render.fov_right", L"右眼总视场角（左右合计，度），厂商约 90°（半角 40–46° 为有效范围，超出会被运行时夹回）。仅开发者选项可见。"},
-        {"driver.autorecenter", L"启动时把当前朝向当成正前方，避免每次都要重摆姿势。"},
         {"driver.disable", L"停用本驱动，用于排查是不是我们挡住了官方链路。"},
         {"driver.origin_from_vendor", L"以头显为原点（用户选定的方案）：地面由头高减眼高反推。"},
         {"driver.vendor_frame", L"直接使用厂商坐标系，不做额外轴变换。"},
-        {"render.predict", L"位姿预测开关。开：更跟手但有抖动；关：稳但拖影。"},
-        {"render.predict_gain", L"预测增益，1.0 按厂商速度外推，>1 更激进。"},
-        {"render.predict_extra_ms", L"在运行时按 predictedDisplayTime 给的位姿上再多推的毫秒数。非 0 等于二次预测，应用若也外推会过冲、静止时呼吸；只用来测延迟，平时留 0。"},
 	{"render.pose_honest_ts", L"（1225改进3·D1，开发者选项专用）诚实时间戳：posehost 只有在厂商位姿数值真的变化时才推进采样时间戳，取轮询窗中点；重复的同值样本沿用旧时间戳。默认关（与旧行为一致）。打开后请配合「放宽外推上限」一起看，否则外推仍会被 1 帧上限卡住。保存并重启运行时生效。"},
 	{"render.pose_lead_relax", L"（1225改进3·D2，开发者选项专用）把每帧位姿外推的时长上限从 1 个刷新周期（90 Hz 时约 11.1 ms）放宽到 1.5 个（约 16.7 ms），让偏旧的诚实时间戳样本也能补齐。默认关；快速转头若见过冲就关回去。保存并重启运行时生效。"},
         {"play_area.eye", L"合成器认定的眼高，米。地面 = 眼高取负。"},
-        {"input.hands", L"手柄总开关，关掉只剩头显。"},
         {"input.stick_deadzone_center", L"摇杆中心死区半径，低于此值视为不动；自动表示用驱动默认。"},
         {"input.stick_deadzone_outer", L"摇杆外圈死区，超过此值直接算满量程；自动表示用驱动默认。"},
         {"input.trigger_threshold", L"扳机有效档位（0~4）：扳机原始档位达到该档及以上时，二值扳机才算按下。默认 2 与旧行为一致；0 最灵敏（始终有效），4 要压到底才有效。保存后重启运行时生效。"},
@@ -311,36 +304,17 @@ static const struct
         {"play_area.center_z", L"安全区中心在 Z 方向的偏移，米，0 表示跟随原点。"},
         {"compositor.log", L"合成器日志级别，调 debug 才有逐帧细节。"},
         {"desktop.enabled", L"没有 VR 应用在跑时，把 Windows 桌面画到眼前一块屏幕上，用的是眼镜那块屏做扩展显示器。"},
-        {"desktop.auto", L"开着：只要眼镜作为扩展屏接入，桌面模式自己出现；关掉：只能手动启动 hwrx-desktop.exe。"},
-        {"desktop.brightness", L"画面亮度，50 是原样，往上是提亮（桌面偏暗时用），往下压暗，夜里看不刺眼。"},
+        {"desktop.auto", L"开着：只在没有 VR 应用运行时显示桌面，应用启动后自动隐藏；关掉：无论是否有 VR 应用都保持显示，覆盖在应用画面前。"},
         {"desktop.distance_pct", L"屏幕远近，50 对应 1.5 m，往右更远（最远 2.4 m），往左更近（最近 0.6 m）。"},
         {"desktop.height_pct", L"屏幕高度，50 正对眼睛，往上是把屏幕抬起来，往下压到视线下方。"},
         {"desktop.distance_m", L"屏幕离眼睛多远，米。近一点字大、视野压迫，远一点像看电视。"},
-        {"desktop.width_m", L"屏幕的宽度，米。和距离一起决定它在视野里占多大。"},
-        {"desktop.curvature_deg", L"屏幕弯曲角度：0 是平面，越大越像影院环幕。官方默认 20°，先在眼镜里看边缘是否平直再动。"},
-        {"desktop.distort", L"镜片畸变校正：按出厂 c0..c5 曲线做反向预畸变，抵消镜片桶形畸变，画面才是平的、四边才看得全。默认开；关掉就是原始直出（会看到鼓起来的画面、边缘被裁）。"},
-        {"desktop.enlarge", L"畸变取样倍率：预畸变要从更宽的视场取样，默认 1.60 刚好够到四角；画面四角发糊或被裁就往大调（最多 2.0）。"},
-        {"desktop.ss", L"超采样倍率：中间眼图的分辨率=面板半边高×这个倍数。预畸变会把中心放大 1.4 倍，1.0 会明显发虚；默认 2.0（3200×3200）较均衡，2.5（4000×4000）更锐但吃显存。"},
-        {"desktop.render_opt", L"渲染优化：桌面帧在显卡上直接搬，不过内存，省一大截带宽（1440p 每帧 14 MB）。建议开；个别显卡有兼容问题再关掉，关了会走老路。"},
-        {"desktop.lock_view", L"视角锁定：在“跟随贴脸”的基础上再把双眼视差也去掉（纯 2D 画面），看久了更不容易晕。"},
-        {"desktop.multiscreen", L"多屏模式：把每块显示器按桌面上的位置拼成一整张超宽屏。只有一块显示器时和不开启一样；需要“渲染优化”一起开着。"},
+        {"desktop.width_m", L"屏幕大小（屏幕宽度，米）：和距离一起决定它在视野里占多大。观影模式与固定在空间模式都可调。"},
+        {"desktop.curvature_deg", L"屏幕弯曲角度：仅“放在眼前”模式可调；其他模式固定为平面且不可选。0 是平面，越大越像影院环幕；调整曲率时屏幕中心位置不变。"},
+        {"desktop.follow_center", L"跟随中心（仅“固定在空间”且连接 6DoF 套件时可用）：屏幕中心固定在空间中不动，但屏面始终转向头显，像一块广告牌。你可以围着屏幕转圈，始终看到正对且完整的桌面。3DoF 下自动关闭且不可选。"},
         {"desktop.opacity", L"屏幕不透明度，1 为完全不透明；调低可以透出真实环境（类似透视）。"},
-        {"desktop.follow", L"屏幕跟随头部：带死区，转头不马上拖走，停下再慢慢跟上。"},
-        {"desktop.free", L"自由模式：屏幕钉在空间里不动，你走动它不跟；但屏幕正中心始终正对眼睛（像一块广告牌）。打开后按一次「视角重置」，它会挂到眼前这个位置，之后你可以走开、绕到侧面看。"},
-        {"desktop.deadzone_deg", L"（旧慢跟随算法用）跟随时屏幕已直接贴在眼前，此项仅作兼容保留，改了不影响画面。"},
-        {"desktop.hold_deg", L"（旧慢跟随算法用）跟随时屏幕已直接贴在眼前，此项仅作兼容保留。"},
-        {"desktop.tau_s", L"（旧慢跟随算法用）跟随时屏幕已直接贴在眼前，此项仅作兼容保留。"},
-        {"desktop.max_speed_deg", L"（旧慢跟随算法用）跟随时屏幕已直接贴在眼前，此项仅作兼容保留。"},
-        {"desktop.pitch_follow", L"（旧慢跟随算法用）跟随时屏幕已直接贴在眼前，此项仅作兼容保留。"},
-        {"desktop.rot_left", L"左眼那半块屏在光机里转着装的，这里给它单独补一个旋转，刻度 90°，顺/逆都行。右面那颗「默认」回到当前这套眼镜上验证过的值。"},
-        {"desktop.rot_right", L"右眼那半块屏的旋转，和左眼各管各的，刻度 90°，顺/逆都行。右面那颗「默认」回到当前这套眼镜上验证过的值。"},
-        {"desktop.pixel1to1", L"开着：桌面的长边正好铺满单眼的一整幅画面，一个桌面像素对一个屏像素，文字最清楚（此时“屏幕宽度”由距离算出来，不再生效）。"},
         {"driver.log", L"驱动日志级别，查位姿与畸变问题用 debug。"},
         {"driver.seated_app_mode", L"座位型应用兼容：auto（默认）应用只创建 LOCAL/VIEW、未创建 STAGE/LOCAL_FLOOR 时，或进程是欧卡/美卡时，按座位型把参考原点放在眼睛高度（应用看到头高约 0，不叠加站姿眼高与地面平移）；force 始终按座位型；off 关闭。控制中心里的站姿/坐姿手动档继续保留。"},
-        {"debug.hud", L"头显里叠加的测试 HUD（YAW/PIT/ROL 与网格）。"},
         {"debug.csv", L"把采样数据写成 CSV，分析抖动时用。"},
-        {"debug.grid", L"头显里叠加测试网格，用来目测畸变与跟随。"},
-        {"debug.client_cheap", L"客户端省电模式，降低刷新频率换功耗。"},
         {"debug.debug_gui", L"打开调试界面。"},
         {"debug.print_options", L"启动时打印构建选项与运行时选项。"},
         {"debug.debug_entrypoints", L"打印 IPC 入口调用，排查卡在哪个调用上。"},
@@ -364,7 +338,6 @@ static const struct setting SETTINGS[] = {
         S("compositor", "compute", "计算着色器", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
         S("runtime", "idle_session", "待机会话", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
         S("compositor", "null_compositor", "空合成器", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
-        S("compositor", "print_modes", "打印显示模式", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
         S("render", "viewport_scale_percent", "视口缩放", K_NUM, NULL, 50, 150, 5, 0, P_DISPLAY),
         S("render", "ipd_mm", "瞳距 IPD", K_NUM, NULL, 55, 71, 0.5f, 1, P_DISPLAY),
         S("render", "origin_offset_x", "原点偏移 X", K_NUM, NULL, -0.3f, 0.3f, 0.005f, 3, P_DISPLAY),
@@ -379,7 +352,6 @@ static const struct setting SETTINGS[] = {
         S("play_area", "eye", "合成器眼高", K_NUM, NULL, 0.9f, 2.0f, 0.01f, 2, P_TRACKING),
 
         /* input */
-        S("input", "hands", "手柄", K_BOOL, NULL, 0, 0, 0, 0, P_INPUT),
         S("input", "stick_deadzone_center", "摇杆死区 内", K_NUM_NULL, NULL, 0, 0.4f, 0.01f, 2, P_INPUT),
         S("input", "stick_deadzone_outer", "摇杆死区 外", K_NUM_NULL, NULL, 0.5f, 1, 0.01f, 2, P_INPUT),
         S("input", "trigger_threshold", "扳机有效档位", K_NUM, NULL, 0, 4, 1, 0, P_INPUT),
@@ -405,27 +377,18 @@ static const struct setting SETTINGS[] = {
         /* desktop mode: no application running, the Windows desktop on a screen
          * in front of the wearer (same idea as the vendor HwVRDesktop). */
         S("desktop", "enabled", "桌面模式", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_MODE),
-        S("desktop", "auto", "连入自动打开", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_MODE),
+        S("desktop", "auto", "仅无应用时显示", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_MODE),
         S("desktop", "mode", "运行方式", K_ENUM, "放在眼前|固定在空间", 0, 0, 0, 0, P_DPAGE_MODE),
-        /* 模式 1：开机直接放在眼前（跟随头部）。 */
+        /* 模式 1：开机直接放在眼前（跟随头部，纯 2D 屏幕）。 */
         S("desktop", "distance_pct", "屏幕远近", K_NUM, NULL, 0, 100, 5, 0, P_DPAGE_FRONT),
         S("desktop", "height_pct", "屏幕高度", K_NUM, NULL, 0, 100, 5, 0, P_DPAGE_FRONT),
-        S("desktop", "lock_view", "视角锁定", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_FRONT),
         /* 模式 2：固定在空间某一位置。 */
         S("desktop", "distance_m", "屏幕距离", K_NUM, NULL, 0.4f, 6, 0.05f, 2, P_DPAGE_SPACE),
-        S("desktop", "width_m", "屏幕宽度", K_NUM, NULL, 0.3f, 8, 0.05f, 2, P_DPAGE_SPACE),
-        S("desktop", "pixel1to1", "像素 1:1", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_SPACE),
-        /* 桌面性能选项（共用）。 */
-        S("desktop", "ss", "超采样倍率", K_NUM, NULL, 1, 2.5f, 0.5f, 1, P_DPAGE_PERF),
-        S("desktop", "enlarge", "畸变取样倍率", K_NUM, NULL, 1, 2, 0.05f, 2, P_DPAGE_PERF),
-        S("desktop", "render_opt", "渲染优化", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_PERF),
+        S("desktop", "follow_center", "跟随中心", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_SPACE),
         /* 共用画面设置。 */
-        S("desktop", "brightness", "亮度调节", K_NUM, NULL, 0, 100, 5, 0, P_DPAGE_SHARED),
+        S("desktop", "width_m", "屏幕大小", K_NUM, NULL, 0.3f, 8, 0.05f, 2, P_DPAGE_SHARED),
         S("desktop", "curvature_deg", "屏幕曲率", K_NUM, NULL, 0, 160, 5, 0, P_DPAGE_SHARED),
-        S("desktop", "distort", "镜片畸变校正", K_BOOL, NULL, 0, 0, 0, 0, P_DPAGE_SHARED),
         S("desktop", "opacity", "不透明度", K_NUM, NULL, 0.1f, 1, 0.05f, 2, P_DPAGE_SHARED),
-        S("desktop", "rot_left", "左眼旋转", K_ENUM, "0|90 顺|180|90 逆", 0, 0, 0, 0, P_DPAGE_SHARED),
-        S("desktop", "rot_right", "右眼旋转", K_ENUM, "0|90 顺|180|90 逆", 0, 0, 0, 0, P_DPAGE_SHARED),
 
         /* 开发者选项（仅开发者模式）：合成器输出窗口（眼镜画面那块）是否占任务栏。
          * 默认关 = WS_EX_TOOLWINDOW，不出现在任务栏/Alt+Tab；保存后重启运行时生效。 */
@@ -441,10 +404,7 @@ static const struct setting SETTINGS[] = {
         /* debug */
         S("compositor", "log", "合成器日志", K_ENUM, "info|warn|error|debug", 0, 0, 0, 0, P_DEBUG),
         S("driver", "log", "驱动日志", K_ENUM, "info|warn|error|debug", 0, 0, 0, 0, P_DEBUG),
-        S("debug", "hud", "HUD", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "csv", "CSV 记录", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
-        S("debug", "grid", "网格", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
-        S("debug", "client_cheap", "客户端省电", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "debug_gui", "调试界面", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "print_options", "打印选项", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
         S("debug", "debug_entrypoints", "调试入口", K_BOOL, NULL, 0, 0, 0, 0, P_DEBUG),
@@ -745,30 +705,17 @@ ensure_desktop_section(void)
 
 	static const char blk[] =
 		",\n  \"desktop\": {\n"
-		"    \"_note\": \"desktop mode window (tools\\\\desktop\\\\hwrx-desktop). On save these keys are flattened to hwrx.desktop.state, which the window hot-reloads within 0.5 s - no runtime restart needed.\",\n"
+		"    \"_note\": \"VR desktop overlay (hwrx-overlay.exe desktop). On save these keys are flattened to hwrx.desktop.state, which the overlay hot-reloads within 0.5 s - no runtime restart needed.\",\n"
 		"    \"enabled\": true,\n"
 		"    \"auto\": true,\n"
+		"    \"mode\": \"放在眼前\",\n"
 		"    \"distance_m\": 1.3,\n"
 		"    \"width_m\": 1.8,\n"
 		"    \"curvature_deg\": 0.0,\n"
-		"    \"distort\": true,\n"
-		"    \"enlarge\": 1.6,\n"		"    \"ss\": 2.5,\n"
 		"    \"opacity\": 1.0,\n"
-		"    \"follow\": true,\n"		"    \"free\": true,\n"
-		"    \"deadzone_deg\": 6.0,\n"
-		"    \"hold_deg\": 2.0,\n"
-		"    \"tau_s\": 1.0,\n"
-		"    \"max_speed_deg\": 100.0,\n"
-		"    \"pitch_follow\": 0.6,\n"
-		"    \"rot_left\": \"90 逆\",\n"
-		"    \"rot_right\": \"90 顺\",\n"
-		"    \"pixel1to1\": false,\n"
-		"    \"brightness\": 50.0,\n"
 		"    \"distance_pct\": 50.0,\n"
 		"    \"height_pct\": 50.0,\n"
-		"    \"render_opt\": true,\n"
-		"    \"lock_view\": false,\n"
-		"    \"multiscreen\": false\n"
+		"    \"follow_center\": false\n"
 		"  }";
 
 	FILE *f = fopen(CONFIG_PATH, "wb");
@@ -815,20 +762,10 @@ ensure_desktop_keys(void)
 		const char *probe;
 		const char *line;
 	} keys[] = {
-	    {"\"rot_left\"", "\"rot_left\": \"90 逆\""},
 	    {"\"mode\"", "\"mode\": \"放在眼前\""},
-	    {"\"rot_right\"", "\"rot_right\": \"90 顺\""},
-	    {"\"pixel1to1\"", "\"pixel1to1\": false"},
-	    {"\"brightness\"", "\"brightness\": 50"},
 	    {"\"distance_pct\"", "\"distance_pct\": 50"},
 	    {"\"height_pct\"", "\"height_pct\": 50"},
-	    {"\"render_opt\"", "\"render_opt\": true"},
-	    {"\"lock_view\"", "\"lock_view\": false"},
-	    {"\"multiscreen\"", "\"multiscreen\": false"},
-	    {"\"free\"", "\"free\": true"},
-	    {"\"distort\"", "\"distort\": true"},
-	    {"\"enlarge\"", "\"enlarge\": 1.6"},
-	    {"\"ss\"", "\"ss\": 2.5"},
+	    {"\"follow_center\"", "\"follow_center\": false"},
 	};
 	/* Last value inside the object decides whether we need a leading comma. */
 	char *p = close - 1;
@@ -1831,11 +1768,33 @@ static ULONGLONG g_light_tick;
 static ULONGLONG g_recenter_stamp;
 static unsigned long long g_preview_reset_stamp;
 
+/* The glasses USB link lives behind PnP, so the button needs an elevated
+ * helper. The installed HwrxStopConflicts task already runs elevated as the
+ * logged-on user; leave a marker next to its script, then trigger the task.
+ * If the task is unavailable (dev tree), run light_panel.ps1 directly. */
 static void
 panel_light(void)
 {
 	g_light_tick = GetTickCount64();
-	if (g_light_ps1[0] != 0) run_powershell_script(g_light_ps1);
+	wchar_t req[700];
+	swprintf_s(req, _countof(req), L"%ls\\tools\\cycle-glasses.req", g_root_w);
+	bool queued = false;
+	HANDLE h = CreateFileW(req, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+	                       FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h != INVALID_HANDLE_VALUE) {
+		DWORD wrote = 0;
+		WriteFile(h, "1", 1, &wrote, NULL);
+		CloseHandle(h);
+		queued = (wrote == 1);
+	}
+	DWORD rc = 0xFFFFFFFFu;
+	if (queued) {
+		rc = run_cmd_wait(L"schtasks.exe /Run /TN HwrxStopConflicts", 8000, NULL);
+	}
+	if (rc != 0) {
+		if (queued) DeleteFileW(req);
+		if (g_light_ps1[0] != 0) run_powershell_script(g_light_ps1);
+	}
 }
 
 /* Short status for the home page: busy / lit / not lit. */
@@ -1845,7 +1804,7 @@ panel_light_state(void)
 	static wchar_t msg[96] = L"\x2014";
 	static ULONGLONG last_read;
 	ULONGLONG now = GetTickCount64();
-	if (g_light_tick != 0 && now - g_light_tick < 30000) {
+	if (g_light_tick != 0 && now - g_light_tick < 10000) {
 		return L"点亮中\x2026";
 	}
 	if (last_read != 0 && now - last_read < 500) {
@@ -1867,11 +1826,31 @@ panel_light_state(void)
 	fclose(f);
 	buf[got] = '\0';
 
-	if (strstr(buf, "OK:") != NULL || strstr(buf, "OK after") != NULL) {
+	/* Last status line wins: the log is shared by repeated light cycles. */
+	int kind = 0; /* 0 busy, 1 lit, 2 timeout, 3 see log */
+	char *p = buf;
+	while (p != NULL && *p != '\0') {
+		char *e = strchr(p, '\n');
+		if (e != NULL) {
+			*e = '\0';
+		}
+		if (strstr(p, "[light] OK") != NULL) {
+			kind = 1;
+		} else if (strstr(p, "[light] TIMEOUT") != NULL) {
+			kind = 2;
+		} else if (strstr(p, "exit=") != NULL) {
+			kind = 3;
+		}
+		if (e == NULL) {
+			break;
+		}
+		p = e + 1;
+	}
+	if (kind == 1) {
 		wcscpy_s(msg, 96, L"已点亮");
-	} else if (strstr(buf, "TIMEOUT") != NULL) {
+	} else if (kind == 2) {
 		wcscpy_s(msg, 96, L"没亮：检查插拔/线");
-	} else if (strstr(buf, "exit=") != NULL) {
+	} else if (kind == 3) {
 		wcscpy_s(msg, 96, L"见 panel_light.log");
 	} else {
 		wcscpy_s(msg, 96, L"点亮中\x2026");
@@ -2965,14 +2944,11 @@ setting_is_dev(int idx)
 	    {"compositor", "use_display_timing"},
 	    {"compositor", "compute"},
 	    {"compositor", "null_compositor"},
-	    {"compositor", "print_modes"},
 	    {"render", "origin_offset_x"},
 	    {"render", "origin_offset_y"},
 	    {"render", "origin_offset_z"},
 	    {"render", "fov_left"},
 	    {"render", "fov_right"},
-	    {"render", "predict_gain"},
-	    {"render", "predict_extra_ms"},
 	    {"driver", "disable"},
 	    {"driver", "origin_from_vendor"},
 	    {"driver", "vendor_frame"},
@@ -3059,6 +3035,29 @@ desktop_mode_index(void)
 }
 
 static bool
+dof6_present(void)
+{
+	return g_dev.kit_product[0] != '\0';
+}
+
+static void mark_edited(int idx);
+
+/* follow_center only makes sense in spatial-fixed mode with the 6DoF kit. */
+static void
+follow_center_autoclear(void)
+{
+	int fci = set_index("desktop", "follow_center");
+	if (fci < 0 || !val_bool(fci)) {
+		return;
+	}
+	if (desktop_mode_index() == 1 && dof6_present()) {
+		return;
+	}
+	snprintf(g_val[fci], sizeof(g_val[fci]), "false");
+	mark_edited(fci);
+}
+
+static bool
 desktop_key_in(const char *key, const char *const *keys)
 {
 	for (int i = 0; keys[i] != NULL; i++) {
@@ -3078,28 +3077,22 @@ setting_disabled(int idx)
 	if (strcmp(s->section, "desktop") != 0) {
 		return false;
 	}
-	static const char *const front_keys[] = {"distance_pct", "height_pct", "lock_view", NULL};
-	static const char *const space_keys[] = {"distance_m", "width_m", "pixel1to1", NULL};
+	static const char *const front_keys[] = {"distance_pct", "height_pct", NULL};
+	static const char *const space_keys[] = {"distance_m", "follow_center", NULL};
 	int m = desktop_mode_index();
 	if (desktop_key_in(s->key, front_keys)) {
 		return m != 0;
+	}
+	if (strcmp(s->key, "curvature_deg") == 0) {
+		return m != 0;
+	}
+	if (strcmp(s->key, "follow_center") == 0) {
+		return m != 1 || !dof6_present();
 	}
 	if (desktop_key_in(s->key, space_keys)) {
 		return m != 1;
 	}
 	return false;
-}
-
-static int
-rot_state_deg(const char *key)
-{
-	/* enum order is 0 / 90 顺 / 180 / 90 逆 */
-	static const int deg[4] = {0, 90, 180, 270};
-	int k = enum_index("desktop", key);
-	if (k < 0 || k > 3) {
-		return (strcmp(key, "rot_right") == 0) ? 90 : 270;
-	}
-	return deg[k];
 }
 
 /* Read the shared state file with DELETE sharing so the runtime's atomic
@@ -3233,30 +3226,17 @@ desktop_state_write(void)
 	}
 	fprintf(f, "on=%d\n", dbool("enabled", 1));
 	fprintf(f, "auto=%d\n", dbool("auto", 1));
-	fprintf(f, "distance=%.2f\n", dval("distance_m", 1.3f));
+	int dmode = desktop_mode_index();
+	float front_dist = 0.6f + dval("distance_pct", 50.0f) * 0.018f;
+	fprintf(f, "distance=%.2f\n", dmode == 0 ? front_dist : dval("distance_m", 1.3f));
 	fprintf(f, "width=%.2f\n", dval("width_m", 1.8f));
-	fprintf(f, "curvature=%.0f\n", dval("curvature_deg", 0.0f));
-	fprintf(f, "distort=%d\n", dbool("distort", 1));
-	fprintf(f, "enlarge=%.2f\n", dval("enlarge", 1.60f));
-	fprintf(f, "ss=%.1f\n", dval("ss", 2.0f));
+	fprintf(f, "curvature=%.0f\n", dmode == 0 ? dval("curvature_deg", 0.0f) : 0.0f);
 	fprintf(f, "opacity=%.2f\n", dval("opacity", 1.0f));
-	fprintf(f, "follow=%d\n", desktop_mode_index() == 0 ? 1 : 0);
-	fprintf(f, "free=%d\n", desktop_mode_index() == 1 ? 1 : 0);
-	fprintf(f, "deadzone=%.0f\n", dval("deadzone_deg", 6.0f));
-	fprintf(f, "hold=%.0f\n", dval("hold_deg", 2.0f));
-	fprintf(f, "tau=%.2f\n", dval("tau_s", 1.0f));
-	fprintf(f, "maxspeed=%.0f\n", dval("max_speed_deg", 100.0f));
-	fprintf(f, "pitch=%.2f\n", dval("pitch_follow", 0.6f));
-	fprintf(f, "rot_left=%d\n", rot_state_deg("rot_left"));
-	fprintf(f, "rot_right=%d\n", rot_state_deg("rot_right"));
-	fprintf(f, "pixel1to1=%d\n", dbool("pixel1to1", 0));
-	/* Vendor "电脑投屏设置" page, same semantics as the assistant. */
-	fprintf(f, "brightness=%.0f\n", dval("brightness", 50.0f));
+	fprintf(f, "follow=%d\n", dmode == 0 ? 1 : 0);
+	fprintf(f, "fixed=%d\n", dmode == 1 ? 1 : 0);
+	fprintf(f, "follow_center=%d\n", (dmode == 1 && dof6_present() && dbool("follow_center", 0)) ? 1 : 0);
 	fprintf(f, "distance_pct=%.0f\n", dval("distance_pct", 50.0f));
 	fprintf(f, "height_pct=%.0f\n", dval("height_pct", 50.0f));
-	fprintf(f, "render_opt=%d\n", dbool("render_opt", 1));
-	fprintf(f, "lock_view=%d\n", dbool("lock_view", 0));
-	fprintf(f, "multiscreen=%d\n", dbool("multiscreen", 0));
 	{
 		int pe = set_index("preview", "enabled");
 		fprintf(f, "preview_enabled=%d\n", pe >= 0 && val_bool(pe) ? 1 : 0);
@@ -3666,8 +3646,7 @@ draw_section_card(float x, float y, float w, const char *section, const wchar_t 
 		g_brush->SetColor(D2D1::ColorF(0.20f, 0.22f, 0.28f));
 		g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx0, by0, bx1, by0 + 22.0f), 11, 11), g_brush);
 		text_center(L"恢复默认", bx0, by0, bx1 - bx0, 22.0f, g_f_small, C_TEXT);
-		int li = set_index("desktop", "rot_left");
-		add_hit(bx0, by0, bx1, by0 + 22.0f, A_DEF, li >= 0 ? li : 0);
+		add_hit(bx0, by0, bx1, by0 + 22.0f, A_DEF, 0);
 	}
 	text(title, x + 20, y + 10, w - 140, 24, g_f_small, C_DIM);
 
@@ -4104,7 +4083,6 @@ draw_desktop(float x, float y, float w)
 	float ny = draw_section_card(x, y, w, "desktop", L"桌面模式（无应用时把桌面画进眼镜）", P_DPAGE_MODE);
 	ny = draw_section_card(x, ny, w, "desktop", L"模式一：开机直接放在眼前", P_DPAGE_FRONT);
 	ny = draw_section_card(x, ny, w, "desktop", L"模式二：固定在空间中某个位置", P_DPAGE_SPACE);
-	ny = draw_section_card(x, ny, w, "desktop", L"桌面性能选项", P_DPAGE_PERF);
 	ny = draw_section_card(x, ny, w, "desktop", L"桌面画面", P_DPAGE_SHARED);
 	/* 仅开发者选项打开时才有行：draw_section_card 在 dev 关闭时整卡不画 */
 	ny = draw_section_card(x, ny, w, "compositor", L"开发者选项", P_DPAGE_DEV);
@@ -4550,22 +4528,6 @@ apply_action(int act, int idx)
 			bool now = !val_bool(idx);
 			snprintf(g_val[idx], sizeof(g_val[idx]), "%s", now ? "true" : "false");
 			mark_edited(idx);
-			/* 自由模式 and 视角锁定 both decide where the screen hangs: one
-			 * pins it in the room, the other pins it to your face, so turning
-			 * one on turns the other off. */
-			if (now && strcmp(s->key, "free") == 0) {
-				int li = set_index("desktop", "lock_view");
-				if (li >= 0) {
-					snprintf(g_val[li], sizeof(g_val[li]), "false");
-					mark_edited(li);
-				}
-			} else if (now && strcmp(s->key, "lock_view") == 0) {
-				int fi = set_index("desktop", "free");
-				if (fi >= 0) {
-					snprintf(g_val[fi], sizeof(g_val[fi]), "false");
-					mark_edited(fi);
-				}
-			}
 			if (strcmp(s->section, "developer") == 0 && !now && g_page == P_DEBUG) {
 				g_page = P_HOME; /* 调试页随开发者选项关闭而隐藏 */
 			}
@@ -4574,20 +4536,14 @@ apply_action(int act, int idx)
 	}
 
 	case A_DEF: {
-		/* 恢复默认 = the vendor page's defaults: brightness/远近/高度 50,
-		 * 曲率 0, 渲染优化开, 视角锁定关, 多屏关, plus our shipped follow
-		 * tuning and the rotation pair verified on this unit. */
+		/* 恢复默认 = the desktop overlay defaults: 远近/高度 50, 曲率 0. */
 		static const struct {
 			const char *key;
 			const char *val;
 		} def[] = {
-		    {"brightness", "50"},     {"distance_pct", "50"},  {"height_pct", "50"},
-		    {"curvature_deg", "0"},   {"render_opt", "true"},  {"distort", "true"},      {"enlarge", "1.60"},      {"ss", "2.0"},  {"lock_view", "false"},
-		    {"multiscreen", "false"}, {"distance_m", "1.30"},  {"width_m", "1.80"},
-		    {"opacity", "1.00"},      {"follow", "true"},      {"free", "true"},      {"deadzone_deg", "6"},
-		    {"hold_deg", "2"},        {"tau_s", "1.00"},       {"max_speed_deg", "100"},
-		    {"pitch_follow", "0.60"}, {"pixel1to1", "false"},
-		    {"rot_left", "\"90 逆\""}, {"rot_right", "\"90 顺\""},
+		    {"distance_pct", "50"}, {"height_pct", "50"}, {"curvature_deg", "0"},
+		    {"distance_m", "1.30"}, {"width_m", "1.80"}, {"follow_center", "false"},
+		    {"opacity", "1.00"},
 		};
 		size_t k;
 		for (k = 0; k < sizeof(def) / sizeof(def[0]); k++) {
@@ -4652,18 +4608,13 @@ apply_action(int act, int idx)
 		}
 		if (strcmp(s->section, "desktop") == 0 && strcmp(s->key, "mode") == 0) {
 			int nm = desktop_mode_index();
-			if (nm != 0) {
-				int li = set_index("desktop", "lock_view");
-				if (li >= 0 && val_bool(li)) {
-					snprintf(g_val[li], sizeof(g_val[li]), "false");
-					mark_edited(li);
-				}
-			}
+			/* follow_center belongs to spatial-fixed mode only; clear it when
+			 * leaving that mode to match setting_disabled(). */
 			if (nm != 1) {
-				int pi = set_index("desktop", "pixel1to1");
-				if (pi >= 0 && val_bool(pi)) {
-					snprintf(g_val[pi], sizeof(g_val[pi]), "false");
-					mark_edited(pi);
+				int fci = set_index("desktop", "follow_center");
+				if (fci >= 0 && val_bool(fci)) {
+					snprintf(g_val[fci], sizeof(g_val[fci]), "false");
+					mark_edited(fci);
 				}
 			}
 		}
@@ -4876,7 +4827,7 @@ apply_action(int act, int idx)
 
 	case A_LIGHT:
 		panel_light();
-		say(L"正在点亮眼镜，最多 60 秒；没亮就拔插一次 USB-C");
+		say(L"正在断开并重新连接眼镜，随后自动点亮…");
 		break;
 
 	case A_SELFCHECK: {
@@ -5264,6 +5215,7 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			g_last_dev_probe = GetTickCount();
 			probe_devices();
 			profile_apply_if_new();
+			follow_center_autoclear();
 		}
 		if (g_status_until != 0 && GetTickCount() > g_status_until) {
 			g_status_until = 0;
@@ -5434,6 +5386,7 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	calib_load();
 	probe_devices();
 	profile_apply_if_new();
+	follow_center_autoclear();
 	desktop_state_write();
 	runtime_refresh();
 

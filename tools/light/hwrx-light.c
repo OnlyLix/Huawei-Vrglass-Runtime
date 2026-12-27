@@ -90,10 +90,14 @@ send_pc_mode(void)
 			break;
 		}
 		det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
-		if (!SetupDiGetDeviceInterfaceDetailA(set, &did, det, need, &need, NULL)) {
+		SP_DEVINFO_DATA dev = {0};
+		dev.cbSize = sizeof(dev);
+		if (!SetupDiGetDeviceInterfaceDetailA(set, &did, det, need, &need, &dev)) {
 			free(det);
 			continue;
 		}
+		char inst[512] = {0};
+		SetupDiGetDeviceInstanceIdA(set, &dev, inst, sizeof(inst), NULL);
 		char low[512];
 		size_t k = 0;
 		for (; det->DevicePath[k] != '\0' && k < sizeof(low) - 1; k++) {
@@ -142,6 +146,52 @@ send_pc_mode(void)
 				CloseHandle(h);
 			} else {
 				logf_("[light] open %s failed %lu", det->DevicePath, GetLastError());
+			}
+			continue;
+		}
+		/* The real vendor control interface is a vendor-defined HID collection
+		 * on VID_12D1&PID_107E whose device path is generic
+		 * (hid#class_03&subclass_00&prot_00#...) and does not contain vid/pid.
+		 * Match it by HID attributes instead (feature report length 128). */
+		{
+			HANDLE h = CreateFileA(det->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			                       NULL, OPEN_EXISTING, 0, NULL);
+			HIDD_ATTRIBUTES attr = {0};
+			attr.Size = sizeof(attr);
+			if (h != INVALID_HANDLE_VALUE && HidD_GetAttributes(h, &attr) &&
+			    attr.VendorID == 0x12D1 && attr.ProductID == 0x107E) {
+				unsigned char cmd[4] = {0x04, 0x02, 0x0E, 0x01};
+				ULONG feat_len = 0;
+				unsigned page = 0;
+				PHIDP_PREPARSED_DATA pp = NULL;
+				if (HidD_GetPreparsedData(h, &pp)) {
+					HIDP_CAPS caps = {0};
+					if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS) {
+						feat_len = caps.FeatureReportByteLength;
+						page = caps.UsagePage;
+					}
+					HidD_FreePreparsedData(pp);
+				}
+				logf_("[light] control %s usagePage=0x%04X feature=%lu", inst, page, (unsigned long)feat_len);
+				if (feat_len >= sizeof(cmd)) {
+					unsigned char *buf = (unsigned char *)calloc(feat_len, 1);
+					if (buf != NULL) {
+						memcpy(buf, cmd, sizeof(cmd));
+						if (HidD_SetFeature(h, buf, feat_len)) {
+							logf_("[light] pc-mode report sent via PID_107E control (%lu bytes)",
+							      (unsigned long)feat_len);
+							sent = 1;
+						} else {
+							logf_("[light] PID_107E HidD_SetFeature failed %lu", GetLastError());
+						}
+						free(buf);
+					}
+				} else if (feat_len > 0) {
+					logf_("[light] PID_107E control feature=%lu too small", (unsigned long)feat_len);
+				}
+			}
+			if (h != INVALID_HANDLE_VALUE) {
+				CloseHandle(h);
 			}
 		}
 		free(det);
@@ -232,7 +282,34 @@ glass_is_3200(const char *name)
 	if (!EnumDisplaySettingsA(name, ENUM_CURRENT_SETTINGS, &dm)) {
 		return 0;
 	}
-	return dm.dmPelsWidth == 3200 && dm.dmPelsHeight == 1600;
+	return dm.dmPelsWidth == 3200 && dm.dmPelsHeight == 1600 && dm.dmDisplayFrequency == 90;
+}
+
+/* The panel can sit in a dark display-sleep latch where Windows still reports
+ * 3200x1600@90. A physical replug wakes it by re-initialising the mode; do the
+ * same in software by briefly switching refresh rate (90 -> 70 -> 90). */
+static void
+wake_panel_mode(const char *name)
+{
+	DEVMODEA cur = {0};
+	cur.dmSize = sizeof(cur);
+	if (!EnumDisplaySettingsA(name, ENUM_CURRENT_SETTINGS, &cur)) {
+		return;
+	}
+	if (cur.dmPelsWidth != 3200 || cur.dmPelsHeight != 1600) {
+		return;
+	}
+	DEVMODEA step = cur;
+	step.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_POSITION;
+	step.dmDisplayFrequency = (cur.dmDisplayFrequency == 90) ? 70 : 90;
+	LONG r = ChangeDisplaySettingsExA(name, &step, NULL, CDS_FULLSCREEN, NULL);
+	logf_("[light] wake: %luHz -> %luHz code=%ld", (unsigned long)cur.dmDisplayFrequency,
+	      (unsigned long)step.dmDisplayFrequency, (long)r);
+	Sleep(700);
+	step.dmDisplayFrequency = 90;
+	r = ChangeDisplaySettingsExA(name, &step, NULL, CDS_UPDATEREGISTRY, NULL);
+	logf_("[light] wake: restore %luHz code=%ld", (unsigned long)step.dmDisplayFrequency, (long)r);
+	Sleep(600);
 }
 
 int
@@ -268,10 +345,35 @@ main(int argc, char **argv)
 
 	logf_("=== hwrx-light %s ===", "start");
 	int hid = send_pc_mode();
+	int hid_retry = 0;
+
+	/* Wake a panel stuck in the dark display-sleep latch: toggle 90 -> 70 -> 90. */
+	{
+		char wname[64];
+		if (find_glass(wname, sizeof(wname)) == 2 && glass_is_3200(wname)) {
+			wake_panel_mode(wname);
+		}
+	}
 
 	int64_t t0 = GetTickCount64();
 	const char *last = "waiting";
 	for (;;) {
+		/* Check at the top as well: the "mode forced / topology extended"
+		 * branches below `continue` and must not bypass the deadline. */
+		if ((int64_t)(GetTickCount64() - t0) > (int64_t)timeout * 1000) {
+			logf_("[light] TIMEOUT after %ds: %s (hid=%d)", timeout, last, hid);
+			if (g_log) fclose(g_log);
+			return hid ? 2 : 3;
+		}
+		/* Right after a USB re-enumeration the control collection can show up
+		 * a moment later than the display node: keep trying while we wait. */
+		if (!hid && hid_retry < 15) {
+			hid_retry++;
+			hid = send_pc_mode();
+			if (hid) {
+				logf_("[light] pc-mode report sent after retry %d", hid_retry);
+			}
+		}
 		char name[64];
 		int st = find_glass(name, sizeof(name));
 		if (st == 2) {
@@ -298,11 +400,6 @@ main(int argc, char **argv)
 			last = "panel not enumerated";
 		}
 
-		if ((int64_t)(GetTickCount64() - t0) > (int64_t)timeout * 1000) {
-			logf_("[light] TIMEOUT after %ds: %s (hid=%d)", timeout, last, hid);
-			if (g_log) fclose(g_log);
-			return hid ? 2 : 3;
-		}
 		Sleep(1000);
 	}
 }

@@ -20,6 +20,7 @@
 - **桌面控制中心**：窗口拖拽等比缩放（内容随窗口变化、文字清晰、点击对位）；全部步进项改为圆角 `−` / `+` 按钮，绘制与命中一致。
 - **Overlay 与光标**：呼出菜单步进按钮加强；桌面镜像在 VR 中合成 Windows 系统光标。
 - **配置与稳定性**：配置映射改为纯 PowerShell（不再依赖 Python）；状态文件读写并发修复，快速连续切屏不再偶发保存失败。
+- **点亮与设置精简**：重写“点亮眼镜”（停运行时 → `setPCMode` → PID_107E 厂商 HID PC-mode 指令 + 显示模式 90→70→90 重新初始化面板），并保持显示器不休眠防止静置黑屏；清理 12 项无消费者的无效设置及遗留配置键，可编辑设置精简为 58 项。
 
 > **非官方声明**
 > 本项目为个人 / 社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
@@ -103,7 +104,7 @@
   3. `tools/fusion/profiles/*.json` 设备档案（按来源自动匹配，CF20 来源档案可在控制中心用“下一档案”切换；含按键映射、轴向 / 死区、IMU 轴向、左右手角色、默认固定偏移）。CF20 BLE 地址会缓存以便下次直连。
 
 > **限制**
-> 面板点亮（`hwrx-light` / `hwrx-pcmode`）有一定概率失败，需要重新连接官方助手后重试。
+> 面板点亮：运行时通过显示模式 `90→70→90` 重新初始化配合厂商 HID 控制指令唤醒面板；若面板进入更深锁存或 VBUS 已被物理切断，仍需拔掉眼镜 USB-C 约 10 秒再插回（或重新连接官方助手）。
 
 ### 空间参考、地面与校准
 
@@ -125,7 +126,7 @@
 
 - 控制中心 / 参数面板（`hwrx-panel`）：IPD、身高、输入、桌面、预览窗等设置；窗口拖拽时全部内容随窗口宽度等比缩放（DPI 与窗口缩放统一为同一比例，文字矢量重栅格化保持清晰，鼠标命中与绘制严格对位）；可调项使用圆角蓝底 `−` / `+` 按钮。
 - 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。合成器按 PnP ID（`HWV0003` / `HUAWEIAV03`）优先选用眼镜面板，自动选屏优先最大的非主屏；运行时每秒及显示拓扑变化后重新评估首选屏，眼镜拔插后自动把全屏输出迁回眼镜面板。
-- 桌面镜像窗（`hwrx-desktop` / overlay）：三种模式——放在眼前 / 固定在空间某位置 / 平移到眼前（开发者模式）；切换模式后其他模式设置自动变暗不可调。桌面纹理超采样倍率 `desktop.ss` 默认 2.0（1.0–2.5，步进 0.5）；纹理默认使用所选显示器原生分辨率与宽高比（不裁切），在 VR 中合成 Windows 系统光标；多显示器时在 VR 呼出菜单「切换屏幕」选择镜像的显示器，保存稳定 PnP 显示器 ID（重启 / 插拔 / 编号漂移后仍优先找回原屏）；捕获失败或黑帧回退 GDI 后每 3 秒自动重试 DXGI。
+- 桌面镜像窗（`hwrx-desktop` / overlay）：两种模式——放在眼前（观影，纯 2D 屏幕，可调远近、高度、大小、曲率）/ 固定在空间（可调距离、大小；曲率自动禁用并保持平面；「跟随中心」仅 6DoF 可开启，3DoF 自动关闭并不可选，开启后屏幕位置固定在空间但始终正对头部注视方向）。曲率变化时以屏幕中心为锚点保持位置不变。纹理使用所选显示器原生分辨率与宽高比（不裁切），在 VR 中合成 Windows 系统光标；多显示器时在 VR 呼出菜单「切换屏幕」选择镜像的显示器，保存稳定 PnP 显示器 ID（重启 / 插拔 / 编号漂移后仍优先找回原屏）；捕获失败或黑帧回退 GDI 后每 3 秒自动重试 DXGI。
 - 合成器内置桌面预览窗口（`preview.*`）：在 VR 画面中显示应用右眼投影纹理的裁剪画面，仅 VR 运行时可用，支持运行中开关与重置；游戏桌面窗口可缩小到右上角（`window.shrink_game`）。
 - OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；隐式层按应用禁用通过各层 manifest 的 `disable_environment` 变量生效；同名 x64 / x86 层统一开关，32 位 x86 层标为不兼容并拒绝启用（已用 VectorXR 0.21.0 与 OFXR Bridge 0.5.0 实测）；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关，下一个应用会话生效。
 - 三合一 overlay（`hwrx-overlay`）：主菜单 / 桌面 / 校准空间。
@@ -136,7 +137,7 @@
 - 安装根目录 `OpenXR.exe` 直接启动控制中心：显示「正在启动」→ 关闭官方助手 / SteamVR →「启动成功」→ 启动运行时并检测眼镜；官方助手已打开时保持「官方助手已打开，请关闭」等待其关闭。右上角 X 清理运行时后只关闭窗口；首页「OpenVR」按钮清理完成后再打开官方助手。
 - 控制中心设置页保存按钮按修改类型互斥显示（仅即时项显示「保存」，含重启项显示「保存并重启运行时」），保留「撤销」。
 - 一键切换器 `hwrx-switch`：官方助手 / OpenXR 运行时往返切换。
-- 辅助工具：`hwrx-light`（点亮面板）、`hwrx-pcmode`（切回 PC 模式）、`hwrx-display-reset.ps1`（面板异常恢复）。
+- 辅助工具：`hwrx-light`（唤醒面板：厂商 HID PC-mode 指令 + 显示模式 90→70→90 重新初始化）、`hwrx-pcmode`（调用 `Hmd.dll` `setPCMode` 切回 PC 模式）、`hwrx-display-reset.ps1`（面板异常恢复）。
 
 ### 已广告的 OpenXR 扩展（24 项，全部可启用）
 
@@ -177,7 +178,7 @@
 
 | 项目 | 范围与结果 |
 | --- | --- |
-| 控制中心设置页 | 模拟普通用户环境（屏蔽开发环境），开启开发者选项后全部 70 项可编辑设置连续 10 轮逐项修改并保存校验：700 次持久化校验全部通过，撤销（即时类 / 重启类）、开发者开关、关闭重开均通过；0 error / 0 warning |
+| 控制中心设置页 | 模拟普通用户环境（屏蔽开发环境），开启开发者选项后全部可编辑设置连续 10 轮逐项修改并保存校验（清理前 70 项 / 700 次持久化校验全部通过；清理 12 项无效设置后保留 58 项，设置与 47 条环境变量映射逐项核对一致）；撤销（即时类 / 重启类）、开发者开关、关闭重开均通过；0 error / 0 warning |
 | 运行时开关流程 | 真实安装目录连续 10 轮：桌面快捷方式启动官方助手与侧栏 → 侧栏切 OpenXR → X 关闭并清理 → 再启官方助手 → 再切 OpenXR → 点 OpenVR 切回官方助手 → 关闭官方助手；10/10 通过，无残留进程 |
 | OpenXR.exe 直接启动 | 官方助手打开时保持“官方助手已打开，请关闭”，关闭后继续启动运行时并检测眼镜；通过 |
 | 6DoF 手柄校准 | 真机完成左右手采样保存、重启加载与恢复默认；通过 |
@@ -198,7 +199,7 @@
 - 不广告未实现的扩展：手部追踪、眼动、平面检测、空间锚点、FFR、空间扭曲、D3D12 导入型交换链以外的高级能力等——CTS 对这些自动跳过，应用也能正确地知道不支持。
 - 不做刷新率切换：只广告 90 Hz 单档，避免改显示模式带来的黑屏 / DXGI 重建 / 独占全屏失效风险。
 - 不做 FFR、多屏、截图录屏：保持直通路径简单、开销低。
-- 应用渲染分辨率按官方推荐值（单眼 1600×1600），不对应用做额外超采样；仅桌面镜像窗纹理使用独立的 `desktop.ss` 超采样（默认 2.0）。
+- 应用渲染分辨率按官方推荐值（单眼 1600×1600），不对应用做额外超采样；桌面镜像纹理按所选显示器原生分辨率捕获并显示。
 
 ### 兼容性相关的关键修复（示例）
 
@@ -226,7 +227,7 @@ flowchart LR
 
 - **设备侧**：`posehost.exe` 通过用户本机安装的官方 `Hmd.dll` 获取头显位姿、速度与光学参数，写入共享内存；未接 6DoF 套件时由 `hwrx-3dof.exe` 发布纯 3DoF 姿态；外接 CF20 / XInput 手柄由 `hwrx-fusion.exe` 统一到共享内存 v3。
 - **运行时侧**：`monado-service.exe`（Monado 25.1.0 + `huawei` 驱动 + 合成器改动）读取共享内存，向 OpenXR 应用提供会话、交换链与输入，并以独占全屏直通输出到眼镜面板。
-- **界面与工具侧**：`hwrx-panel` 为设置入口，`hwrx-overlay` 提供 VR 内菜单 / 桌面 / 校准，`hwrx-desktop`、`hwrx-switch`、`hwrx-light`、`hwrx-pcmode` 为独立辅助工具；配置统一由 `hwrx.config.json` 经 `tools/hwrx_config.py` 映射为环境变量。
+- **界面与工具侧**：`hwrx-panel` 为设置入口，`hwrx-overlay` 提供 VR 内菜单 / 桌面 / 校准，`hwrx-desktop`、`hwrx-switch`、`hwrx-light`、`hwrx-pcmode` 为独立辅助工具；配置统一由 `run_runtime.ps1` 按 `envmap.txt` 用纯 PowerShell 从 `hwrx.config.json` 映射为环境变量（`tools/hwrx_config.py` 为开发辅助工具）。
 
 ---
 
@@ -308,7 +309,7 @@ Huawei-Vrglass-Runtime/
 
 ### 配置
 
-- 运行时配置位于发布目录根部的 `hwrx.config.json`，由 `tools/hwrx_config.py` 映射为环境变量；修改后重启运行时生效（`desktop.*` 中部分键保存时扁平化到 `hwrx.desktop.state`，桌面窗 0.5 s 内热加载）。
+- 运行时配置位于发布目录根部的 `hwrx.config.json`，由 `run_runtime.ps1` 按 `envmap.txt` 用纯 PowerShell 映射为环境变量（`tools/hwrx_config.py` 为开发辅助）；修改后重启运行时生效（`desktop.*` 中部分键保存时扁平化到 `hwrx.desktop.state`，桌面窗 0.5 s 内热加载）。
 - 详细配置项见[配置说明](#配置说明)。
 
 ### 运行
@@ -345,7 +346,7 @@ Huawei-Vrglass-Runtime/
 
 ## 配置说明
 
-配置文件：发布目录根部的 `hwrx.config.json`（`version: 2`）。所有键由 `tools/hwrx_config.py` 映射为环境变量；**shell 中已设置的同名环境变量优先**，`tools/hwrx_config.py --force` 可让配置文件优先。值为 `null` 表示不设置该环境变量，交由 Monado 或驱动使用内部默认。
+配置文件：发布目录根部的 `hwrx.config.json`（`version: 2`）。运行时启动时由 `run_runtime.ps1` 按 `envmap.txt` 用纯 PowerShell 映射为环境变量；**shell 中已设置的同名环境变量优先**，需要配置文件优先时可在启动前执行 `python tools\hwrx_config.py --force`（开发辅助）。值为 `null` 表示不设置该环境变量，交由 Monado 或驱动使用内部默认。
 
 ### `compositor`（合成器 / 运行时）
 
@@ -363,7 +364,6 @@ Huawei-Vrglass-Runtime/
 | `compute` | 布尔 | `false` | 是否使用计算着色器路径 |
 | `null_compositor` | 布尔 | `false` | 空合成器（调试用） |
 | `log` | 字符串 | `"info"` | 合成器日志级别 |
-| `print_modes` | 布尔 | `false` | 启动时打印显示模式列表 |
 | `window_taskbar` | 布尔 | `false` | 合成器输出窗口是否占任务栏 / 进入 Alt+Tab（对应控制中心「输出窗口显示在任务栏」，保存后重启生效） |
 | `window_peek` | 字符串 \| null | `null` | Monado 自带桌面窥视窗口（`both` / `left` / `right`）；本项目预览窗见 `preview.*` |
 | `output_mode` | 字符串 | `"direct"` | 输出方式：`direct`（眼镜独占直通）/ `extended`（眼镜作为扩展显示器窗口） |
@@ -375,9 +375,6 @@ Huawei-Vrglass-Runtime/
 | `viewport_scale_percent` | 整数 | `100` | 告知应用的视口缩放百分比 |
 | `ipd_mm` | 数值 | `65` | IPD（毫米） |
 | `origin_offset_x` / `origin_offset_y` / `origin_offset_z` | 数值 \| null | `null` | 追踪原点偏移 |
-| `predict` | 布尔 | `true` | 位姿预测开关 |
-| `predict_gain` | 数值 | `1.0` | 预测增益 |
-| `predict_extra_ms` | 数值 | `0` | 额外预测时长（毫秒） |
 | `distortion_off` | 布尔 | `false` | 关闭畸变校正 |
 | `dist_gain` | 数值 | `1.0` | 畸变增益 |
 | `dist_edge` | 数值 \| null | `null` | 边缘畸变参数 |
@@ -393,7 +390,6 @@ Huawei-Vrglass-Runtime/
 | --- | --- | --- | --- |
 | `disable` | 布尔 | `false` | 禁用 huawei 驱动 |
 | `log` | 字符串 | `"info"` | 驱动日志级别 |
-| `autorecenter` | 布尔 | `true` | 自动回正 |
 | `vendor_frame` | 布尔 | `true` | 使用厂商帧数据 |
 | `origin_from_vendor` | 布尔 | `true` | 原点取自厂商数据 |
 | `seated_app_mode` | 字符串 | `"auto"` | 座位型应用兼容模式（`auto` 等） |
@@ -404,17 +400,9 @@ Huawei-Vrglass-Runtime/
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `hands` | 布尔 | `true` | 显示手模 |
 | `stick_deadzone_center` | 数值 \| null | `null` | 摇杆中心死区 |
 | `stick_deadzone_outer` | 数值 \| null | `null` | 摇杆外圈死区 |
 | `trigger_threshold` | 整数 | `2` | 扳机有效档位（5 档中的第几档起算按下） |
-| `ray_start` | 数值 | `0.04` | 射线起点 |
-| `ray_len` | 数值 | `1.6` | 射线长度 |
-| `ray_width` | 数值 | `0.014` | 射线宽度 |
-| `ray_clip` | 布尔 | `true` | 射线裁剪 |
-| `hit_z` | 数值 | `-1.2` | 命中平面 Z |
-| `cursor` | 布尔 | `true` | 显示光标 |
-| `cursor_size` | 数值 | `0.05` | 光标大小 |
 | `aim_q` | 字符串 \| null | `null` | 瞄准姿态覆盖 |
 
 ### `play_area`（安全区 / STAGE 边界）
@@ -436,31 +424,17 @@ Huawei-Vrglass-Runtime/
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enabled` | 布尔 | `true` | 是否启用桌面镜像窗 |
-| `auto` | 布尔 | `true` | 自动启动 |
-| `mode` | 字符串 | `"放在眼前"` | 桌面窗模式（放在眼前 / 固定位置 / 开发者模式下的平移到眼前） |
-| `compositor` | 布尔 | `false` | 是否由合成器绘制桌面（默认关闭，保持原始 1:1 窗口） |
-| `distance_m` | 数值 | `1.3` | 距离（米） |
-| `width_m` | 数值 | `1.8` | 宽度（米） |
-| `curvature_deg` | 数值 | `0` | 曲率（度） |
-| `opacity` | 数值 | `1.0` | 不透明度 |
-| `follow` | 布尔 | `true` | 跟随头部 |
-| `deadzone_deg` | 数值 | `6` | 跟随死区（度） |
-| `hold_deg` | 数值 | `2` | 保持角（度） |
-| `tau_s` | 数值 | `1.0` | 跟随时间常数（秒） |
-| `max_speed_deg` | 数值 | `100` | 最大跟随角速度（度/秒） |
-| `pitch_follow` | 数值 | `0.6` | 俯仰跟随系数 |
-| `brightness` | 数值 | `50` | 亮度 |
-| `distance_pct` | 数值 | `50` | 距离档位百分比 |
-| `height_pct` | 数值 | `50` | 高度档位百分比 |
-| `render_opt` | 布尔 | `true` | 渲染优化 |
-| `lock_view` | 布尔 | `false` | 锁定视角 |
-| `multiscreen` | 布尔 | `false` | 多屏模式 |
-| `rot_left` / `rot_right` | 字符串 | `"90 逆"` / `"90 顺"` | 左 / 右屏旋转 |
-| `pixel1to1` | 布尔 | `false` | 像素 1:1 显示 |
-| `distort` | 布尔 | `true` | 畸变校正 |
-| `enlarge` | 数值 | `1.6` | 放大倍数 |
-| `ss` | 数值 | `2.0` | 桌面镜像窗纹理超采样倍率（1.0–2.5，步进 0.5；V1.1.0 起默认 2.0，V1.0 为 2.5） |
-| `free` | 布尔 | `true` | 自由摆放 |
+| `auto` | 布尔 | `true` | 仅无应用时显示：`true` 仅在无 VR 应用运行时显示桌面，应用启动后隐藏；`false` 始终覆盖显示 |
+| `monitor_id` | 字符串 | 自动 | 所选显示器的稳定 PnP 设备 ID（优先使用）；VR 呼出菜单「切换屏幕」时与 `monitor` 一次原子写入 |
+| `monitor` | 字符串 | 自动 | 兼容旧版的显示编号（如 `\\.\DISPLAY2`）；仅当 `monitor_id` 无法匹配时作为回退 |
+| `mode` | 字符串 | `"放在眼前"` | 运行方式：放在眼前 / 固定在空间（开启开发者选项后额外提供“平移到眼前”调试项） |
+| `distance_pct` | 数值 | `50` | 放在眼前：屏幕远近档位（0–100，步进 5） |
+| `height_pct` | 数值 | `50` | 放在眼前：屏幕高度档位（0–100，步进 5） |
+| `distance_m` | 数值 | `1.3` | 固定在空间：屏幕距离（0.4–6.0 m） |
+| `follow_center` | 布尔 | `false` | 固定在空间：跟随中心（仅 6DoF 可开启，3DoF 自动清除且不可选）；屏幕中心位置固定，屏面始终正对头显 |
+| `width_m` | 数值 | `1.8` | 屏幕大小（宽度，米，0.3–8.0）；两种模式通用 |
+| `curvature_deg` | 数值 | `0` | 屏幕弯曲角度（0–160°，步进 5）；仅“放在眼前”模式可用，固定在空间模式禁用并强制为平面；曲率变化以屏幕中心为锚点保持位置不变 |
+| `opacity` | 数值 | `1.0` | 不透明度（0.10–1.00，步进 0.05） |
 
 ### `runtime` / `menu` / `preview` / `window` / `developer`
 
@@ -491,9 +465,6 @@ Huawei-Vrglass-Runtime/
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `hud` | 布尔 | `true` | 显示 HUD |
-| `grid` | 布尔 | `true` | 网格测试 |
-| `client_cheap` | 布尔 | `false` | 轻量客户端模式 |
 | `debug_gui` | 布尔 | `false` | 调试 GUI |
 | `print_options` | 布尔 | `false` | 打印选项 |
 | `debug_entrypoints` | 布尔 | `false` | 打印 OpenXR 入口 |
@@ -688,7 +659,7 @@ installer\build_installer.cmd <发布目录> <输出exe>
 ## FAQ 与故障排查
 
 **Q：启动运行时后眼镜黑屏，或 `run_runtime.ps1` 报“面板没有作为显示器挂在桌面上”？**
-A：先运行 `tools\hwrx-display-reset.ps1` 恢复显示输出，或断开眼镜 USB-C 10 秒再插上；面板点亮（`hwrx-light` / `hwrx-pcmode`）有概率失败，失败时重新连接官方助手后重试。
+A：先在控制中心首页点击“点亮眼镜”（停运行时 → 切回 PC 模式 → 厂商 HID PC-mode 指令 → 显示模式 90→70→90 重新初始化面板，最多等待 20 秒）；若仍黑屏，再运行 `tools\hwrx-display-reset.ps1`，或断开眼镜 USB-C 约 10 秒再插回。运行时启动期间 overlay 会申请显示器保持唤醒，避免静置休眠黑屏。
 
 **Q：`run_runtime.ps1` 提示官方助手正在运行并拒绝启动？**
 A：官方助手占用面板时本运行时不启动。通过桌面快捷方式 / 控制中心切换到 OpenXR（用 `HwrxStopConflicts` 高权限关闭官方助手），或直接运行 `OpenXR.exe`：若官方助手已打开，控制中心会提示“官方助手已打开，请关闭”并等待，手动关闭后自动继续。

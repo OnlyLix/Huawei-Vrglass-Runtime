@@ -217,12 +217,8 @@ ov_desktop_cfg_defaults(ov_desktop_cfg *c)
 	c->opacity = 1.0f;
 	c->follow = 1;
 	c->fixed = 1;
+	c->follow_center = 0;
 	c->height_pct = 50.0f;
-	c->deadzone = 6.0f;
-	c->hold = 2.0f;
-	c->tau = 0.6f;
-	c->max_speed = 90.0f;
-	c->pitch_follow = 0.6f;
 	c->dup_force = 0;
 	c->monitor[0] = '\0';
 	c->monitor_id[0] = '\0';
@@ -304,14 +300,23 @@ ov_desktop_cfg_load(ov_desktop_cfg *c)
 	if (cfg_kv(buf, "width", v, sizeof(v))) c->width = (float)atof(v);
 	if (cfg_kv(buf, "curvature", v, sizeof(v))) c->curvature = (float)atof(v);
 	if (cfg_kv(buf, "opacity", v, sizeof(v))) c->opacity = (float)atof(v);
-	if (cfg_kv(buf, "follow", v, sizeof(v))) c->follow = atoi(v);
-	if (cfg_kv(buf, "fixed", v, sizeof(v))) c->fixed = atoi(v);
+	bool has_follow = false;
+	bool has_fixed = false;
+	if (cfg_kv(buf, "follow", v, sizeof(v))) {
+		c->follow = atoi(v) ? 1 : 0;
+		has_follow = true;
+	}
+	if (cfg_kv(buf, "fixed", v, sizeof(v))) {
+		c->fixed = atoi(v) ? 1 : 0;
+		has_fixed = true;
+	}
+	/* Older control centres only wrote follow/free (no fixed): follow=1 was
+	 * "放在眼前" (head-locked) and follow=0 was "固定在空间". */
+	if (!has_fixed && has_follow) {
+		c->fixed = c->follow ? 0 : 1;
+	}
+	if (cfg_kv(buf, "follow_center", v, sizeof(v))) c->follow_center = atoi(v) ? 1 : 0;
 	if (cfg_kv(buf, "height_pct", v, sizeof(v))) c->height_pct = (float)atof(v);
-	if (cfg_kv(buf, "deadzone", v, sizeof(v))) c->deadzone = (float)atof(v);
-	if (cfg_kv(buf, "hold", v, sizeof(v))) c->hold = (float)atof(v);
-	if (cfg_kv(buf, "tau", v, sizeof(v))) c->tau = (float)atof(v);
-	if (cfg_kv(buf, "maxspeed", v, sizeof(v))) c->max_speed = (float)atof(v);
-	if (cfg_kv(buf, "pitch", v, sizeof(v))) c->pitch_follow = (float)atof(v);
 	if (cfg_kv(buf, "dup", v, sizeof(v))) c->dup_force = atoi(v) ? 1 : 2;
 	char mon[64];
 	if (cfg_kv(buf, "monitor", mon, sizeof(mon))) {
@@ -330,7 +335,6 @@ ov_desktop_cfg_load(ov_desktop_cfg *c)
 	if (c->curvature > 160.0f) c->curvature = 160.0f;
 	if (c->opacity < 0.05f) c->opacity = 0.05f;
 	if (c->opacity > 1.0f) c->opacity = 1.0f;
-	if (c->tau < 0.05f) c->tau = 0.05f;
 	if (c->height_pct < 0.0f) c->height_pct = 0.0f;
 	if (c->height_pct > 100.0f) c->height_pct = 100.0f;
 }
@@ -360,12 +364,53 @@ ov_desktop_geom(const float anchor[3],
 		out->size_w = c->width;
 		out->size_h = height;
 	} else {
+		/* Keep the arc midpoint at anchor + forward * distance regardless of
+		 * curvature: radius = width / theta only changes the bend behind it,
+		 * so adjusting curvature never pushes the screen nearer or farther. */
 		out->cylinder = true;
-		ov_quat_yaw_pitch(yaw, 0.0f, &out->qx, &out->qy, &out->qz, &out->qw);
-		out->px = anchor[0];
-		out->py = anchor[1] + y_off;
-		out->pz = anchor[2];
+		ov_quat_yaw_pitch(yaw, pitch, &out->qx, &out->qy, &out->qz, &out->qw);
+		float fx, fy, fz;
+		ov_quat_rotate(out->qx, out->qy, out->qz, out->qw, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
+		float cx = anchor[0] + fx * c->distance;
+		float cy = anchor[1] + fy * c->distance + y_off;
+		float cz = anchor[2] + fz * c->distance;
 		out->radius = c->width / theta;
+		out->px = cx - fx * out->radius;
+		out->py = cy - fy * out->radius;
+		out->pz = cz - fz * out->radius;
+		out->central_angle = theta;
+		out->aspect = c->width / height;
+	}
+}
+
+void
+ov_desktop_geom_at_center(const float center[3],
+                          float yaw,
+                          float pitch,
+                          const ov_desktop_cfg *c,
+                          float tex_aspect_h_over_w,
+                          ov_layer_geom *out)
+{
+	memset(out, 0, sizeof(*out));
+	float height = c->width * tex_aspect_h_over_w;
+	float theta = c->curvature * (float)M_PI / 180.0f;
+	if (theta < 0.02f) {
+		out->cylinder = false;
+		ov_quat_yaw_pitch(yaw, pitch, &out->qx, &out->qy, &out->qz, &out->qw);
+		out->px = center[0];
+		out->py = center[1];
+		out->pz = center[2];
+		out->size_w = c->width;
+		out->size_h = height;
+	} else {
+		out->cylinder = true;
+		ov_quat_yaw_pitch(yaw, pitch, &out->qx, &out->qy, &out->qz, &out->qw);
+		float fx, fy, fz;
+		ov_quat_rotate(out->qx, out->qy, out->qz, out->qw, 0.0f, 0.0f, -1.0f, &fx, &fy, &fz);
+		out->radius = c->width / theta;
+		out->px = center[0] - fx * out->radius;
+		out->py = center[1] - fy * out->radius;
+		out->pz = center[2] - fz * out->radius;
 		out->central_angle = theta;
 		out->aspect = c->width / height;
 	}

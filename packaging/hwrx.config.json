@@ -15,7 +15,6 @@
     "compute": false,
     "null_compositor": false,
     "log": "info",
-    "print_modes": false,
     "window_taskbar": false,
     "window_peek": null,
     "output_mode": "direct"
@@ -27,9 +26,6 @@
     "origin_offset_x": null,
     "origin_offset_y": null,
     "origin_offset_z": null,
-    "predict": true,
-    "predict_gain": 1.0,
-    "predict_extra_ms": 0,
     "distortion_off": false,
     "dist_gain": 1.00,
     "dist_edge": null,
@@ -45,7 +41,6 @@
     "_note": "huawei_hmd.c side.",
     "disable": false,
     "log": "info",
-    "autorecenter": true,
     "vendor_frame": true,
     "origin_from_vendor": true,
     "seated_app_mode": "auto",
@@ -53,18 +48,10 @@
     "pose_offset": null
   },
   "input": {
-    "_note": "controllers, aim ray, cursor and stick deadzone.",
-    "hands": true,
+    "_note": "controllers and stick deadzone.",
     "stick_deadzone_center": null,
     "stick_deadzone_outer": null,
     "trigger_threshold": 2,
-    "ray_start": 0.04,
-    "ray_len": 1.6,
-    "ray_width": 0.014,
-    "ray_clip": true,
-    "hit_z": -1.2,
-    "cursor": true,
-    "cursor_size": 0.05,
     "aim_q": null
   },
   "play_area": {
@@ -79,43 +66,23 @@
     "eye": 1.2
   },
   "debug": {
-    "hud": true,
-    "grid": true,
-    "client_cheap": false,
     "debug_gui": false,
     "print_options": false,
     "debug_entrypoints": false,
     "csv": null
   },
   "desktop": {
-    "_note": "desktop mode window (tools\\\\desktop\\\\hwrx-desktop). On save these keys are flattened to hwrx.desktop.state, which the window hot-reloads within 0.5 s - no runtime restart needed.",
+    "_note": "VR desktop overlay (hwrx-overlay.exe desktop). On save these keys are flattened to hwrx.desktop.state, which the overlay hot-reloads within 0.5 s - no runtime restart needed.",
     "enabled": true,
     "auto": true,
     "mode": "放在眼前",
-    "compositor": false,
     "distance_m": 1.3,
     "width_m": 1.8,
     "curvature_deg": 0,
     "opacity": 1.0,
-    "follow": true,
-    "deadzone_deg": 6,
-    "hold_deg": 2,
-    "tau_s": 1.0,
-    "max_speed_deg": 100,
-    "pitch_follow": 0.6,
-    "brightness": 50,
     "distance_pct": 50,
     "height_pct": 50,
-    "render_opt": true,
-    "lock_view": false,
-    "multiscreen": false,
-    "rot_left": "90 逆",
-    "rot_right": "90 顺",
-    "pixel1to1": false,
-    "distort": true,
-    "enlarge": 1.6,
-    "ss": 2.0,
-    "free": true
+    "follow_center": false
   },
   "runtime": {
     "idle_session": true

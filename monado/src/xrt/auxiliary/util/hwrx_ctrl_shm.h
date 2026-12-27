@@ -146,6 +146,7 @@ struct hwrx_shm_state
 	int32_t passthrough;      /*!< 1 while camera passthrough background is on */
 	int32_t ctrl_profile;     /*!< 0 Touch (oculus/touch_controller), 1 Generic (khr/generic_controller) */
 	int32_t btn_map[HWRX_BTN_COUNT]; /*!< physical button -> hwrx_btn_target */
+	int32_t pose_6dof;        /*!< 1 while the 6DoF kit is connected (3DoF fallback otherwise) */
 };
 
 struct hwrx_shm_ctrl
@@ -251,6 +252,7 @@ hwrx_shm_state_read(const struct hwrx_shm_ctrl *ctrl, struct hwrx_shm_state *out
 		for (int bi = 0; bi < HWRX_BTN_COUNT; bi++) {
 			st.btn_map[bi] = ctrl->state.btn_map[bi];
 		}
+		st.pose_6dof = ctrl->state.pose_6dof;
 		MemoryBarrier();
 		uint32_t s1 = ctrl->state_seq;
 		if (s0 == s1) {

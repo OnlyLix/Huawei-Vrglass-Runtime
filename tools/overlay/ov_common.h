@@ -86,12 +86,8 @@ struct ov_desktop_cfg
 	float opacity;
 	int follow;
 	int fixed;
+	int follow_center;
 	float height_pct;
-	float deadzone;
-	float hold;
-	float tau;
-	float max_speed;
-	float pitch_follow;
 	int dup_force;
 	char monitor[64]; /* selected desktop monitor device name, empty = auto */
 	char monitor_id[192]; /* stable PnP monitor DeviceID, survives DISPLAYn renumbering */
@@ -141,3 +137,11 @@ struct ov_layer_geom
 void
 ov_desktop_geom(const float anchor[3], float yaw, float pitch, const ov_desktop_cfg *c, float tex_aspect_h_over_w,
                 ov_layer_geom *out);
+
+/*! Same shape as ov_desktop_geom, but for a screen whose centre stays fixed
+ *  at `center` while its orientation turns to face the wearer (follow_center
+ *  billboard).  For a curved/cylinder screen the arc midpoint is kept at
+ *  `center` and the cylinder axis is placed behind it along the facing yaw. */
+void
+ov_desktop_geom_at_center(const float center[3], float yaw, float pitch, const ov_desktop_cfg *c,
+                          float tex_aspect_h_over_w, ov_layer_geom *out);

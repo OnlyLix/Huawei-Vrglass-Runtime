@@ -50,7 +50,6 @@ MAPPING = [
     ("compositor", "compute", "XRT_COMPOSITOR_COMPUTE", "bool"),
     ("compositor", "null_compositor", "XRT_COMPOSITOR_NULL", "flag"),
     ("compositor", "log", "XRT_COMPOSITOR_LOG", "str"),
-    ("compositor", "print_modes", "XRT_COMPOSITOR_PRINT_MODES", "flag"),
     # Output window (glasses picture) taskbar entry. Default off: the window is
     # created as a tool window so only the control centre sits in the taskbar.
     ("compositor", "window_taskbar", "HWRX_WINDOW_TASKBAR", "bool"),
@@ -78,9 +77,6 @@ MAPPING = [
     ("render", "origin_offset_x", "XRT_TRACKING_ORIGIN_OFFSET_X", "num"),
     ("render", "origin_offset_y", "XRT_TRACKING_ORIGIN_OFFSET_Y", "num"),
     ("render", "origin_offset_z", "XRT_TRACKING_ORIGIN_OFFSET_Z", "num"),
-    ("render", "predict", "HUAWEI_PREDICT", "bool"),
-    ("render", "predict_gain", "HUAWEI_PRED_GAIN", "num"),
-    ("render", "predict_extra_ms", "HUAWEI_PRED_EXTRA_MS", "num"),
     ("render", "distortion_off", "HUAWEI_DIST_OFF", "bool"),
     ("render", "dist_gain", "HUAWEI_DIST_GAIN", "num"),
     ("render", "dist_edge", "HUAWEI_DIST_EDGE", "num"),
@@ -95,23 +91,14 @@ MAPPING = [
     # ---- driver ----
     ("driver", "disable", "HUAWEI_DISABLE", "bool"),
     ("driver", "log", "HUAWEI_LOG", "str"),
-    ("driver", "autorecenter", "HUAWEI_AUTORECENTER", "bool"),
     ("driver", "vendor_frame", "HUAWEI_VENDOR_FRAME", "bool"),
     ("driver", "origin_from_vendor", "HUAWEI_ORIGIN_FROM_VENDOR", "bool"),
     ("driver", "pose_axis", "HUAWEI_POSE_AXIS", "str"),
     ("driver", "pose_offset", "HUAWEI_POSE_OFFSET", "str"),
     # ---- input ----
-    ("input", "hands", "HUAWEI_HANDS", "flag"),
     ("input", "stick_deadzone_center", "HUAWEI_STICK_DZ", "num"),
     ("input", "stick_deadzone_outer", "HUAWEI_STICK_DZ_OUT", "num"),
     ("input", "trigger_threshold", "HUAWEI_TRIG_THRESHOLD", "num"),
-    ("input", "ray_start", "HUAWEI_RAY_START", "num"),
-    ("input", "ray_len", "HUAWEI_RAY_LEN", "num"),
-    ("input", "ray_width", "HUAWEI_RAY_WIDTH", "num"),
-    ("input", "ray_clip", "HUAWEI_RAY_CLIP", "bool"),
-    ("input", "hit_z", "HUAWEI_HIT_Z", "num"),
-    ("input", "cursor", "HUAWEI_NO_CURSOR", "flag_inv"),
-    ("input", "cursor_size", "HUAWEI_CURSOR_SIZE", "num"),
     ("input", "aim_q", "HWRX_AIM_Q", "str"),
     # ---- CF20 fixed-position 3DoF handheld (tools/fusion/hwrx-fusion.exe) ----
     ("cf20", "enabled", "HWRX_CF20_ENABLE", "bool"),
@@ -130,19 +117,12 @@ MAPPING = [
     ("play_area", "floor", "HUAWEI_PLAY_FLOOR", "num"),
     ("play_area", "eye", "HUAWEI_PLAY_EYE", "num"),
     # ---- desktop mode ----
-    # "enabled" only starts the desktop window; "compositor" would draw the
-    # desktop inside the compositor, where every layer gets lens pre-distortion.
-    # Keep that off: the desktop must stay a raw, undistorted 1:1 window.
-    ("desktop", "compositor", "HUAWEI_DESKTOP", "bool"),
-    ("desktop", "monitor", "HUAWEI_DESKTOP_MONITOR", "num"),
+    # Debug-only texture size override; normal desktop size follows the monitor.
     ("desktop", "texture_w", "HUAWEI_DESKTOP_TEX_W", "num"),
     ("desktop", "texture_h", "HUAWEI_DESKTOP_TEX_H", "num"),
     # ---- passthrough ----
     ("passthrough", "camera", "HWRX_PT_CAM", "num"),
     # ---- debug ----
-    ("debug", "hud", "HUAWEI_NO_HUD", "flag_inv"),
-    ("debug", "grid", "GRIDTEST", "flag"),
-    ("debug", "client_cheap", "CLIENT_CHEAP", "bool"),
     ("debug", "debug_gui", "XRT_DEBUG_GUI", "flag"),
     ("debug", "print_options", "XRT_PRINT_OPTIONS", "flag"),
     ("debug", "debug_entrypoints", "OXR_DEBUG_ENTRYPOINTS", "flag"),

@@ -59,6 +59,11 @@ wmain(int argc, wchar_t **argv)
 	ov_log_open(role);
 	ov_log("start role=%s pid=%lu", role, (unsigned long)GetCurrentProcessId());
 
+	/* Keep the desktop display (and the glasses panel) awake while the runtime
+	 * is active. Otherwise Windows' display idle timeout (10 min by default)
+	 * can blank the USB panel and leave it dark until its mode is re-applied. */
+	SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+
 	OvXr *x = new OvXr();
 	bool run_ok = false;
 	bool inited = false;
@@ -111,6 +116,7 @@ wmain(int argc, wchar_t **argv)
 
 	ov_xr_fini(x);
 	delete x;
+	SetThreadExecutionState(ES_CONTINUOUS);
 	ov_log("exit role=%s ok=%d", role, (int)run_ok);
 	if (mx != NULL) {
 		ReleaseMutex(mx);

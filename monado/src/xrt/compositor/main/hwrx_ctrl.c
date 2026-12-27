@@ -16,6 +16,7 @@
 
 #include "main/hwrx_settings.h"
 #include "main/comp_passthrough.h"
+#include "../../drivers/huawei/huawei_interface.h"
 
 #include "os/os_time.h"
 
@@ -165,6 +166,7 @@ ctrl_publish_state_locked_proto(void)
 	g_ctrl->state.main_app_visible = g_main_visible ? 1u : 0u;
 	g_ctrl->state.passthrough = comp_passthrough_is_enabled() ? 1 : 0;
 	g_ctrl->state.ctrl_profile = g_ctrl_profile;
+	g_ctrl->state.pose_6dof = huawei_kit_connected() ? 1 : 0;
 	for (int bi = 0; bi < HWRX_BTN_COUNT; bi++) {
 		g_ctrl->state.btn_map[bi] = g_btn_map[bi];
 	}
