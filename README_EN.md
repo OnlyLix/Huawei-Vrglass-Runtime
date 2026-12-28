@@ -2,24 +2,26 @@
 
 > A native Windows OpenXR runtime for HUAWEI VR Glass (CV10) — unofficial community project, based on Monado 25.1.0, supporting 3DoF with the headset alone and 6DoF with the official 6DoF kit.
 
-![Version](https://img.shields.io/badge/version-V1.1.2-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.2** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
 
 - Project name: `Huawei-Vrglass-Runtime` (in use since V1.1.0; V1.0 release artifacts and the V1.1.x installer executable keep the old name `HWvrglass-Runtime`)
-- Current release: `V1.1.2` (previous release: `V1.1.1`; the original V1.1 is now numbered `V1.1.0`)
+- Current release: `V1.1.3` (previous release: `V1.1.1`; the original V1.1 is now numbered `V1.1.0`)
 - Repository: `https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> The V1.1.2 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
+> The V1.1.3 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
 
-### V1.1.2 highlights
+### V1.1.3 highlights
 
-- **Upgrade install: uninstall the old version first, install the new one, keep personal settings**: the GUI installer and `--install` silent mode detect an existing installation via the target directory, the `HKCU\Software\HWvrglass-Runtime` install record, desktop / Start Menu shortcuts, and the default install directory. After confirmation, personal settings are backed up to a temporary directory, the old version is fully stopped and uninstalled (restoring the previous OpenXR runtime and cleaning old scheduled tasks / PATH / shortcuts / install folder), then V1.1.2 files are extracted and the settings are restored.
-- **What is preserved**: `hwrx.config.json`; `hwrx.desktop.state` and `hwrx.desktop.state.*` (6DoF controller calibration, button mapping, profile selection, developer mode) at the root and under `tools\`; headset snapshots under `profiles\`; and custom controller profiles under `tools\fusion\profiles\` (bundled defaults `cf20-default.json` / `xinput-default.json` are replaced with the new versions). If backup or old-version uninstall fails, installation stops and keeps the backup without deleting old data. Manual `uninstall.exe` still removes all personal settings.
-- **Runtime hijack guard and blocklist**: an elevated scheduled task `HwrxGuard` keeps `tools\guard\hwrx-guard.exe` running with the runtime, terminating other OpenXR runtime processes (official assistant, SteamVR, registered runtime directories), restoring a changed 64/32-bit `ActiveRuntime`, and logging conflicts. The control center adds a Blocklist page to review entries and remove them (recorded in `blocked-removals.txt`, effective on the next runtime start). When the main menu is opened for the first time and the guard starts, it performs an initial scan of registered OpenXR runtime directories and runtime-related drivers/processes that may affect the display path; this one-time initialization may cause a brief stutter or frame-rate dip and normally finishes quickly, after which normal frame pacing resumes and only incremental checks are performed.
-- **Automatic panel recovery**: if the headset panel drops to `CM_PROB_PHANTOM` before start or after wake, `run_runtime.ps1` launches the official assistant once to re-enumerate the panel, closes it, and reruns pcmode/light; if still missing, startup aborts with a power-cycle hint instead of rendering to the primary monitor.
-- **Inherited features**: V1.1.2 carries over all V1.1.1 capabilities, including multi-monitor auto-selection and headset hot-plug, the in-VR "Switch screen" menu, desktop cursor mirroring, proportional control-center scaling with stepper buttons, the 32-bit runtime, panel wake-up / anti-black-screen handling, and the trimmed 58-setting set.
+**Release goal: optimize our runtime and overlays to deliver frames as efficiently and losslessly as possible, reduce runtime-side overhead, and let games make fuller use of GPU performance.**
 
+- **No idle spin in the runtime window message thread**: the `monado-service` Windows message loop now blocks in `MsgWaitForMultipleObjectsEx` (wakes immediately on any message, 100 ms is only an idle timeout, and drains all thread-queue messages). During gameplay `monado-service` CPU drops from about 112.9% to 15.6%, freeing roughly one full core.
+- **Lighter host helper processes**: `hwrx-watch` adds a per-PID module-scan cache (new PIDs scanned immediately, negative results rechecked in 5 s, positive in 15 s, full rescan when the main app becomes visible), reducing CPU from about 18.5% to 3.8%; `hwrx-panel` merges process snapshots, caches PID paths and lengthens the runtime-directory refresh period, reducing CPU from about 15.2% to 2.8%; `posehost` only throttles repeated `HOST haptic event` log lines without changing haptic events.
+- **Lighter overlay menu and desktop CPU paths**: the menu redraws and uploads its texture only when its version changes; the opaque desktop fast path uses 32-bit row copies and caches cursor shapes for 500 ms (animated cursor shape refresh can lag by up to about 0.5 s; pointer position and static cursors are unaffected).
+- **Desktop overlay GPU direct path**: desktop frames no longer go through GPU→CPU readback, row conversion and a full-frame 8 MB upload. On the same D3D11 device, the DXGI Desktop Duplication frame is copied with `CopySubresourceRegion` into a persistent GPU texture and blitted by a fullscreen shader directly into the OpenXR sRGB swapchain texture; the cursor is drawn as a separate small quad. CPU/GDI fallback and a 4-pixel black-frame probe every 30 frames are preserved. When the desktop is dynamically visible, CPU drops from about 25%–30% to 3.7%–5.9%, with no resolution reduction, color-depth reduction or lossy compression.
+- **Measured results (main development machine, NVIDIA GTX 1650, Venture gameplay)**: combined CPU of runtime + helpers + overlays drops from about 153.7% to 28.7% (about 1.25 cores saved, roughly 81% lower); total system CPU drops from 49.25% to 41.69%; average game fps is 88.15, median 90, p5 82.0; compose drops from 4.20 ms to 3.17 ms and present from 2.79 ms to 1.16 ms. The official 6DoF driver (`posehost`) is intentionally unchanged.
+- **Inherited features**: retains all V1.1.2 capabilities, including upgrade install with personal settings preserved, runtime hijack guard and blocklist, control-center runtime keep-alive and automatic recovery, phantom-panel recovery, the 32-bit runtime, multi-monitor selection/hot-plug and all existing features.
 > **Unofficial notice**
 > This is an open-source project developed by individuals / the community. It is not affiliated with, sponsored by, authorized by, or endorsed by Huawei or its affiliates.
 > “HUAWEI”, “HUAWEI VR Glass” and other names and trademarks belong to their respective owners; they are used here only to identify compatible devices.
@@ -273,8 +275,8 @@ Huawei-Vrglass-Runtime/
 
 ### Option A: Installer (Recommended)
 
-1. Download the latest V1.1.2 package `HWvrglass-Runtime-V1.1.2-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`, and the quick installation notes `README.txt`.
-2. Run `HWvrglass-Runtime-Setup-V1.1.2.exe` inside; Windows will prompt for UAC elevation.
+1. Download the latest V1.1.3 package `HWvrglass-Runtime-V1.1.3-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and the quick installation notes `README.txt`.
+2. Run `HWvrglass-Runtime-Setup-V1.1.3.exe` inside; Windows will prompt for UAC elevation.
 3. Complete the four-step Chinese wizard:
    - Welcome page: notice (non-profit open source, unrelated to Huawei, author and GitHub address);
    - Component paths page: auto-detect and confirm the four paths for official assistant / Steam / SteamVR / 6DoF driver (missing items can be browsed and selected manually);
@@ -530,7 +532,7 @@ python tools\hwrx_config.py --force    # config file takes precedence over exist
 ### Installer
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.2.exe                     # GUI wizard (default)
+HWvrglass-Runtime-Setup-V1.1.3.exe                     # GUI wizard (default)
   --check <output-file>                                      # detect local components and write results
   --install <dir> [--no-shortcuts] [--no-system]             # silent install to the specified directory (for automated tests)
 ```
@@ -611,7 +613,7 @@ The following environment variables are unset by default; behavior matches defau
 The repository contains no compiled binaries. For release, combine self-built exe / dll files with `packaging/` into the following directory (**do not** include any Huawei official files, SteamVR files, logs, or personal configuration):
 
 ```text
-HWvrglass-Runtime-V1.1.2/
+HWvrglass-Runtime-V1.1.3/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # compiled by build_installer.cmd and added here
@@ -647,8 +649,8 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 
 ### Release Artifacts
 
-- Current public version: `V1.1.2`
-  - `HWvrglass-Runtime-V1.1.2-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.2.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.2-使用说明.pdf`, and quick installation notes `README.txt`.
+- Current public version: `V1.1.3`
+  - `HWvrglass-Runtime-V1.1.3-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.3.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and quick installation notes `README.txt`.
   - SHA256 checksums are listed in `SHA256SUMS.txt` on the Release page.
 - Historical version: V1.0 (release artifacts keep the old project name `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`; not renamed)
 

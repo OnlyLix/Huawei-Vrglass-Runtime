@@ -325,8 +325,17 @@ public:
         ev->data.hapticVibration.fDurationSeconds = r.duration_s;
         ev->data.hapticVibration.fFrequency = 0.0f;
         ev->data.hapticVibration.fAmplitude = r.amplitude;
-        logf_("HOST haptic event cont=%llu comp=%u dur=%.3f amp=%.2f",
-              (unsigned long long)r.container, r.component, r.duration_s, r.amplitude);
+        /* A game can update haptics tens of times per second; logging and
+         * flushing every event bloated fakehost.log (3 MB / 20 min) on the
+         * same thread that feeds the vendor driver.  Keep a short prefix and
+         * one heartbeat line per 1000 events instead. */
+        static unsigned hap_log_n;
+        if (hap_log_n < 4u || (hap_log_n % 1000u) == 0u) {
+            logf_("HOST haptic event cont=%llu comp=%u dur=%.3f amp=%.2f (#%u)",
+                  (unsigned long long)r.container, r.component, r.duration_s, r.amplitude,
+                  hap_log_n + 1u);
+        }
+        hap_log_n++;
         return true;
     }
     void GetRawTrackedDevicePoses(float predicted, vr::TrackedDevicePose_t* arr, uint32_t count) override

@@ -49,6 +49,10 @@ struct comp_window_mswin
 	//! Monitor chosen at init time, and its work area.
 	HMONITOR monitor;
 	RECT monitor_rect;
+	//! Device name of the chosen monitor, used to detect hotplug / reassignment.
+	WCHAR monitor_device[64];
+	//! Set by WM_DISPLAYCHANGE / WM_DEVICECHANGE, consumed by the window loop.
+	bool display_dirty;
 
 	//! True when the user asked for an exclusive fullscreen mode switch.
 	bool want_exclusive;
@@ -61,6 +65,12 @@ struct comp_window_mswin
 	//! True when we actually switched the display mode and must restore it.
 	bool display_mode_changed;
 };
+
+#ifndef DBT_DEVICEARRIVAL
+#define DBT_DEVICEARRIVAL 0x8000
+#define DBT_DEVICEREMOVECOMPLETE 0x8004
+#define DBT_DEVNODES_CHANGED 0x0007
+#endif
 
 static WCHAR szWindowClass[] = L"Monado";
 static WCHAR szWindowData[] = L"MonadoWindow";
@@ -139,6 +149,14 @@ WndProc(HWND hWnd, unsigned int message, WPARAM wParam, LPARAM lParam)
 	case WM_PAINT:
 		// COMP_INFO(c, "WM_PAINT");
 		draw_window(hWnd, cwm);
+		break;
+	case WM_DISPLAYCHANGE:
+		cwm->display_dirty = true;
+		break;
+	case WM_DEVICECHANGE:
+		if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE || wParam == DBT_DEVNODES_CHANGED) {
+			cwm->display_dirty = true;
+		}
 		break;
 	case WM_QUIT:
 		// COMP_INFO(c, "WM_QUIT");
@@ -344,7 +362,7 @@ find_huawei_panel_device(wchar_t *out, size_t cap)
  *                             window (default 0: tool window, no taskbar entry)
  */
 static void
-comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
+comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
 {
 	const char *mon_env = getenv("XRT_COMPOSITOR_MONITOR");
 	const char *excl_env = getenv("XRT_COMPOSITOR_EXCLUSIVE");
@@ -375,17 +393,32 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w)
 	if (pick.best != NULL) {
 		w->monitor = pick.best;
 		w->monitor_rect = pick.best_rect;
-		COMP_INFO(w->base.base.c, "compositor monitor: %ldx%ld at (%ld,%ld)",
-		          (long)(w->monitor_rect.right - w->monitor_rect.left),
-		          (long)(w->monitor_rect.bottom - w->monitor_rect.top), (long)w->monitor_rect.left,
-		          (long)w->monitor_rect.top);
+		{
+			MONITORINFOEXW chosen;
+			U_ZERO(&chosen);
+			chosen.cbSize = sizeof(chosen);
+			if (GetMonitorInfoW(pick.best, (MONITORINFO *)&chosen)) {
+				wcsncpy_s(w->monitor_device, _countof(w->monitor_device), chosen.szDevice, _TRUNCATE);
+			} else {
+				w->monitor_device[0] = 0;
+			}
+		}
+		if (log_result) {
+			COMP_INFO(w->base.base.c, "compositor monitor: %ls %ldx%ld at (%ld,%ld)", w->monitor_device,
+			          (long)(w->monitor_rect.right - w->monitor_rect.left),
+			          (long)(w->monitor_rect.bottom - w->monitor_rect.top), (long)w->monitor_rect.left,
+			          (long)w->monitor_rect.top);
+		}
 	} else {
 		w->monitor = NULL;
 		w->monitor_rect.left = 0;
 		w->monitor_rect.top = 0;
 		w->monitor_rect.right = 1280;
 		w->monitor_rect.bottom = 720;
-		COMP_INFO(w->base.base.c, "no monitor found, falling back to 1280x720");
+		w->monitor_device[0] = 0;
+		if (log_result) {
+			COMP_INFO(w->base.base.c, "no monitor found, falling back to 1280x720");
+		}
 	}
 
 	w->want_exclusive = excl_env != NULL && excl_env[0] == '1';
@@ -597,6 +630,43 @@ hwrx_fg_guard(HWND hWnd)
 	(void)ok;
 }
 
+/*!
+ * Move/resize the existing fullscreen (or windowed) output window to the newly
+ * picked monitor after a display hotplug / desktop layout change. Moving the
+ * HWND keeps the Vulkan surface and swapchain alive; no window re-create needed.
+ */
+static void
+comp_window_mswin_reposition(struct comp_window_mswin *w)
+{
+	if (w->window == NULL || w->monitor == NULL) {
+		return;
+	}
+	if (w->display_mode_changed) {
+		comp_window_mswin_leave_exclusive(w);
+	}
+	const bool fullscreen = !w->want_windowed;
+	const LONG mon_w = w->monitor_rect.right - w->monitor_rect.left;
+	const LONG mon_h = w->monitor_rect.bottom - w->monitor_rect.top;
+	const LONG cx = fullscreen ? mon_w : mon_w / 2;
+	const LONG cy = fullscreen ? mon_h : mon_h / 2;
+	const int x = (int)(w->monitor_rect.left + (fullscreen ? 0 : mon_w / 4));
+	const int y = (int)(w->monitor_rect.top + (fullscreen ? 0 : mon_h / 4));
+	const DWORD style = fullscreen ? (WS_POPUP | WS_VISIBLE) : WS_OVERLAPPEDWINDOW;
+	const DWORD exstyle = w->want_taskbar ? 0 : WS_EX_TOOLWINDOW;
+	SetWindowLongW(w->window, GWL_STYLE, (LONG)style);
+	SetWindowLongW(w->window, GWL_EXSTYLE, (LONG)exstyle);
+	SetWindowPos(w->window, fullscreen ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, (int)cx, (int)cy,
+	             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	if (fullscreen) {
+		SetWindowPos(w->window, HWND_TOPMOST, x, y, (int)cx, (int)cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+	}
+	if (w->want_exclusive && fullscreen) {
+		comp_window_mswin_enter_exclusive(w);
+	}
+	COMP_INFO(w->base.base.c, "display change: output window retargeted to %ls %ldx%ld at (%d,%d) fullscreen=%d",
+	          w->monitor_device, (long)cx, (long)cy, x, y, (int)fullscreen);
+}
+
 static void
 comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 {
@@ -672,11 +742,15 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 	COMP_INFO(ct->c, "HWRX-FG keep-foreground mode=%d (0=off 1=session-only 2=always)", fg_mode);
 	ULONGLONG last_fg_check = 0;
 	ULONGLONG last_fg_log = 0;
+	ULONGLONG last_monitor_check = GetTickCount64();
 
 	while (os_thread_helper_is_running(&cwm->oth)) {
+		/* Block until a message arrives (or 100 ms for the periodic checks)
+		 * instead of spinning on PeekMessageW and burning a full CPU core. */
+		MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		// force handling messages.
 		MSG msg;
-		while (PeekMessageW(&msg, cwm->window, 0, 0, PM_REMOVE)) {
+		while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
 			TranslateMessage(&msg);
 			DispatchMessageW(&msg);
 #ifdef ALLOW_CLOSING_WINDOW
@@ -696,8 +770,41 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 			}
 #endif
 		}
+		ULONGLONG now = GetTickCount64();
+		/* Hotplug / display layout watchdog: the glasses panel can disappear
+		 * and come back at a different desktop coordinate. WM_DISPLAYCHANGE is
+		 * the fast path; the 1 s poll is a fallback for drivers that do not
+		 * broadcast it for every PnP event. */
+		if (cwm->display_dirty || now - last_monitor_check >= 1000) {
+			cwm->display_dirty = false;
+			last_monitor_check = now;
+			/* Re-evaluate the preferred target every time instead of only
+			 * checking whether the current monitor still exists. When the
+			 * glasses are unplugged we temporarily fall back to another
+			 * monitor; once the glasses come back the panel is preferred
+			 * again and we must retarget onto it. */
+			HMONITOR old_monitor = cwm->monitor;
+			RECT old_rect = cwm->monitor_rect;
+			WCHAR old_device[64];
+			wcsncpy_s(old_device, _countof(old_device), cwm->monitor_device, _TRUNCATE);
+			comp_window_mswin_pick_monitor(cwm, false);
+			if (cwm->monitor != NULL) {
+				bool changed = old_monitor == NULL || _wcsicmp(old_device, cwm->monitor_device) != 0 ||
+				               old_rect.left != cwm->monitor_rect.left || old_rect.top != cwm->monitor_rect.top ||
+				               old_rect.right != cwm->monitor_rect.right ||
+				               old_rect.bottom != cwm->monitor_rect.bottom;
+				if (changed) {
+					COMP_INFO(ct->c, "display change: monitor %ls %ldx%ld at (%ld,%ld) -> %ls %ldx%ld at (%ld,%ld)",
+					          old_device, (long)(old_rect.right - old_rect.left),
+					          (long)(old_rect.bottom - old_rect.top), (long)old_rect.left, (long)old_rect.top,
+					          cwm->monitor_device, (long)(cwm->monitor_rect.right - cwm->monitor_rect.left),
+					          (long)(cwm->monitor_rect.bottom - cwm->monitor_rect.top),
+					          (long)cwm->monitor_rect.left, (long)cwm->monitor_rect.top);
+					comp_window_mswin_reposition(cwm);
+				}
+			}
+		}
 		if (fg_mode != 0) {
-			ULONGLONG now = GetTickCount64();
 			if (now - last_fg_check >= 400) {
 				last_fg_check = now;
 				bool want = (fg_mode == 2) || hwrx_ctrl_main_app_visible();
@@ -812,7 +919,7 @@ comp_window_mswin_init(struct comp_target *ct)
 	ct->height = h;
 	COMP_INFO(ct->c, "panel size from device: %ux%u", w, h);
 
-	comp_window_mswin_pick_monitor(cwm);
+	comp_window_mswin_pick_monitor(cwm, true);
 
 	if (cwm->want_exclusive) {
 		comp_window_mswin_enter_exclusive(cwm);

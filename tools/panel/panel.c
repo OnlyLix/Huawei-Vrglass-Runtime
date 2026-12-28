@@ -1309,8 +1309,26 @@ pose_shm_alive(void)
 static void
 runtime_refresh(void)
 {
-	g_svc_running = proc_running(L"monado-service.exe");
-	g_host_running = proc_running(L"posehost.exe");
+	g_svc_running = false;
+	g_host_running = false;
+	/* One process snapshot for both names instead of two full walks at 2 Hz. */
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap != INVALID_HANDLE_VALUE) {
+		PROCESSENTRY32W pe = {0};
+		pe.dwSize = sizeof(pe);
+		if (Process32FirstW(snap, &pe)) {
+			do {
+				if (!g_svc_running && _wcsicmp(pe.szExeFile, L"monado-service.exe") == 0) {
+					g_svc_running = true;
+				}
+				if (!g_host_running && _wcsicmp(pe.szExeFile, L"posehost.exe") == 0) {
+					g_host_running = true;
+				}
+				if (g_svc_running && g_host_running) break;
+			} while (Process32NextW(snap, &pe));
+		}
+		CloseHandle(snap);
+	}
 	g_tracking = pose_shm_alive();
 }
 
@@ -1661,6 +1679,22 @@ find_other_runtime_procs(DWORD *pids, int maxp)
 	return n;
 }
 
+/* Hot-path conflict check.  The old version walked the whole process table
+ * once per known name (6 snapshots) and opened every process again in
+ * find_other_runtime_procs() every 500 ms (~15% of a CPU core just in the
+ * control centre).  Here one snapshot covers both the name list and the
+ * runtime-folder check; resolved paths are cached per pid and the registry
+ * folder list is refreshed every 10 s (a new process is still checked at
+ * once, and ActiveRuntime itself is watched separately every 2 s). */
+#define CONFLICT_CACHE_MAX 512
+struct conflict_proc_cache
+{
+	DWORD pid;
+	DWORD gen;
+	DWORD dirs_ver;
+	bool other;
+	wchar_t exe[64];
+};
 static bool
 conflict_proc_running(void)
 {
@@ -1668,13 +1702,107 @@ conflict_proc_running(void)
 		L"HwPCVRAssistant.exe", L"vrserver.exe", L"vrmonitor.exe",
 		L"vrcompositor.exe", L"vrdashboard.exe", L"vrwebhelper.exe"
 	};
-	for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
-		if (proc_running(names[i])) {
-			return true;
+	static wchar_t dirs[HWRX_MAX_RT_DIRS][600];
+	static int ndirs = -1;
+	static DWORD dirs_ver = 0;
+	static DWORD dirs_tick = 0;
+	static struct conflict_proc_cache cache[CONFLICT_CACHE_MAX];
+	static DWORD gen = 1;
+
+	DWORD now = GetTickCount();
+	if (ndirs < 0 || (DWORD)(now - dirs_tick) >= 10000u) {
+		wchar_t newdirs[HWRX_MAX_RT_DIRS][600];
+		int nnew = collect_other_runtime_dirs(newdirs);
+		bool changed = (ndirs != nnew);
+		if (!changed) {
+			for (int i = 0; i < nnew; i++) {
+				if (_wcsicmp(dirs[i], newdirs[i]) != 0) {
+					changed = true;
+					break;
+				}
+			}
 		}
+		if (changed) {
+			ndirs = nnew;
+			for (int i = 0; i < nnew; i++) {
+				wcsncpy_s(dirs[i], _countof(dirs[i]), newdirs[i], _TRUNCATE);
+			}
+			dirs_ver++;
+			if (dirs_ver == 0) dirs_ver = 1;
+		}
+		dirs_tick = now;
 	}
-	DWORD pids[32];
-	return find_other_runtime_procs(pids, 32) > 0;
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE) return false;
+	gen++;
+	if (gen == 0) gen = 1;
+	DWORD self = GetCurrentProcessId();
+	bool found = false;
+	PROCESSENTRY32W pe = {0};
+	pe.dwSize = sizeof(pe);
+	if (Process32FirstW(snap, &pe)) {
+		do {
+			DWORD pid = pe.th32ProcessID;
+			if (pid <= 4 || pid == self) continue;
+			for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+				if (_wcsicmp(pe.szExeFile, names[i]) == 0) {
+					found = true;
+					break;
+				}
+			}
+			if (found) break;
+			if (ndirs <= 0) continue;
+
+			int slot = -1;
+			int free_slot = -1;
+			for (int k = 0; k < CONFLICT_CACHE_MAX; k++) {
+				if (cache[k].pid == pid) {
+					slot = k;
+					break;
+				}
+				if (free_slot < 0 && cache[k].pid == 0) free_slot = k;
+			}
+			if (slot < 0) {
+				slot = (free_slot >= 0) ? free_slot : 0;
+				memset(&cache[slot], 0, sizeof(cache[slot]));
+				cache[slot].pid = pid;
+			}
+			if (_wcsicmp(cache[slot].exe, pe.szExeFile) != 0) {
+				wcsncpy_s(cache[slot].exe, _countof(cache[slot].exe), pe.szExeFile, _TRUNCATE);
+				cache[slot].dirs_ver = 0;
+				cache[slot].other = false;
+			}
+			cache[slot].gen = gen;
+			if (cache[slot].dirs_ver != dirs_ver) {
+				bool other = false;
+				HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+				if (hp != NULL) {
+					wchar_t path[700];
+					DWORD cap = _countof(path);
+					if (QueryFullProcessImageNameW(hp, 0, path, &cap) && !path_in_our_root(path)) {
+						for (int i = 0; i < ndirs; i++) {
+							if (path_in_dir(path, dirs[i])) {
+								other = true;
+								break;
+							}
+						}
+					}
+					CloseHandle(hp);
+				}
+				cache[slot].other = other;
+				cache[slot].dirs_ver = dirs_ver;
+			}
+			if (cache[slot].other) {
+				found = true;
+				break;
+			}
+		} while (Process32NextW(snap, &pe));
+	}
+	CloseHandle(snap);
+	for (int k = 0; k < CONFLICT_CACHE_MAX; k++) {
+		if (cache[k].pid != 0 && cache[k].gen != gen) cache[k].pid = 0;
+	}
+	return found;
 }
 
 static void
@@ -2287,8 +2415,16 @@ runtime_keeper_tick(void)
 	if (g_light_busy || g_runtime_worker_busy) return;
 	ULONGLONG now = GetTickCount64();
 
-	/* Other runtimes are not allowed to work on our OpenXR side. */
-	if (conflict_proc_running()) {
+	/* Other runtimes are not allowed to work on our OpenXR side.  Cache the
+	 * conflict verdict for 1 s: the timer ticks at 2 Hz, and a single check
+	 * is enough to catch a hijacker well before a 1 s poll interval matters. */
+	static ULONGLONG last_conflict_scan;
+	static bool conflict_seen;
+	if (now - last_conflict_scan >= 1000) {
+		last_conflict_scan = now;
+		conflict_seen = conflict_proc_running();
+	}
+	if (conflict_seen) {
 		if (now - g_last_conflict_clean > 4000 &&
 		    InterlockedCompareExchange(&g_conflict_busy, 1, 0) == 0) {
 			boot_log(L"keeper: conflicting runtime detected, closing");

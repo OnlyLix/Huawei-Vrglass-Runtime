@@ -101,6 +101,74 @@ has_openxr_loader(DWORD pid)
 	return found;
 }
 
+/* Module enumeration (CreateToolhelp32Snapshot(SNAPMODULE)) is expensive:
+ * doing it for every process every 500 ms cost ~15% of a core.  Cache the
+ * result per pid: new pids are checked immediately, negative results are
+ * rechecked every 5 s, positives every 15 s, and a fresh session
+ * (main_app_visible false -> true) forces one immediate rescan of all pids.
+ * The watchdog still spots a newly launched app on its first tick. */
+#define MOD_CACHE_MAX 512
+struct mod_cache_entry
+{
+	DWORD pid;
+	DWORD checked_ms;
+	DWORD gen;
+	bool is_app;
+	wchar_t exe[64];
+};
+static struct mod_cache_entry g_mod_cache[MOD_CACHE_MAX];
+static DWORD g_mod_cache_gen = 1;
+
+static bool
+has_openxr_loader_cached(DWORD pid, const wchar_t *exe, DWORD now, bool force)
+{
+	if (g_app_name[0] != 0) return true;
+	int slot = -1;
+	int free_slot = -1;
+	for (int i = 0; i < MOD_CACHE_MAX; i++) {
+		if (g_mod_cache[i].pid == pid) {
+			slot = i;
+			break;
+		}
+		if (free_slot < 0 && g_mod_cache[i].pid == 0) free_slot = i;
+	}
+	if (slot < 0) {
+		if (free_slot < 0) {
+			/* Table full (should not happen with 512 entries): reuse slot 0. */
+			slot = 0;
+		} else {
+			slot = free_slot;
+		}
+		memset(&g_mod_cache[slot], 0, sizeof(g_mod_cache[slot]));
+		g_mod_cache[slot].pid = pid;
+		wcsncpy_s(g_mod_cache[slot].exe, _countof(g_mod_cache[slot].exe), exe, _TRUNCATE);
+	}
+	if (_wcsicmp(g_mod_cache[slot].exe, exe) != 0) {
+		/* pid reused by a different executable */
+		wcsncpy_s(g_mod_cache[slot].exe, _countof(g_mod_cache[slot].exe), exe, _TRUNCATE);
+		g_mod_cache[slot].checked_ms = 0;
+		g_mod_cache[slot].is_app = false;
+	}
+	DWORD ttl = g_mod_cache[slot].is_app ? 15000u : 5000u;
+	if (force || g_mod_cache[slot].checked_ms == 0 ||
+	    (DWORD)(now - g_mod_cache[slot].checked_ms) >= ttl) {
+		g_mod_cache[slot].is_app = has_openxr_loader(pid);
+		g_mod_cache[slot].checked_ms = now == 0 ? 1u : now;
+	}
+	g_mod_cache[slot].gen = g_mod_cache_gen;
+	return g_mod_cache[slot].is_app;
+}
+
+static void
+mod_cache_prune(void)
+{
+	for (int i = 0; i < MOD_CACHE_MAX; i++) {
+		if (g_mod_cache[i].pid != 0 && g_mod_cache[i].gen != g_mod_cache_gen) {
+			g_mod_cache[i].pid = 0;
+		}
+	}
+}
+
 struct app_scan
 {
 	DWORD pid;
@@ -187,6 +255,8 @@ int wmain(int argc, wchar_t **argv)
 	DWORD stall_since = 0;
 	bool stalled = false;
 	bool state_seen = false;
+	bool last_app_visible = false;
+	bool force_module_rescan = false;
 	/* Per-pid bookkeeping: when did this app first look hung. */
 	struct
 	{
@@ -224,6 +294,8 @@ int wmain(int argc, wchar_t **argv)
 				state_seen = true;
 				logline("watch: control block found (heartbeat %lu ms)", st.runtime_tick_ms);
 			}
+			if (st.main_app_visible && !last_app_visible) force_module_rescan = true;
+			last_app_visible = st.main_app_visible;
 			if (st.runtime_tick_ms != last_tick) {
 				last_tick = st.runtime_tick_ms;
 				if (stalled) {
@@ -242,10 +314,12 @@ int wmain(int argc, wchar_t **argv)
 		} else if (state_seen) {
 			logline("watch: control block gone - runtime stopped while this watcher ran");
 			state_seen = false;
+			last_app_visible = false;
 		}
 
-		/* Walk the process table once per tick: cheap enough at 2 Hz and it
-		 * needs no registration from the app. */
+		/* Walk the process table once per tick; module lookups are cached per pid. */
+		g_mod_cache_gen++;
+		if (g_mod_cache_gen == 0) g_mod_cache_gen = 1;
 		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 		int apps = 0;
 		if (snap != INVALID_HANDLE_VALUE) {
@@ -256,7 +330,10 @@ int wmain(int argc, wchar_t **argv)
 					if (pe.th32ProcessID == 0 || pe.th32ProcessID == 4) continue;
 					if (_wcsicmp(pe.szExeFile, L"hwrx-watch.exe") == 0) continue;
 					if (g_app_name[0] != 0 && _wcsicmp(pe.szExeFile, g_app_name) != 0) continue;
-					if (!has_openxr_loader(pe.th32ProcessID)) continue;
+					if (!has_openxr_loader_cached(pe.th32ProcessID, pe.szExeFile, now,
+					                              force_module_rescan)) {
+						continue;
+					}
 					if (apps < 16) {
 						int slot = -1;
 						for (int k = 0; k < 16; k++) {
@@ -313,7 +390,9 @@ int wmain(int argc, wchar_t **argv)
 				} while (Process32NextW(snap, &pe));
 			}
 			CloseHandle(snap);
+			mod_cache_prune();
 		}
+		force_module_rescan = false;
 		if (apps == 0) {
 			for (int k = 0; k < 16; k++) seen[k].pid = 0;
 		}

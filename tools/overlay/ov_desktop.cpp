@@ -15,6 +15,7 @@
 
 #include <d3d11.h>
 #include <dxgi1_4.h>
+#include <d3dcompiler.h>
 #include <algorithm>
 
 /* ------------------------------------------------------------- capture */
@@ -25,6 +26,9 @@ struct DesktopCapture
 
 	ID3D11Device *dev = NULL;
 	ID3D11DeviceContext *ctx = NULL;
+	ID3D11Device *ext_dev = NULL; /* overlay's own D3D11 device (shared with swapchain) */
+	ID3D11DeviceContext *ext_ctx = NULL;
+	bool own_dev = true;
 	IDXGIOutputDuplication *dup = NULL;
 	ID3D11Texture2D *staging = NULL;
 	uint32_t cap_w = 0, cap_h = 0;
@@ -49,6 +53,46 @@ struct DesktopCapture
 	POINT last_cursor = {0, 0};
 	bool have_cursor = false;
 
+	/**
+	 * Borrow the overlay's D3D11 device so DXGI Desktop Duplication produces
+	 * textures on the same device as the OpenXR swapchain images. Enables the
+	 * GPU blit path (no CPU readback / full-frame UpdateSubresource).
+	 */
+	void
+	attach_device(ID3D11Device *d, ID3D11DeviceContext *c)
+	{
+		if (d == NULL || c == NULL) {
+			return;
+		}
+		ext_dev = d;
+		ext_ctx = c;
+		dev = d;
+		ctx = c;
+		own_dev = false;
+	}
+
+	/** Drop the borrowed device and go back to a private D3D11 device. */
+	void
+	detach_to_own_device(void)
+	{
+		if (staging) {
+			staging->Release();
+			staging = NULL;
+		}
+		if (dup) {
+			dup->Release();
+			dup = NULL;
+		}
+		if (!own_dev) {
+			dev = NULL;
+			ctx = NULL;
+		}
+		ext_dev = NULL;
+		ext_ctx = NULL;
+		own_dev = true;
+		cap_w = cap_h = 0;
+	}
+
 	void
 	close(void)
 	{
@@ -60,13 +104,19 @@ struct DesktopCapture
 			dup->Release();
 			dup = NULL;
 		}
-		if (ctx) {
-			ctx->Release();
-			ctx = NULL;
-		}
-		if (dev) {
-			dev->Release();
-			dev = NULL;
+		if (own_dev) {
+			if (ctx) {
+				ctx->Release();
+				ctx = NULL;
+			}
+			if (dev) {
+				dev->Release();
+				dev = NULL;
+			}
+		} else {
+			/* Keep the borrowed overlay device for the next session. */
+			dev = ext_dev;
+			ctx = ext_ctx;
 		}
 		if (gdi_bmp) {
 			DeleteObject(gdi_bmp);
@@ -117,17 +167,21 @@ static void
 convert_row(const uint8_t *src, uint8_t *dst, uint32_t w, float opacity, bool out_bgra)
 {
 	if (opacity >= 0.999f) {
+		if (out_bgra) {
+			/* Source rows are already B,G,R,X (DXGI BGRA or GDI DIB):
+			 * copy 32 bits at a time and force opaque alpha. */
+			const uint32_t *s = (const uint32_t *)(const void *)src;
+			uint32_t *d = (uint32_t *)(void *)dst;
+			for (uint32_t i = 0; i < w; i++) {
+				d[i] = s[i] | 0xFF000000u;
+			}
+			return;
+		}
 		for (uint32_t i = 0; i < w; i++) {
 			uint8_t b = src[i * 4 + 0], g = src[i * 4 + 1], r = src[i * 4 + 2];
-			if (out_bgra) {
-				dst[i * 4 + 0] = b;
-				dst[i * 4 + 1] = g;
-				dst[i * 4 + 2] = r;
-			} else {
-				dst[i * 4 + 0] = r;
-				dst[i * 4 + 1] = g;
-				dst[i * 4 + 2] = b;
-			}
+			dst[i * 4 + 0] = r;
+			dst[i * 4 + 1] = g;
+			dst[i * 4 + 2] = b;
 			dst[i * 4 + 3] = 255;
 		}
 		return;
@@ -191,32 +245,38 @@ cursor_bitmap_bgra(HBITMAP hbm, int *out_w, int *out_h, std::vector<uint8_t> &ou
 	return true;
 }
 
-static void
-overlay_cursor(std::vector<uint8_t> &out,
-               uint32_t tex_w,
-               uint32_t tex_h,
-               bool out_bgra,
-               int origin_x,
-               int origin_y,
-               float opacity)
+struct CursorShape
 {
-	if (tex_w == 0 || tex_h == 0 || out.size() < (size_t)tex_w * tex_h * 4) {
-		return;
-	}
-	CURSORINFO ci;
-	memset(&ci, 0, sizeof(ci));
-	ci.cbSize = sizeof(ci);
-	if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == NULL) {
-		return;
+	int hot_x = 0, hot_y = 0, w = 0, h = 0;
+	std::vector<uint8_t> bgra;
+};
+
+static CursorShape g_cshape;
+static HCURSOR g_cshape_h = NULL;
+static ULONGLONG g_cshape_ms = 0;
+static uint64_t g_cshape_ver = 0;
+
+/* Refresh the cached cursor bitmap when the HCURSOR changes or every 500 ms
+ * (animated cursors). Returns true when g_cshape holds a usable bitmap. */
+static bool
+cursor_shape_refresh(HCURSOR cur_h)
+{
+	ULONGLONG cur_ms = GetTickCount64();
+	if (cur_h == g_cshape_h && g_cshape_ms != 0 && cur_ms - g_cshape_ms < 500 && g_cshape.w > 0 && g_cshape.h > 0 &&
+	    !g_cshape.bgra.empty()) {
+		return true;
 	}
 	ICONINFO ii;
 	memset(&ii, 0, sizeof(ii));
-	if (!GetIconInfo(ci.hCursor, &ii)) {
-		return;
+	if (!GetIconInfo(cur_h, &ii)) {
+		g_cshape = CursorShape();
+		g_cshape_h = NULL;
+		g_cshape_ms = cur_ms;
+		++g_cshape_ver;
+		return false;
 	}
 	int hot_x = (int)ii.xHotspot;
 	int hot_y = (int)ii.yHotspot;
-
 	std::vector<uint8_t> cpx;
 	int cw = 0, ch = 0;
 	bool have = false;
@@ -233,8 +293,8 @@ overlay_cursor(std::vector<uint8_t> &out,
 				}
 			}
 			if (!any_alpha) {
-				/* Legacy cursor colour bitmap without an alpha channel: the
-				 * 1-bpp mask marks transparent pixels (bit set = keep screen). */
+				/* Legacy cursor colour bitmap without an alpha channel: the 1-bpp
+				 * mask marks transparent pixels (bit set = keep screen). */
 				std::vector<uint8_t> mask;
 				int mw = 0, mh = 0;
 				if (ii.hbmMask != NULL && cursor_bitmap_bgra(ii.hbmMask, &mw, &mh, mask) && mw == w && mh == h) {
@@ -297,12 +357,67 @@ overlay_cursor(std::vector<uint8_t> &out,
 	if (ii.hbmMask != NULL) {
 		DeleteObject(ii.hbmMask);
 	}
+	g_cshape_ms = cur_ms;
 	if (!have || cw <= 0 || ch <= 0) {
+		g_cshape = CursorShape();
+		g_cshape_h = NULL;
+		++g_cshape_ver;
+		return false;
+	}
+	g_cshape.bgra.swap(cpx);
+	g_cshape.hot_x = hot_x;
+	g_cshape.hot_y = hot_y;
+	g_cshape.w = cw;
+	g_cshape.h = ch;
+	g_cshape_h = cur_h;
+	++g_cshape_ver;
+	return true;
+}
+
+/* Snapshot of the current cursor (screen coords, hotspot, bitmap, version). */
+static bool
+cursor_now(int *sx, int *sy, int *hot_x, int *hot_y, int *w, int *h, const uint8_t **bgra, uint64_t *ver)
+{
+	CURSORINFO ci;
+	memset(&ci, 0, sizeof(ci));
+	ci.cbSize = sizeof(ci);
+	if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == NULL) {
+		return false;
+	}
+	if (!cursor_shape_refresh(ci.hCursor)) {
+		return false;
+	}
+	*sx = ci.ptScreenPos.x;
+	*sy = ci.ptScreenPos.y;
+	*hot_x = g_cshape.hot_x;
+	*hot_y = g_cshape.hot_y;
+	*w = g_cshape.w;
+	*h = g_cshape.h;
+	*bgra = g_cshape.bgra.data();
+	*ver = g_cshape_ver;
+	return true;
+}
+
+static void
+overlay_cursor(std::vector<uint8_t> &out,
+               uint32_t tex_w,
+               uint32_t tex_h,
+               bool out_bgra,
+               int origin_x,
+               int origin_y,
+               float opacity)
+{
+	if (tex_w == 0 || tex_h == 0 || out.size() < (size_t)tex_w * tex_h * 4) {
 		return;
 	}
-
-	int x0 = ci.ptScreenPos.x - hot_x - origin_x;
-	int y0 = ci.ptScreenPos.y - hot_y - origin_y;
+	int sx, sy, hot_x, hot_y, cw, ch;
+	const uint8_t *cpx = NULL;
+	uint64_t ver = 0;
+	if (!cursor_now(&sx, &sy, &hot_x, &hot_y, &cw, &ch, &cpx, &ver) || cpx == NULL) {
+		return;
+	}
+	int x0 = sx - hot_x - origin_x;
+	int y0 = sy - hot_y - origin_y;
 	float op = opacity;
 	if (op < 0.0f) op = 0.0f;
 	if (op > 1.0f) op = 1.0f;
@@ -1274,6 +1389,687 @@ poll_cfg(DesktopRun *d, long long *last_poll_ms)
 	}
 }
 
+/* ------------------------------------------------------------- GPU blit */
+/*
+ * The old desktop path copied every DXGI frame into a CPU staging texture,
+ * converted/marshalled it row by row and uploaded the whole frame with
+ * UpdateSubresource (8 MB per frame at 1080p). On a GPU-bottlenecked laptop
+ * that cost 20-30% of a CPU core while a full-screen animated desktop was
+ * visible. The GPU path keeps the DXGI frame on the overlay's own D3D11
+ * device, copies it into a persistent GPU texture and renders it (plus the
+ * hardware cursor) into the OpenXR swapchain image with a tiny shader pass.
+ */
+
+#define DGPU_CUR_TEX 128
+
+struct CursorDraw
+{
+	bool visible = false;
+	int sx = 0, sy = 0;
+	int hot_x = 0, hot_y = 0;
+	int w = 0, h = 0;
+	const uint8_t *bgra = NULL;
+	uint64_t ver = 0;
+};
+
+static void
+cursor_snapshot(CursorDraw *out)
+{
+	memset(out, 0, sizeof(*out));
+	const uint8_t *bgra = NULL;
+	out->visible = cursor_now(&out->sx, &out->sy, &out->hot_x, &out->hot_y, &out->w, &out->h, &bgra, &out->ver);
+	out->bgra = bgra;
+}
+
+struct DesktopGpu
+{
+	ID3D11Device *dev = NULL;
+	ID3D11DeviceContext *ctx = NULL;
+	ID3D11VertexShader *vs = NULL;
+	ID3D11PixelShader *ps = NULL;
+	ID3D11SamplerState *samp = NULL;
+	ID3D11RasterizerState *rs = NULL;
+	ID3D11BlendState *blend_opaque = NULL;
+	ID3D11BlendState *blend_alpha = NULL;
+	ID3D11Buffer *cb = NULL;
+
+	ID3D11Texture2D *frame_tex = NULL;
+	ID3D11ShaderResourceView *frame_srv = NULL;
+	uint32_t frame_w = 0, frame_h = 0;
+	DXGI_FORMAT frame_fmt = DXGI_FORMAT_UNKNOWN;
+
+	ID3D11Texture2D *cur_tex = NULL;
+	ID3D11ShaderResourceView *cur_srv = NULL;
+	uint64_t cur_uploaded_ver = 0;
+	int cur_tex_w = 0, cur_tex_h = 0;
+
+	ID3D11Texture2D *probe = NULL;
+	int black_streak = 0;
+	int grab_count = 0;
+
+	std::vector<ID3D11RenderTargetView *> rtvs;
+	bool ready = false;
+	bool failed = false;
+	bool have_frame = false;
+	int crop_x = 0, crop_y = 0;
+	int target_w = 0, target_h = 0;
+	bool target_srgb = false;
+	bool dumped = false;
+	char want_mon[64] = {0};
+
+	void
+	drop_rtvs(void)
+	{
+		for (size_t i = 0; i < rtvs.size(); i++) {
+			if (rtvs[i] != NULL) {
+				rtvs[i]->Release();
+			}
+		}
+		rtvs.clear();
+	}
+
+	void
+	drop_frame(void)
+	{
+		if (frame_srv) {
+			frame_srv->Release();
+			frame_srv = NULL;
+		}
+		if (frame_tex) {
+			frame_tex->Release();
+			frame_tex = NULL;
+		}
+		frame_w = frame_h = 0;
+		frame_fmt = DXGI_FORMAT_UNKNOWN;
+		have_frame = false;
+	}
+
+	void
+	release(void)
+	{
+		drop_rtvs();
+		drop_frame();
+		if (cur_srv) {
+			cur_srv->Release();
+			cur_srv = NULL;
+		}
+		if (cur_tex) {
+			cur_tex->Release();
+			cur_tex = NULL;
+		}
+		if (probe) {
+			probe->Release();
+			probe = NULL;
+		}
+		if (cb) {
+			cb->Release();
+			cb = NULL;
+		}
+		if (blend_opaque) {
+			blend_opaque->Release();
+			blend_opaque = NULL;
+		}
+		if (blend_alpha) {
+			blend_alpha->Release();
+			blend_alpha = NULL;
+		}
+		if (rs) {
+			rs->Release();
+			rs = NULL;
+		}
+		if (samp) {
+			samp->Release();
+			samp = NULL;
+		}
+		if (ps) {
+			ps->Release();
+			ps = NULL;
+		}
+		if (vs) {
+			vs->Release();
+			vs = NULL;
+		}
+		ready = false;
+	}
+};
+
+struct DgpuCB
+{
+	float rect[4];
+	float uvrect[4];
+	float flags[4];
+};
+
+static const char *k_dgpu_hlsl =
+	"cbuffer CB : register(b0) {\n"
+	"    float4 rect;\n"
+	"    float4 uvrect;\n"
+	"    float4 flags;\n"
+	"};\n"
+	"Texture2D src : register(t0);\n"
+	"SamplerState smp : register(s0);\n"
+	"struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+	"VSOut VSMain(uint vid : SV_VertexID) {\n"
+	"    float2 c = float2(vid & 1, (vid >> 1) & 1);\n"
+	"    VSOut o;\n"
+	"    o.pos = float4(lerp(rect.x, rect.z, c.x), lerp(rect.y, rect.w, c.y), 0.0, 1.0);\n"
+	"    o.uv = lerp(uvrect.xy, uvrect.zw, c);\n"
+	"    return o;\n"
+	"}\n"
+	"float4 PSMain(VSOut i) : SV_Target {\n"
+	"    float4 c = src.Sample(smp, i.uv);\n"
+	"    if (flags.z > 0.5) {\n"
+	"        c.r = c.r <= 0.04045 ? c.r / 12.92 : pow((c.r + 0.055) / 1.055, 2.4);\n"
+	"        c.g = c.g <= 0.04045 ? c.g / 12.92 : pow((c.g + 0.055) / 1.055, 2.4);\n"
+	"        c.b = c.b <= 0.04045 ? c.b / 12.92 : pow((c.b + 0.055) / 1.055, 2.4);\n"
+	"    }\n"
+	"    float a = lerp(c.a, 1.0, flags.x);\n"
+	"    return float4(c.rgb * (a * flags.y), a * flags.y);\n"
+	"}\n";
+
+static bool
+dgpu_compile(const char *entry, const char *target, ID3DBlob **out_blob)
+{
+	ID3DBlob *blob = NULL;
+	ID3DBlob *err = NULL;
+	HRESULT hr = D3DCompile(k_dgpu_hlsl, strlen(k_dgpu_hlsl), "hwrx_desktop_gpu", NULL, NULL, entry, target,
+	                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+	if (FAILED(hr) || blob == NULL) {
+		ov_log("desktop: GPU shader %s compile failed 0x%08lx: %s", entry, (unsigned long)hr,
+		       err != NULL ? (const char *)err->GetBufferPointer() : "");
+		if (err) {
+			err->Release();
+		}
+		if (blob) {
+			blob->Release();
+		}
+		return false;
+	}
+	if (err) {
+		err->Release();
+	}
+	*out_blob = blob;
+	return true;
+}
+
+static bool
+dgpu_init(DesktopGpu *g, ID3D11Device *dev, ID3D11DeviceContext *ctx, int tex_w, int tex_h, DXGI_FORMAT target_fmt)
+{
+	memset(g, 0, sizeof(*g));
+	g->dev = dev;
+	g->ctx = ctx;
+	g->target_w = tex_w;
+	g->target_h = tex_h;
+	g->target_srgb = (target_fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+	                  target_fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+
+	ID3DBlob *vsb = NULL, *psb = NULL;
+	if (!dgpu_compile("VSMain", "vs_5_0", &vsb) || !dgpu_compile("PSMain", "ps_5_0", &psb)) {
+		if (vsb) vsb->Release();
+		if (psb) psb->Release();
+		return false;
+	}
+	HRESULT hr = dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &g->vs);
+	if (SUCCEEDED(hr)) {
+		hr = dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &g->ps);
+	}
+	vsb->Release();
+	psb->Release();
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU shader create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	D3D11_SAMPLER_DESC sd;
+	memset(&sd, 0, sizeof(sd));
+	sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	sd.MaxLOD = D3D11_FLOAT32_MAX;
+	hr = dev->CreateSamplerState(&sd, &g->samp);
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU sampler create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	D3D11_RASTERIZER_DESC rd;
+	memset(&rd, 0, sizeof(rd));
+	rd.FillMode = D3D11_FILL_SOLID;
+	rd.CullMode = D3D11_CULL_NONE;
+	rd.DepthClipEnable = FALSE;
+	hr = dev->CreateRasterizerState(&rd, &g->rs);
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU rasterizer create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	D3D11_BLEND_DESC bd;
+	memset(&bd, 0, sizeof(bd));
+	bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	bd.RenderTarget[0].BlendEnable = FALSE;
+	hr = dev->CreateBlendState(&bd, &g->blend_opaque);
+	if (SUCCEEDED(hr)) {
+		bd.RenderTarget[0].BlendEnable = TRUE;
+		bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; /* PS outputs premultiplied colour */
+		bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+		bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+		bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+		bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		hr = dev->CreateBlendState(&bd, &g->blend_alpha);
+	}
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU blend state create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	D3D11_BUFFER_DESC cbd;
+	memset(&cbd, 0, sizeof(cbd));
+	cbd.ByteWidth = sizeof(DgpuCB);
+	cbd.Usage = D3D11_USAGE_DYNAMIC;
+	cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	hr = dev->CreateBuffer(&cbd, NULL, &g->cb);
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU constant buffer create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	D3D11_TEXTURE2D_DESC td;
+	memset(&td, 0, sizeof(td));
+	td.Width = DGPU_CUR_TEX;
+	td.Height = DGPU_CUR_TEX;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DYNAMIC;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	hr = dev->CreateTexture2D(&td, NULL, &g->cur_tex);
+	if (SUCCEEDED(hr)) {
+		hr = dev->CreateShaderResourceView((ID3D11Resource *)g->cur_tex, NULL, &g->cur_srv);
+	}
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU cursor texture create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	/* Small readback probe used to detect the all-black frames some drivers
+	 * return after a monitor topology change / secure desktop. */
+	memset(&td, 0, sizeof(td));
+	td.Width = 4;
+	td.Height = 1;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_STAGING;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	hr = dev->CreateTexture2D(&td, NULL, &g->probe);
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU probe texture create failed 0x%08lx", (unsigned long)hr);
+		g->release();
+		return false;
+	}
+
+	g->ready = true;
+	ov_log("desktop: GPU blit pipeline ready (%dx%d fmt=%d srgb=%d)", tex_w, tex_h, (int)target_fmt,
+	       g->target_srgb ? 1 : 0);
+	return true;
+}
+
+static bool
+dgpu_ensure_frame(DesktopGpu *g, uint32_t w, uint32_t h, DXGI_FORMAT srcfmt)
+{
+	if (g->frame_tex != NULL && g->frame_w == w && g->frame_h == h && g->frame_fmt == srcfmt) {
+		return true;
+	}
+	g->drop_frame();
+	D3D11_TEXTURE2D_DESC td;
+	memset(&td, 0, sizeof(td));
+	td.Width = w;
+	td.Height = h;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = srcfmt;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	HRESULT hr = g->dev->CreateTexture2D(&td, NULL, &g->frame_tex);
+	if (SUCCEEDED(hr)) {
+		hr = g->dev->CreateShaderResourceView((ID3D11Resource *)g->frame_tex, NULL, &g->frame_srv);
+	}
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU frame texture create failed 0x%08lx (%ux%u fmt=%d)", (unsigned long)hr, w, h,
+		       (int)srcfmt);
+		g->drop_frame();
+		return false;
+	}
+	g->frame_w = w;
+	g->frame_h = h;
+	g->frame_fmt = srcfmt;
+	return true;
+}
+
+static bool
+dgpu_upload_cursor(DesktopGpu *g, const CursorDraw *cur)
+{
+	if (!cur->visible || cur->bgra == NULL || cur->w <= 0 || cur->h <= 0 || cur->w > DGPU_CUR_TEX ||
+	    cur->h > DGPU_CUR_TEX) {
+		return false;
+	}
+	if (g->cur_uploaded_ver == cur->ver && g->cur_tex_w == cur->w && g->cur_tex_h == cur->h) {
+		return true;
+	}
+	D3D11_MAPPED_SUBRESOURCE map;
+	HRESULT hr = g->ctx->Map((ID3D11Resource *)g->cur_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
+	if (FAILED(hr)) {
+		return false;
+	}
+	uint8_t *dst = (uint8_t *)map.pData;
+	for (int y = 0; y < DGPU_CUR_TEX; y++) {
+		memset(dst + (size_t)y * map.RowPitch, 0, DGPU_CUR_TEX * 4);
+	}
+	for (int y = 0; y < cur->h; y++) {
+		memcpy(dst + (size_t)y * map.RowPitch, cur->bgra + (size_t)y * cur->w * 4, (size_t)cur->w * 4);
+	}
+	g->ctx->Unmap((ID3D11Resource *)g->cur_tex, 0);
+	g->cur_uploaded_ver = cur->ver;
+	g->cur_tex_w = cur->w;
+	g->cur_tex_h = cur->h;
+	return true;
+}
+
+static ID3D11RenderTargetView *
+dgpu_get_rtv(DesktopGpu *g, uint32_t idx, ID3D11Texture2D *tex, DXGI_FORMAT fmt)
+{
+	if (idx >= g->rtvs.size()) {
+		g->rtvs.resize(idx + 1, NULL);
+	}
+	if (g->rtvs[idx] != NULL) {
+		return g->rtvs[idx];
+	}
+	D3D11_RENDER_TARGET_VIEW_DESC rd;
+	memset(&rd, 0, sizeof(rd));
+	rd.Format = fmt;
+	rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+	HRESULT hr = g->dev->CreateRenderTargetView((ID3D11Resource *)tex, &rd, &g->rtvs[idx]);
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU RTV create failed 0x%08lx fmt=%d", (unsigned long)hr, (int)fmt);
+		g->rtvs[idx] = NULL;
+		return NULL;
+	}
+	return g->rtvs[idx];
+}
+
+static void
+dgpu_draw_target(DesktopGpu *g,
+                 ID3D11RenderTargetView *rtv,
+                 DXGI_FORMAT rtv_fmt,
+                 uint32_t tex_w,
+                 uint32_t tex_h,
+                 int origin_x,
+                 int origin_y,
+                 const CursorDraw *cur)
+{
+	ID3D11DeviceContext *ctx = g->ctx;
+	bool decode_srgb = (rtv_fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || rtv_fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+	D3D11_VIEWPORT vp;
+	vp.TopLeftX = vp.TopLeftY = 0.0f;
+	vp.Width = (float)tex_w;
+	vp.Height = (float)tex_h;
+	vp.MinDepth = 0.0f;
+	vp.MaxDepth = 1.0f;
+	ctx->RSSetViewports(1, &vp);
+	ctx->OMSetRenderTargets(1, &rtv, NULL);
+	ctx->RSSetState(g->rs);
+	ctx->IASetInputLayout(NULL);
+	ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	ctx->VSSetShader(g->vs, NULL, 0);
+	ctx->PSSetShader(g->ps, NULL, 0);
+	ctx->PSSetSamplers(0, 1, &g->samp);
+	ctx->OMSetBlendState(g->blend_opaque, NULL, 0xffffffff);
+
+	DgpuCB cb;
+	memset(&cb, 0, sizeof(cb));
+	/* Desktop fullscreen pass. */
+	cb.rect[0] = -1.0f; cb.rect[1] = 1.0f; cb.rect[2] = 1.0f; cb.rect[3] = -1.0f;
+	cb.uvrect[0] = 0.0f; cb.uvrect[1] = 0.0f; cb.uvrect[2] = 1.0f; cb.uvrect[3] = 1.0f;
+	cb.flags[0] = 1.0f; /* force opaque */
+	cb.flags[1] = 1.0f; /* opacity */
+	cb.flags[2] = decode_srgb ? 1.0f : 0.0f;
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (SUCCEEDED(ctx->Map((ID3D11Resource *)g->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
+		memcpy(map.pData, &cb, sizeof(cb));
+		ctx->Unmap((ID3D11Resource *)g->cb, 0);
+	}
+	ctx->VSSetConstantBuffers(0, 1, &g->cb);
+	ctx->PSSetConstantBuffers(0, 1, &g->cb);
+	ctx->PSSetShaderResources(0, 1, &g->frame_srv);
+	ctx->Draw(4, 0);
+
+	/* Cursor pass (straight-alpha sprite, premultiplied in the shader). */
+	if (cur != NULL && cur->visible && dgpu_upload_cursor(g, cur)) {
+		int x0 = cur->sx - cur->hot_x - origin_x;
+		int y0 = cur->sy - cur->hot_y - origin_y;
+		float l = (float)x0 / (float)tex_w * 2.0f - 1.0f;
+		float r = (float)(x0 + cur->w) / (float)tex_w * 2.0f - 1.0f;
+		float t = 1.0f - (float)y0 / (float)tex_h * 2.0f;
+		float b = 1.0f - (float)(y0 + cur->h) / (float)tex_h * 2.0f;
+		memset(&cb, 0, sizeof(cb));
+		cb.rect[0] = l; cb.rect[1] = t; cb.rect[2] = r; cb.rect[3] = b;
+		cb.uvrect[0] = 0.0f; cb.uvrect[1] = 0.0f;
+		cb.uvrect[2] = (float)cur->w / (float)DGPU_CUR_TEX;
+		cb.uvrect[3] = (float)cur->h / (float)DGPU_CUR_TEX;
+		cb.flags[0] = 0.0f; /* use sprite alpha */
+		cb.flags[1] = 1.0f;
+		cb.flags[2] = decode_srgb ? 1.0f : 0.0f;
+		if (SUCCEEDED(ctx->Map((ID3D11Resource *)g->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
+			memcpy(map.pData, &cb, sizeof(cb));
+			ctx->Unmap((ID3D11Resource *)g->cb, 0);
+		}
+		ID3D11ShaderResourceView *null_srv = NULL;
+		ctx->PSSetShaderResources(0, 1, &null_srv);
+		ctx->OMSetBlendState(g->blend_alpha, NULL, 0xffffffff);
+		ctx->PSSetShaderResources(0, 1, &g->cur_srv);
+		ctx->Draw(4, 0);
+	}
+	ID3D11RenderTargetView *null_rtv = NULL;
+	ID3D11ShaderResourceView *null_srv = NULL;
+	ctx->OMSetRenderTargets(1, &null_rtv, NULL);
+	ctx->PSSetShaderResources(0, 1, &null_srv);
+	ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+}
+
+static bool
+dgpu_grab(DesktopCapture *cap, DesktopGpu *g)
+{
+	if (cap->dup == NULL) {
+		/* Open duplication lazily on the first frame callback (after the
+		 * OpenXR session has begun); creating it before BeginSession can be
+		 * invalidated (DXGI_ERROR_ACCESS_LOST) when the compositor starts. */
+		char want[64] = {0};
+		snprintf(want, sizeof(want), "%s", g->want_mon[0] ? g->want_mon : cap->monitor_dev);
+		if (!dup_open(cap)) {
+			ov_log("desktop: GPU duplication open failed, falling back to CPU capture");
+			g->failed = true;
+			return false;
+		}
+		if (want[0] != '\0' && strcmp(cap->monitor_dev, want) != 0) {
+			ov_log("desktop: GPU device mirrors another output (%s, wanted %s), falling back to CPU capture",
+			       cap->monitor_dev, want);
+			g->failed = true;
+			return false;
+		}
+	}
+	DXGI_OUTDUPL_FRAME_INFO info;
+	IDXGIResource *res = NULL;
+	HRESULT hr = cap->dup->AcquireNextFrame(0, &info, &res);
+	if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+		return false;
+	}
+	if (FAILED(hr)) {
+		ov_log("desktop: GPU AcquireNextFrame 0x%08lx, falling back to CPU capture", (unsigned long)hr);
+		dup_drop(cap);
+		g->failed = true;
+		return false;
+	}
+	ID3D11Texture2D *tex = NULL;
+	if (res != NULL) {
+		res->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&tex);
+		res->Release();
+	}
+	if (tex == NULL) {
+		cap->dup->ReleaseFrame();
+		return false;
+	}
+	D3D11_TEXTURE2D_DESC desc;
+	tex->GetDesc(&desc);
+	int cx, cy, cw, ch;
+	crop_rect(cap->tex_w, cap->tex_h, (int)desc.Width, (int)desc.Height, &cx, &cy, &cw, &ch);
+	if (cw <= 0 || ch <= 0 || (uint32_t)cw != cap->tex_w || (uint32_t)ch != cap->tex_h) {
+		tex->Release();
+		cap->dup->ReleaseFrame();
+		return false;
+	}
+	if (!dgpu_ensure_frame(g, cap->tex_w, cap->tex_h, desc.Format)) {
+		tex->Release();
+		cap->dup->ReleaseFrame();
+		g->failed = true;
+		return false;
+	}
+	D3D11_BOX box;
+	box.left = (UINT)cx;
+	box.top = (UINT)cy;
+	box.front = 0;
+	box.right = (UINT)(cx + cw);
+	box.bottom = (UINT)(cy + ch);
+	box.back = 1;
+	g->ctx->CopySubresourceRegion((ID3D11Resource *)g->frame_tex, 0, 0, 0, 0, (ID3D11Resource *)tex, 0, &box);
+	tex->Release();
+	cap->dup->ReleaseFrame();
+	g->have_frame = true;
+	g->crop_x = cx;
+	g->crop_y = cy;
+	g->grab_count++;
+
+	/* Every 15 new frames, probe four pixels for the all-black failure mode. */
+	if ((g->grab_count % 30) == 0 && g->probe != NULL) {
+		UINT px[4] = {cap->tex_w / 4, cap->tex_w / 2, (cap->tex_w * 3) / 4, cap->tex_w / 2};
+		UINT py[4] = {cap->tex_h / 2, cap->tex_h / 4, cap->tex_h / 2, (cap->tex_h * 3) / 4};
+		for (int i = 0; i < 4; i++) {
+			D3D11_BOX pb;
+			pb.left = px[i];
+			pb.top = py[i];
+			pb.front = 0;
+			pb.right = px[i] + 1;
+			pb.bottom = py[i] + 1;
+			pb.back = 1;
+			g->ctx->CopySubresourceRegion((ID3D11Resource *)g->probe, 0, (UINT)i, 0, 0,
+			                              (ID3D11Resource *)g->frame_tex, 0, &pb);
+		}
+		D3D11_MAPPED_SUBRESOURCE pm;
+		if (SUCCEEDED(g->ctx->Map((ID3D11Resource *)g->probe, 0, D3D11_MAP_READ, 0, &pm))) {
+			const uint8_t *p = (const uint8_t *)pm.pData;
+			bool all_black = true;
+			for (int i = 0; i < 4; i++) {
+				if ((p[i * 4 + 0] | p[i * 4 + 1] | p[i * 4 + 2]) != 0) {
+					all_black = false;
+					break;
+				}
+			}
+			g->ctx->Unmap((ID3D11Resource *)g->probe, 0);
+			g->black_streak = all_black ? g->black_streak + 1 : 0;
+			if (g->black_streak >= 4) {
+				ov_log("desktop: GPU duplication frames are black, switching to GDI capture");
+				cap->gdi_mode = true;
+				cap->black_streak = 0;
+				cap->gdi_retry_ms = (long long)GetTickCount64();
+				g->black_streak = 0;
+				g->failed = true;
+				return true;
+			}
+		}
+	}
+	return true;
+}
+
+static void
+dgpu_dump_swapchain_bmp(DesktopGpu *g, ID3D11Texture2D *src, DXGI_FORMAT fmt, uint32_t tex_w, uint32_t tex_h,
+                        const char *path)
+{
+	D3D11_TEXTURE2D_DESC td;
+	memset(&td, 0, sizeof(td));
+	td.Width = tex_w;
+	td.Height = tex_h;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = fmt;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_STAGING;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D *stg = NULL;
+	HRESULT hr = g->dev->CreateTexture2D(&td, NULL, &stg);
+	if (FAILED(hr) || stg == NULL) {
+		ov_log("desktop: swapchain dump staging create failed 0x%08lx", (unsigned long)hr);
+		return;
+	}
+	g->ctx->CopySubresourceRegion((ID3D11Resource *)stg, 0, 0, 0, 0, (ID3D11Resource *)src, 0, NULL);
+	D3D11_MAPPED_SUBRESOURCE map;
+	hr = g->ctx->Map((ID3D11Resource *)stg, 0, D3D11_MAP_READ, 0, &map);
+	if (FAILED(hr)) {
+		ov_log("desktop: swapchain dump map failed 0x%08lx", (unsigned long)hr);
+		stg->Release();
+		return;
+	}
+	FILE *f = NULL;
+	fopen_s(&f, path, "wb");
+	if (f != NULL) {
+		uint32_t row_bytes = tex_w * 3;
+		uint32_t pad = (4 - (row_bytes & 3)) & 3;
+		uint32_t img_bytes = (row_bytes + pad) * tex_h;
+		uint8_t fh[14] = {0};
+		fh[0] = 'B'; fh[1] = 'M';
+		uint32_t total = 14 + 40 + img_bytes;
+		memcpy(fh + 2, &total, 4);
+		uint32_t off = 54;
+		memcpy(fh + 10, &off, 4);
+		fwrite(fh, 1, 14, f);
+		uint8_t ih[40] = {0};
+		uint32_t hs = 40;
+		memcpy(ih, &hs, 4);
+		int32_t w = (int32_t)tex_w, h = (int32_t)tex_h;
+		memcpy(ih + 4, &w, 4);
+		memcpy(ih + 8, &h, 4);
+		uint16_t planes = 1, bpp = 24;
+		memcpy(ih + 12, &planes, 2);
+		memcpy(ih + 14, &bpp, 2);
+		memcpy(ih + 20, &img_bytes, 4);
+		fwrite(ih, 1, 40, f);
+		const uint8_t *sb = (const uint8_t *)map.pData;
+		std::vector<uint8_t> row(row_bytes + pad, 0);
+		for (int y = (int)tex_h - 1; y >= 0; y--) {
+			const uint8_t *s = sb + (size_t)y * map.RowPitch;
+			for (uint32_t x = 0; x < tex_w; x++) {
+				row[x * 3 + 0] = s[x * 4 + 0];
+				row[x * 3 + 1] = s[x * 4 + 1];
+				row[x * 3 + 2] = s[x * 4 + 2];
+			}
+			fwrite(row.data(), 1, row.size(), f);
+		}
+		fclose(f);
+		ov_log("desktop: swapchain image dumped to %s", path);
+	}
+	g->ctx->Unmap((ID3D11Resource *)stg, 0);
+	stg->Release();
+}
+
 bool
 ov_run_desktop(OvXr *x)
 {
@@ -1324,14 +2120,39 @@ ov_run_desktop(OvXr *x)
 	std::vector<uint64_t> uploaded(img_count, 0);
 	std::vector<uint8_t> pixels((size_t)tex_w * tex_h * 4, 0);
 
+	/* Try the GPU blit path first. It needs DXGI duplication on the overlay's
+	 * own D3D11 device (same device as the OpenXR swapchain images), BGRA
+	 * output and an opaque desktop (opacity < 1 keeps the CPU path). If any
+	 * prerequisite is missing we transparently keep the old CPU capture path. */
+	DesktopGpu gpu_mem;
+	DesktopGpu *gpu = &gpu_mem;
+	bool use_gpu = false;
+	if (is_bgra && d->cfg.opacity >= 0.999f) {
+		cap->attach_device(x->dev, x->ctx);
+		snprintf(gpu->want_mon, sizeof(gpu->want_mon), "%s", cap->monitor_dev);
+		if (dgpu_init(gpu, x->dev, x->ctx, (int)tex_w, (int)tex_h, (DXGI_FORMAT)fmt)) {
+			use_gpu = true;
+			ov_log("desktop: GPU blit path enabled (%ux%u fmt=%d)", tex_w, tex_h, (int)fmt);
+		} else {
+			cap->detach_to_own_device();
+			ov_log("desktop: GPU capture unavailable, using CPU capture path");
+		}
+	}
+
 	uint64_t frame_ver = 0;
-	/* First fill so the screen is not black while waiting for a desktop change. */
-	{
-		const bool g0 = cap->gdi_mode;
-		(void)g0;
+	/* First fill so the screen is not black while waiting for a desktop change.
+	 * In GPU mode the first frame is pulled by the loop below. */
+	if (!use_gpu) {
 		if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
 			frame_ver = 1;
 		}
+	}
+	bool gpu_was_showing = false;
+	bool gpu_have_cursor_state = false;
+	CursorDraw gpu_last_cur;
+	const char *gpu_dump_path = getenv("HWRX_DESKTOP_GPU_DUMP");
+	if (gpu_dump_path == NULL || gpu_dump_path[0] == '\0') {
+		gpu_dump_path = NULL;
 	}
 
 	XrCompositionLayerQuad q_layer;
@@ -1394,9 +2215,22 @@ ov_run_desktop(OvXr *x)
 					cap->tex_h = tex_h;
 					pixels.assign((size_t)tex_w * tex_h * 4, 0);
 					uploaded.assign(img_count, 0);
-					frame_ver = 1;
-					if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
-						frame_ver++;
+					frame_ver = 0;
+					if (use_gpu) {
+						gpu->drop_rtvs();
+						gpu->drop_frame();
+						gpu->cur_uploaded_ver = 0;
+						gpu->black_streak = 0;
+						gpu->grab_count = 0;
+						gpu_have_cursor_state = false;
+						gpu_was_showing = false;
+						gpu->failed = false;
+						snprintf(gpu->want_mon, sizeof(gpu->want_mon), "%s", cap->monitor_dev);
+					}
+					if (!use_gpu) {
+						if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
+							frame_ver = 1;
+						}
 					}
 				} else {
 					cap->tex_w = tex_w;
@@ -1454,34 +2288,108 @@ ov_run_desktop(OvXr *x)
 		bool app_vis = st_ok && st.main_app_visible != 0;
 		bool show = d->cfg.on > 0 && !calib_on && (!d->cfg.auto_show || !app_vis);
 		if (!show) {
+			gpu_was_showing = false;
 			return;
 		}
-
-		if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
-			frame_ver++;
+		bool gpu_force_redraw = false;
+		if (!gpu_was_showing) {
+			gpu_was_showing = true;
+			gpu_force_redraw = true;
+		}
+		if (use_gpu && gpu->failed) {
+			ov_log("desktop: GPU path stopped, falling back to CPU capture");
+			gpu->release();
+			use_gpu = false;
+			if (gpu->want_mon[0] != '\0') {
+				snprintf(cap->monitor_dev, sizeof(cap->monitor_dev), "%s", gpu->want_mon);
+			}
+			cap->detach_to_own_device();
+			uploaded.assign(img_count, 0);
+			frame_ver = 0;
+			if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
+				frame_ver = 1;
+			}
 		}
 
-		uint32_t idx = 0;
-		XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-		XrResult r = xrAcquireSwapchainImage(sc, &ai, &idx);
-		if (r != XR_SUCCESS) {
-			return;
-		}
-		XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-		wi.timeout = XR_INFINITE_DURATION;
-		r = xrWaitSwapchainImage(sc, &wi);
-		if (r != XR_SUCCESS) {
-			/* Must still release; treat as unavailable this frame. */
+		if (use_gpu) {
+			bool new_frame = dgpu_grab(cap, gpu);
+			if (new_frame) {
+				frame_ver++;
+			}
+			if (gpu_force_redraw) {
+				frame_ver++;
+			}
+			CursorDraw cur;
+			cursor_snapshot(&cur);
+			bool cursor_changed = !gpu_have_cursor_state || cur.visible != gpu_last_cur.visible ||
+			                      cur.sx != gpu_last_cur.sx || cur.sy != gpu_last_cur.sy ||
+			                      cur.ver != gpu_last_cur.ver || cur.w != gpu_last_cur.w ||
+			                      cur.h != gpu_last_cur.h || cur.hot_x != gpu_last_cur.hot_x ||
+			                      cur.hot_y != gpu_last_cur.hot_y;
+			if (cursor_changed) {
+				gpu_last_cur = cur;
+				gpu_have_cursor_state = true;
+				frame_ver++;
+			}
+			uint32_t idx = 0;
+			XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+			XrResult r = xrAcquireSwapchainImage(sc, &ai, &idx);
+			if (r != XR_SUCCESS) {
+				return;
+			}
+			XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+			wi.timeout = XR_INFINITE_DURATION;
+			r = xrWaitSwapchainImage(sc, &wi);
+			if (r != XR_SUCCESS) {
+				XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+				xrReleaseSwapchainImage(sc, &ri);
+				return;
+			}
+			if (idx < img_count && gpu->have_frame && uploaded[idx] != frame_ver) {
+				ID3D11RenderTargetView *rtv = dgpu_get_rtv(gpu, idx, images[idx].texture, (DXGI_FORMAT)fmt);
+				if (rtv != NULL) {
+					int origin_x = cap->src_rect.left + gpu->crop_x;
+					int origin_y = cap->src_rect.top + gpu->crop_y;
+					dgpu_draw_target(gpu, rtv, (DXGI_FORMAT)fmt, tex_w, tex_h, origin_x, origin_y, &gpu_last_cur);
+					x->ctx->Flush();
+					uploaded[idx] = frame_ver;
+					if (gpu_dump_path != NULL && !gpu->dumped) {
+						dgpu_dump_swapchain_bmp(gpu, images[idx].texture, (DXGI_FORMAT)fmt, tex_w, tex_h, gpu_dump_path);
+						gpu->dumped = true;
+					}
+				} else {
+					gpu->failed = true;
+				}
+			}
 			XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
 			xrReleaseSwapchainImage(sc, &ri);
-			return;
+		} else {
+			if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
+				frame_ver++;
+			}
+
+			uint32_t idx = 0;
+			XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+			XrResult r = xrAcquireSwapchainImage(sc, &ai, &idx);
+			if (r != XR_SUCCESS) {
+				return;
+			}
+			XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+			wi.timeout = XR_INFINITE_DURATION;
+			r = xrWaitSwapchainImage(sc, &wi);
+			if (r != XR_SUCCESS) {
+				/* Must still release; treat as unavailable this frame. */
+				XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+				xrReleaseSwapchainImage(sc, &ri);
+				return;
+			}
+			if (idx < img_count && uploaded[idx] != frame_ver) {
+				x->ctx->UpdateSubresource(images[idx].texture, 0, NULL, pixels.data(), tex_w * 4, 0);
+				uploaded[idx] = frame_ver;
+			}
+			XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+			xrReleaseSwapchainImage(sc, &ri);
 		}
-		if (idx < img_count && uploaded[idx] != frame_ver) {
-			x->ctx->UpdateSubresource(images[idx].texture, 0, NULL, pixels.data(), tex_w * 4, 0);
-			uploaded[idx] = frame_ver;
-		}
-		XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-		xrReleaseSwapchainImage(sc, &ri);
 
 		/* The anchor lives in shm (compositor) coordinates; quad layers are
 		 * STAGE-space. Move the placed screen by the measured origin delta. */

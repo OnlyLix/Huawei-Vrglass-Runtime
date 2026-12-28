@@ -1499,6 +1499,7 @@ ov_run_menu(OvXr *x)
 			m->menu_ver++;
 			m->dirty = false;
 		}
+		bool copied = false;
 		if (idx < m->rts.size()) {
 			MenuRt &mr = m->rts[idx];
 			if (mr.rt == NULL) {
@@ -1529,15 +1530,16 @@ ov_run_menu(OvXr *x)
 					ov_log("menu: CreateTexture2D(menu RT) failed 0x%08lx", (unsigned long)hr);
 				}
 			}
-			if (mr.rt != NULL && mr.ver != m->menu_ver) {
+			if (mr.rt != NULL && mr.ver != m->menu_ver && mr.own != NULL) {
 				render_menu(*m, mr.rt);
 				mr.ver = m->menu_ver;
-			}
-			if (mr.rt != NULL && mr.own != NULL) {
 				x->ctx->CopyResource(images[idx].texture, mr.own);
+				copied = true;
 			}
 		}
-		x->ctx->Flush();
+		if (copied) {
+			x->ctx->Flush();
+		}
 		XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
 		xrReleaseSwapchainImage(sc, &ri);
 
