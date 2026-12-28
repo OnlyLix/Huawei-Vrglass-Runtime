@@ -101,12 +101,10 @@ has_openxr_loader(DWORD pid)
 	return found;
 }
 
-/* Module enumeration (CreateToolhelp32Snapshot(SNAPMODULE)) is expensive:
- * doing it for every process every 500 ms cost ~15% of a core.  Cache the
- * result per pid: new pids are checked immediately, negative results are
- * rechecked every 5 s, positives every 15 s, and a fresh session
- * (main_app_visible false -> true) forces one immediate rescan of all pids.
- * The watchdog still spots a newly launched app on its first tick. */
+/* 模块枚举（CreateToolhelp32Snapshot(SNAPMODULE)）开销很大：每 500 ms 对所有进程执行一次约占用 15% 单核 CPU。
+ * 按 PID 缓存结果：新 PID 立即检查，未命中每 5 秒复核，命中每 15 秒复核；
+ * 新会话（main_app_visible 从 false 变为 true）会立即强制全量重扫一次。
+ * 看门狗仍能在新应用启动后的第一个 tick 发现它。 */
 #define MOD_CACHE_MAX 512
 struct mod_cache_entry
 {
@@ -134,7 +132,7 @@ has_openxr_loader_cached(DWORD pid, const wchar_t *exe, DWORD now, bool force)
 	}
 	if (slot < 0) {
 		if (free_slot < 0) {
-			/* Table full (should not happen with 512 entries): reuse slot 0. */
+			/* 表已满（512 项下不应发生）：复用槽位 0。 */
 			slot = 0;
 		} else {
 			slot = free_slot;
@@ -144,7 +142,7 @@ has_openxr_loader_cached(DWORD pid, const wchar_t *exe, DWORD now, bool force)
 		wcsncpy_s(g_mod_cache[slot].exe, _countof(g_mod_cache[slot].exe), exe, _TRUNCATE);
 	}
 	if (_wcsicmp(g_mod_cache[slot].exe, exe) != 0) {
-		/* pid reused by a different executable */
+		/* PID 被另一可执行文件复用 */
 		wcsncpy_s(g_mod_cache[slot].exe, _countof(g_mod_cache[slot].exe), exe, _TRUNCATE);
 		g_mod_cache[slot].checked_ms = 0;
 		g_mod_cache[slot].is_app = false;
@@ -317,7 +315,7 @@ int wmain(int argc, wchar_t **argv)
 			last_app_visible = false;
 		}
 
-		/* Walk the process table once per tick; module lookups are cached per pid. */
+		/* 每个 tick 遍历一次进程表；模块查询结果按 PID 缓存。 */
 		g_mod_cache_gen++;
 		if (g_mod_cache_gen == 0) g_mod_cache_gen = 1;
 		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);

@@ -325,10 +325,9 @@ public:
         ev->data.hapticVibration.fDurationSeconds = r.duration_s;
         ev->data.hapticVibration.fFrequency = 0.0f;
         ev->data.hapticVibration.fAmplitude = r.amplitude;
-        /* A game can update haptics tens of times per second; logging and
-         * flushing every event bloated fakehost.log (3 MB / 20 min) on the
-         * same thread that feeds the vendor driver.  Keep a short prefix and
-         * one heartbeat line per 1000 events instead. */
+        /* 游戏可能每秒更新几十次震动事件；逐条写日志并刷新会把 fakehost.log 撑大
+         * （20 分钟约 3 MB），而且这些 I/O 还发生在给厂商驱动喂数据的同一线程上。
+         * 这里只保留开头几条，之后每 1000 条打一条心跳日志。 */
         static unsigned hap_log_n;
         if (hap_log_n < 4u || (hap_log_n % 1000u) == 0u) {
             logf_("HOST haptic event cont=%llu comp=%u dur=%.3f amp=%.2f (#%u)",

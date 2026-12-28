@@ -14,7 +14,7 @@
 
 ### V1.1.3 highlights
 
-**Release goal: optimize our runtime and overlays to deliver frames as efficiently and losslessly as possible, reduce runtime-side overhead, and let games make fuller use of GPU performance.**
+**Release plan: make our runtime and overlays deliver frames as efficiently and losslessly as possible, reduce runtime-side overhead, and leave more performance headroom for games; concrete changes, measurements and completed checks are listed below.**
 
 - **No idle spin in the runtime window message thread**: the `monado-service` Windows message loop now blocks in `MsgWaitForMultipleObjectsEx` (wakes immediately on any message, 100 ms is only an idle timeout, and drains all thread-queue messages). During gameplay `monado-service` CPU drops from about 112.9% to 15.6%, freeing roughly one full core.
 - **Lighter host helper processes**: `hwrx-watch` adds a per-PID module-scan cache (new PIDs scanned immediately, negative results rechecked in 5 s, positive in 15 s, full rescan when the main app becomes visible), reducing CPU from about 18.5% to 3.8%; `hwrx-panel` merges process snapshots, caches PID paths and lengthens the runtime-directory refresh period, reducing CPU from about 15.2% to 2.8%; `posehost` only throttles repeated `HOST haptic event` log lines without changing haptic events.

@@ -49,9 +49,9 @@ struct comp_window_mswin
 	//! Monitor chosen at init time, and its work area.
 	HMONITOR monitor;
 	RECT monitor_rect;
-	//! Device name of the chosen monitor, used to detect hotplug / reassignment.
+	//! 所选显示器的设备名，用于检测热插拔或显示器重新分配。
 	WCHAR monitor_device[64];
-	//! Set by WM_DISPLAYCHANGE / WM_DEVICECHANGE, consumed by the window loop.
+	//! 由 WM_DISPLAYCHANGE / WM_DEVICECHANGE 置位，由窗口循环消费。
 	bool display_dirty;
 
 	//! True when the user asked for an exclusive fullscreen mode switch.
@@ -631,9 +631,8 @@ hwrx_fg_guard(HWND hWnd)
 }
 
 /*!
- * Move/resize the existing fullscreen (or windowed) output window to the newly
- * picked monitor after a display hotplug / desktop layout change. Moving the
- * HWND keeps the Vulkan surface and swapchain alive; no window re-create needed.
+ * 在显示器热插拔或桌面布局变化后，把已有的全屏（或窗口化）输出窗口移动/缩放到新选中的显示器。
+ * 移动同一个 HWND 可保持 Vulkan surface 与交换链存活，无需重建窗口。
  */
 static void
 comp_window_mswin_reposition(struct comp_window_mswin *w)
@@ -745,8 +744,7 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 	ULONGLONG last_monitor_check = GetTickCount64();
 
 	while (os_thread_helper_is_running(&cwm->oth)) {
-		/* Block until a message arrives (or 100 ms for the periodic checks)
-		 * instead of spinning on PeekMessageW and burning a full CPU core. */
+		/* 阻塞等待消息到达（或最多 100 ms 用于周期检查），避免在 PeekMessageW 上空转并占满一个 CPU 核心。 */
 		MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		// force handling messages.
 		MSG msg;
@@ -771,18 +769,13 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 #endif
 		}
 		ULONGLONG now = GetTickCount64();
-		/* Hotplug / display layout watchdog: the glasses panel can disappear
-		 * and come back at a different desktop coordinate. WM_DISPLAYCHANGE is
-		 * the fast path; the 1 s poll is a fallback for drivers that do not
-		 * broadcast it for every PnP event. */
+		/* 热插拔/显示布局看门狗：眼镜面板可能消失，也可能在桌面坐标变化后重新出现。
+		 * WM_DISPLAYCHANGE 是快速路径；1 秒轮询用于兜底那些不会为每次 PnP 事件广播该消息的驱动。 */
 		if (cwm->display_dirty || now - last_monitor_check >= 1000) {
 			cwm->display_dirty = false;
 			last_monitor_check = now;
-			/* Re-evaluate the preferred target every time instead of only
-			 * checking whether the current monitor still exists. When the
-			 * glasses are unplugged we temporarily fall back to another
-			 * monitor; once the glasses come back the panel is preferred
-			 * again and we must retarget onto it. */
+			/* 每次都重新评估首选目标，而不是只检查当前显示器是否还在。眼镜拔出时我们临时回退到其他显示器；
+			 * 眼镜插回后应重新优先选择眼镜面板，因此必须重新定位过去。 */
 			HMONITOR old_monitor = cwm->monitor;
 			RECT old_rect = cwm->monitor_rect;
 			WCHAR old_device[64];

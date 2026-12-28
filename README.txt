@@ -11,8 +11,8 @@
     压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
   · 版本编号：V1.1.3 为当前版；上一版为 V1.1.2；更早版本见 CHANGELOG.txt（历史附件名保留）。
-  · V1.1.3 更新（版本目标：优化自研运行时与 overlay，尽可能高效、无损传输画面，减少运行时开销，
-    让游戏更充分利用显卡性能）：① monado-service 窗口消息循环由空轮询改为阻塞等待，游戏期
+  · V1.1.3 计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时开销，
+    把更多性能留给游戏使用。主要优化：① monado-service 窗口消息循环由空轮询改为阻塞等待，游戏期
     CPU 从 112.9% 降至 15.6%；② hwrx-watch / hwrx-panel 增加扫描缓存与快照复用（CPU 分别
     18.5%→3.8%、15.2%→2.8%），posehost 仅限制重复震动日志；③ overlay 菜单按版本重绘，桌面
     不透明拷贝与光标缓存减负；④ 桌面 overlay 改为同设备 GPU 直传（DXGI 帧直接拷贝到 GPU

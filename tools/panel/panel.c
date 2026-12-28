@@ -1311,7 +1311,7 @@ runtime_refresh(void)
 {
 	g_svc_running = false;
 	g_host_running = false;
-	/* One process snapshot for both names instead of two full walks at 2 Hz. */
+	/* 两个进程名共用一次进程快照，而不是每秒 2 次各遍历一遍完整进程表。 */
 	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 	if (snap != INVALID_HANDLE_VALUE) {
 		PROCESSENTRY32W pe = {0};
@@ -1679,13 +1679,10 @@ find_other_runtime_procs(DWORD *pids, int maxp)
 	return n;
 }
 
-/* Hot-path conflict check.  The old version walked the whole process table
- * once per known name (6 snapshots) and opened every process again in
- * find_other_runtime_procs() every 500 ms (~15% of a CPU core just in the
- * control centre).  Here one snapshot covers both the name list and the
- * runtime-folder check; resolved paths are cached per pid and the registry
- * folder list is refreshed every 10 s (a new process is still checked at
- * once, and ActiveRuntime itself is watched separately every 2 s). */
+/* 热点路径冲突检查。旧实现每 500 ms 按每个已知进程名遍历一次完整进程表（共 6 次快照），
+ * 又在 find_other_runtime_procs() 里重新打开每个进程（仅控制中心就约占一个 CPU 核心的 15%）。
+ * 现在一次快照同时覆盖名称列表和运行时目录检查；解析出的路径按 PID 缓存，注册表中的目录列表每 10 秒刷新一次
+ * （新进程仍会立即检查，ActiveRuntime 本身另有每 2 秒一次的独立监视）。 */
 #define CONFLICT_CACHE_MAX 512
 struct conflict_proc_cache
 {
@@ -2415,9 +2412,8 @@ runtime_keeper_tick(void)
 	if (g_light_busy || g_runtime_worker_busy) return;
 	ULONGLONG now = GetTickCount64();
 
-	/* Other runtimes are not allowed to work on our OpenXR side.  Cache the
-	 * conflict verdict for 1 s: the timer ticks at 2 Hz, and a single check
-	 * is enough to catch a hijacker well before a 1 s poll interval matters. */
+	/* 不允许其他运行时在我们的 OpenXR 一侧工作。冲突判定结果缓存 1 秒：定时器每秒触发 2 次，
+	 * 单次检查已足以在 1 秒轮询间隔内捕获抢占者。 */
 	static ULONGLONG last_conflict_scan;
 	static bool conflict_seen;
 	if (now - last_conflict_scan >= 1000) {

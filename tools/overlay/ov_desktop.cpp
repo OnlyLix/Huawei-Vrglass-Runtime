@@ -26,7 +26,7 @@ struct DesktopCapture
 
 	ID3D11Device *dev = NULL;
 	ID3D11DeviceContext *ctx = NULL;
-	ID3D11Device *ext_dev = NULL; /* overlay's own D3D11 device (shared with swapchain) */
+	ID3D11Device *ext_dev = NULL; /* 借用的 overlay 自身 D3D11 设备（与交换链共享） */
 	ID3D11DeviceContext *ext_ctx = NULL;
 	bool own_dev = true;
 	IDXGIOutputDuplication *dup = NULL;
@@ -54,9 +54,9 @@ struct DesktopCapture
 	bool have_cursor = false;
 
 	/**
-	 * Borrow the overlay's D3D11 device so DXGI Desktop Duplication produces
-	 * textures on the same device as the OpenXR swapchain images. Enables the
-	 * GPU blit path (no CPU readback / full-frame UpdateSubresource).
+	 * 借用 overlay 自身的 D3D11 设备，使 DXGI Desktop Duplication 在与 OpenXR
+	 * 交换链图像相同的设备上生成纹理，从而启用 GPU 直传路径
+	 * （无需 CPU 回读和整帧 UpdateSubresource）。
 	 */
 	void
 	attach_device(ID3D11Device *d, ID3D11DeviceContext *c)
@@ -71,7 +71,7 @@ struct DesktopCapture
 		own_dev = false;
 	}
 
-	/** Drop the borrowed device and go back to a private D3D11 device. */
+	/** 释放借用的设备，回退到私有的 D3D11 设备。 */
 	void
 	detach_to_own_device(void)
 	{
@@ -114,7 +114,7 @@ struct DesktopCapture
 				dev = NULL;
 			}
 		} else {
-			/* Keep the borrowed overlay device for the next session. */
+			/* 保留借用的 overlay 设备，供下一次会话继续使用。 */
 			dev = ext_dev;
 			ctx = ext_ctx;
 		}
@@ -168,8 +168,8 @@ convert_row(const uint8_t *src, uint8_t *dst, uint32_t w, float opacity, bool ou
 {
 	if (opacity >= 0.999f) {
 		if (out_bgra) {
-			/* Source rows are already B,G,R,X (DXGI BGRA or GDI DIB):
-			 * copy 32 bits at a time and force opaque alpha. */
+			/* 源数据每像素已是 B,G,R,X（DXGI BGRA 或 GDI DIB）：
+			 * 按 32 位整字拷贝，并强制不透明 alpha。 */
 			const uint32_t *s = (const uint32_t *)(const void *)src;
 			uint32_t *d = (uint32_t *)(void *)dst;
 			for (uint32_t i = 0; i < w; i++) {
@@ -256,8 +256,8 @@ static HCURSOR g_cshape_h = NULL;
 static ULONGLONG g_cshape_ms = 0;
 static uint64_t g_cshape_ver = 0;
 
-/* Refresh the cached cursor bitmap when the HCURSOR changes or every 500 ms
- * (animated cursors). Returns true when g_cshape holds a usable bitmap. */
+/* 当 HCURSOR 变化或每 500 ms 刷新一次缓存的鼠标指针位图（处理动画光标）。
+ * 当 g_cshape 保存了可用位图时返回 true。 */
 static bool
 cursor_shape_refresh(HCURSOR cur_h)
 {
@@ -293,8 +293,7 @@ cursor_shape_refresh(HCURSOR cur_h)
 				}
 			}
 			if (!any_alpha) {
-				/* Legacy cursor colour bitmap without an alpha channel: the 1-bpp
-				 * mask marks transparent pixels (bit set = keep screen). */
+				/* 不带 alpha 通道的旧式鼠标指针彩色位图：1 位掩码标记透明像素（位为 1 表示保留屏幕像素）。 */
 				std::vector<uint8_t> mask;
 				int mw = 0, mh = 0;
 				if (ii.hbmMask != NULL && cursor_bitmap_bgra(ii.hbmMask, &mw, &mh, mask) && mw == w && mh == h) {
@@ -374,7 +373,7 @@ cursor_shape_refresh(HCURSOR cur_h)
 	return true;
 }
 
-/* Snapshot of the current cursor (screen coords, hotspot, bitmap, version). */
+/* 当前鼠标指针快照（屏幕坐标、热点、位图、版本号）。 */
 static bool
 cursor_now(int *sx, int *sy, int *hot_x, int *hot_y, int *w, int *h, const uint8_t **bgra, uint64_t *ver)
 {
@@ -1389,15 +1388,13 @@ poll_cfg(DesktopRun *d, long long *last_poll_ms)
 	}
 }
 
-/* ------------------------------------------------------------- GPU blit */
+/* ------------------------------------------------------------- GPU 直传 */
 /*
- * The old desktop path copied every DXGI frame into a CPU staging texture,
- * converted/marshalled it row by row and uploaded the whole frame with
- * UpdateSubresource (8 MB per frame at 1080p). On a GPU-bottlenecked laptop
- * that cost 20-30% of a CPU core while a full-screen animated desktop was
- * visible. The GPU path keeps the DXGI frame on the overlay's own D3D11
- * device, copies it into a persistent GPU texture and renders it (plus the
- * hardware cursor) into the OpenXR swapchain image with a tiny shader pass.
+ * 旧桌面路径会把每一帧 DXGI 画面拷到 CPU staging 纹理，逐行转换/整理后用
+ * UpdateSubresource 整帧上传（1080p 每帧约 8 MB）。在全屏动态桌面可见时，
+ * 这条路径要吃掉一个 CPU 核心的 20%–30%。GPU 路径把 DXGI 画面保留在
+ * overlay 自己的 D3D11 设备上，拷贝到常驻 GPU 纹理后，用极小的着色器
+ * 一次绘制到 OpenXR 交换链图像（并叠加硬件光标）。
  */
 
 #define DGPU_CUR_TEX 128
@@ -1652,7 +1649,7 @@ dgpu_init(DesktopGpu *g, ID3D11Device *dev, ID3D11DeviceContext *ctx, int tex_w,
 	hr = dev->CreateBlendState(&bd, &g->blend_opaque);
 	if (SUCCEEDED(hr)) {
 		bd.RenderTarget[0].BlendEnable = TRUE;
-		bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; /* PS outputs premultiplied colour */
+		bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; /* 像素着色器输出预乘颜色 */
 		bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
 		bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
 		bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -1700,8 +1697,7 @@ dgpu_init(DesktopGpu *g, ID3D11Device *dev, ID3D11DeviceContext *ctx, int tex_w,
 		return false;
 	}
 
-	/* Small readback probe used to detect the all-black frames some drivers
-	 * return after a monitor topology change / secure desktop. */
+	/* 小型回读探针，用于检测某些驱动在显示拓扑切换/安全桌面后返回全黑帧的情况。 */
 	memset(&td, 0, sizeof(td));
 	td.Width = 4;
 	td.Height = 1;
@@ -1838,11 +1834,11 @@ dgpu_draw_target(DesktopGpu *g,
 
 	DgpuCB cb;
 	memset(&cb, 0, sizeof(cb));
-	/* Desktop fullscreen pass. */
+	/* 桌面全屏绘制阶段。 */
 	cb.rect[0] = -1.0f; cb.rect[1] = 1.0f; cb.rect[2] = 1.0f; cb.rect[3] = -1.0f;
 	cb.uvrect[0] = 0.0f; cb.uvrect[1] = 0.0f; cb.uvrect[2] = 1.0f; cb.uvrect[3] = 1.0f;
-	cb.flags[0] = 1.0f; /* force opaque */
-	cb.flags[1] = 1.0f; /* opacity */
+	cb.flags[0] = 1.0f; /* 强制不透明 */
+	cb.flags[1] = 1.0f; /* 不透明度 */
 	cb.flags[2] = decode_srgb ? 1.0f : 0.0f;
 	D3D11_MAPPED_SUBRESOURCE map;
 	if (SUCCEEDED(ctx->Map((ID3D11Resource *)g->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
@@ -1854,7 +1850,7 @@ dgpu_draw_target(DesktopGpu *g,
 	ctx->PSSetShaderResources(0, 1, &g->frame_srv);
 	ctx->Draw(4, 0);
 
-	/* Cursor pass (straight-alpha sprite, premultiplied in the shader). */
+	/* 鼠标指针绘制阶段（直通 alpha 精灵，在着色器中预乘）。 */
 	if (cur != NULL && cur->visible && dgpu_upload_cursor(g, cur)) {
 		int x0 = cur->sx - cur->hot_x - origin_x;
 		int y0 = cur->sy - cur->hot_y - origin_y;
@@ -1867,7 +1863,7 @@ dgpu_draw_target(DesktopGpu *g,
 		cb.uvrect[0] = 0.0f; cb.uvrect[1] = 0.0f;
 		cb.uvrect[2] = (float)cur->w / (float)DGPU_CUR_TEX;
 		cb.uvrect[3] = (float)cur->h / (float)DGPU_CUR_TEX;
-		cb.flags[0] = 0.0f; /* use sprite alpha */
+		cb.flags[0] = 0.0f; /* 使用精灵自身 alpha */
 		cb.flags[1] = 1.0f;
 		cb.flags[2] = decode_srgb ? 1.0f : 0.0f;
 		if (SUCCEEDED(ctx->Map((ID3D11Resource *)g->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
@@ -1891,9 +1887,7 @@ static bool
 dgpu_grab(DesktopCapture *cap, DesktopGpu *g)
 {
 	if (cap->dup == NULL) {
-		/* Open duplication lazily on the first frame callback (after the
-		 * OpenXR session has begun); creating it before BeginSession can be
-		 * invalidated (DXGI_ERROR_ACCESS_LOST) when the compositor starts. */
+		/* 在首帧回调里懒打开 duplication（此时 OpenXR 会话已开始）；在 BeginSession 之前创建会在合成器启动时失效（DXGI_ERROR_ACCESS_LOST）。 */
 		char want[64] = {0};
 		snprintf(want, sizeof(want), "%s", g->want_mon[0] ? g->want_mon : cap->monitor_dev);
 		if (!dup_open(cap)) {
@@ -1959,7 +1953,7 @@ dgpu_grab(DesktopCapture *cap, DesktopGpu *g)
 	g->crop_y = cy;
 	g->grab_count++;
 
-	/* Every 15 new frames, probe four pixels for the all-black failure mode. */
+	/* 每 30 个新帧读取 4 个像素，检测全黑帧故障模式。 */
 	if ((g->grab_count % 30) == 0 && g->probe != NULL) {
 		UINT px[4] = {cap->tex_w / 4, cap->tex_w / 2, (cap->tex_w * 3) / 4, cap->tex_w / 2};
 		UINT py[4] = {cap->tex_h / 2, cap->tex_h / 4, cap->tex_h / 2, (cap->tex_h * 3) / 4};
@@ -2120,10 +2114,8 @@ ov_run_desktop(OvXr *x)
 	std::vector<uint64_t> uploaded(img_count, 0);
 	std::vector<uint8_t> pixels((size_t)tex_w * tex_h * 4, 0);
 
-	/* Try the GPU blit path first. It needs DXGI duplication on the overlay's
-	 * own D3D11 device (same device as the OpenXR swapchain images), BGRA
-	 * output and an opaque desktop (opacity < 1 keeps the CPU path). If any
-	 * prerequisite is missing we transparently keep the old CPU capture path. */
+	/* 优先尝试 GPU 直传路径：需要 overlay 自身 D3D11 设备上的 DXGI duplication、BGRA 输出以及不透明桌面（opacity < 1 保留 CPU 路径）。
+	 * 任一前提不满足时，自动回退到原有 CPU 捕获路径。 */
 	DesktopGpu gpu_mem;
 	DesktopGpu *gpu = &gpu_mem;
 	bool use_gpu = false;
@@ -2140,8 +2132,7 @@ ov_run_desktop(OvXr *x)
 	}
 
 	uint64_t frame_ver = 0;
-	/* First fill so the screen is not black while waiting for a desktop change.
-	 * In GPU mode the first frame is pulled by the loop below. */
+	/* 先填充一帧，避免等待桌面变化期间屏幕全黑。GPU 模式下首帧由下方循环拉取。 */
 	if (!use_gpu) {
 		if (desktop_grab(cap, pixels, d->cfg.opacity, is_bgra)) {
 			frame_ver = 1;
@@ -2378,7 +2369,7 @@ ov_run_desktop(OvXr *x)
 			wi.timeout = XR_INFINITE_DURATION;
 			r = xrWaitSwapchainImage(sc, &wi);
 			if (r != XR_SUCCESS) {
-				/* Must still release; treat as unavailable this frame. */
+				/* 仍必须释放；本帧按不可用处理。 */
 				XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
 				xrReleaseSwapchainImage(sc, &ri);
 				return;
