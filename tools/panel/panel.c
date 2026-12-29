@@ -263,7 +263,7 @@ static const struct
 } DESCS[] = {
         {"compositor.present_mode", L"送给 Vulkan 的呈现模式。fifo 最稳（默认，与 OpenXR 的 xrWaitFrame 阻塞节拍一致）；mailbox 低延迟不撕裂但可能丢帧；immediate 延迟最低但可能撕裂。驱动不支持所选模式时运行时会自动回退 fifo 并在日志提示。"},
         {"compositor.output_mode", L"直连：独占全屏直接呈现（延迟最低，桌面不可见）。扩展：普通窗口，桌面可见、走桌面合成器。切换后需要重启运行时。"},
-        {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省 GPU，画面会变软。仅开发者选项可见。"},
+        {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省 GPU，画面会变软。仅开发者选项可见。超过 100% 时像素量按平方增加：显卡性能不足会掉帧，运行时重复显示上一帧并继续更新头显姿态，运动中会出现拖影/重影，建议保持 100%。"},
         {"compositor.preferred_image_count", L"交换链图像数量，自动表示交给运行时按模式决定。"},
         {"compositor.use_display_timing", L"用面板的真实刷新时序安排送帧，关掉则按估算时间。"},
         {"compositor.compute", L"用计算着色器做畸变，省采样器但吃 GPU 计算队列。"},
@@ -4203,7 +4203,14 @@ save_all(void)
 	g_dirty = false;
 	g_dirty_restart = false;
 	orig_sync();
-	say(L"已保存到配置");
+	{
+		int rsi = set_index("compositor", "scale_percent");
+		if (rsi >= 0 && val_num(rsi) > 100.0f) {
+			say(L"已保存到配置：注意渲染缩放超过 100%，显卡性能不足时会掉帧并出现拖影，建议保持 100%");
+		} else {
+			say(L"已保存到配置");
+		}
+	}
 }
 
 /* Two Glass units share one config file on disk, so each unit keeps its own
@@ -5538,6 +5545,10 @@ apply_action(int act, int idx)
 			set_num(idx, v);
 		}
 		mark_edited(idx);
+		if (strcmp(s->section, "compositor") == 0 && strcmp(s->key, "scale_percent") == 0 &&
+		    val_num(idx) > 100.0f) {
+			say(L"渲染缩放超过 100%：像素量按平方增加，显卡性能不足时会掉帧并出现拖影，建议保持 100%");
+		}
 		if (strcmp(s->section, "preview") == 0 && strcmp(s->key, "aspect") == 0) {
 			int na = enum_index("preview", "aspect");
 			static const int def_idx[3] = {1, 2, 1};
@@ -5730,10 +5741,23 @@ apply_action(int act, int idx)
 		say(L"已放弃未保存的修改");
 		break;
 
-	case A_SAVE_RESTART:
+	case A_SAVE_RESTART: {
+		int rsi = set_index("compositor", "scale_percent");
+		if (rsi >= 0 && val_num(rsi) > 100.0f) {
+			wchar_t msg[512];
+			swprintf_s(msg, 512,
+			           L"渲染缩放当前为 %d%%，超过 100%%。\n\n"
+			           L"像素数量会按平方增加；显卡性能不足时会掉帧，并因重复显示旧帧在运动中表现为拖影/重影。\n\n"
+			           L"建议保持 100%%。仍要保存并重启运行时吗？",
+			           (int)(val_num(rsi) + 0.5f));
+			if (MessageBoxW(GetForegroundWindow(), msg, L"渲染缩放提示", MB_YESNO | MB_ICONWARNING) != IDYES) {
+				break;
+			}
+		}
 		save_all();
 		kick_runtime_restart(L"已保存，正在重启运行时");
 		break;
+	}
 
 	case A_MODE:
 		/* The button always carries the name of where you are going. On the
@@ -6154,22 +6178,40 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 
-	case WM_TIMER:
-		runtime_refresh();
+	case WM_TIMER: {
+		BOOL visible = IsWindowVisible(hwnd);
+		DWORD now = GetTickCount();
+		/* 隐藏到后台（--boot 启动完成后窗口被隐藏）时控制中心不需要 2 Hz 刷新状态和
+		 * 每 2 秒枚举全部 HID 接口；把定时器本身从 500ms 降到 2s，状态刷新跟随定时器，
+		 * 设备探测降到 30 秒，并跳过对隐藏窗口的无效重绘，降低后台空转 CPU。
+		 * 窗口重新可见时立刻恢复 500ms，不增加前台交互延迟。 */
+		static int timer_ms = -1;
+		int want_ms = visible ? 500 : 2000;
+		if (timer_ms != want_ms) {
+			timer_ms = want_ms;
+			SetTimer(hwnd, 1, (UINT)want_ms, NULL);
+		}
+		if (visible) {
+			runtime_refresh();
+			ctrl_panel_load();
+		}
 		runtime_keeper_tick();
-		ctrl_panel_load();
-		if (GetTickCount() - g_last_dev_probe > 2000) {
-			g_last_dev_probe = GetTickCount();
+		DWORD dev_interval = visible ? 2000u : 30000u;
+		if ((DWORD)(now - g_last_dev_probe) > dev_interval) {
+			g_last_dev_probe = now;
 			probe_devices();
 			profile_apply_if_new();
 			follow_center_autoclear();
 		}
-		if (g_status_until != 0 && GetTickCount() > g_status_until) {
+		if (g_status_until != 0 && now > g_status_until) {
 			g_status_until = 0;
 			wcsncpy_s(g_status, 160, L"就绪", _TRUNCATE);
 		}
-		InvalidateRect(hwnd, NULL, FALSE);
+		if (visible) {
+			InvalidateRect(hwnd, NULL, FALSE);
+		}
 		return 0;
+	}
 
 	case WM_MOUSEMOVE: {
 		ui_sync_metrics(hwnd);

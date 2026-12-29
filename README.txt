@@ -1,24 +1,28 @@
 ══════════════════════════════════════════════════════════════════════════════
-  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.3
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.3-beta
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
-完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.3 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.3-beta 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.3-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.1.3.exe，按向导安装即可（详见下文 六、组装 Release）
-    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf 与安装速查 README.txt。
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.3-beta-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.3-beta.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
-  · 版本编号：V1.1.3 为当前版；上一版为 V1.1.2；更早版本见 CHANGELOG.txt（历史附件名保留）。
-  · V1.1.3 计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时开销，
+  · 版本编号：V1.1.3-beta 为当前版；上一版为 V1.1.2；更早版本见 CHANGELOG.txt（历史附件名保留）。
+  · V1.1.3-beta 计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时开销，
     把更多性能留给游戏使用。主要优化：① monado-service 窗口消息循环由空轮询改为阻塞等待，游戏期
     CPU 从 112.9% 降至 15.6%；② hwrx-watch / hwrx-panel 增加扫描缓存与快照复用（CPU 分别
     18.5%→3.8%、15.2%→2.8%），posehost 仅限制重复震动日志；③ overlay 菜单按版本重绘，桌面
     不透明拷贝与光标缓存减负；④ 桌面 overlay 改为同设备 GPU 直传（DXGI 帧直接拷贝到 GPU
     纹理并着色到 OpenXR 交换链，保留 CPU/GDI 回退），动态桌面 CPU 25%–30%→3.7%–5.9%；
-    ⑤ 实测运行时+工具+overlay 合计 CPU 153.7%→28.7%，游戏平均 88.15fps、中位 90fps；
-    完整继承 V1.1.2 的升级保留设置、抢占防护/拦截名单、控制中心保持运行时与面板自动恢复。
+    ⑤ 补充降低后台与空转开销：hwrx-watch 模块缓存 5s→30s、轮询 1s，hwrx-guard 快照与路径
+    缓存，隐藏态 panel 定时降频、overlay 空帧让出，桌面隐藏态降低配置/显示器轮询；SUPERHOT
+    自动化采样我方运行时相关进程合计 CPU 39.14%→30.31%（相对 -22.6%），平均帧率 89.52，
+    官方 posehost 未改动；⑥ 主菜单“显示 → 渲染缩放”超过 100% 时在状态栏、保存提示及
+    “保存并重启运行时”确认框提示掉帧与拖影风险，建议保持 100%；完整继承 V1.1.2 的升级
+    保留设置、抢占防护/拦截名单、控制中心保持运行时与面板自动恢复。
 ──────────────────────────────────────────────────────────────────────────────
   非官方声明
 ──────────────────────────────────────────────────────────────────────────────
@@ -51,7 +55,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.1.3）
+  二、功能概览（V1.1.3-beta）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -368,7 +372,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.1.3/
+    HWvrglass-Runtime-V1.1.3-beta/
       OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
@@ -408,7 +412,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-Setup\HWvrglass-Runtime-Setup-V1.1.3.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-beta D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-beta-Setup\HWvrglass-Runtime-Setup-V1.1.3-beta.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -429,11 +433,11 @@
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.1.3）只有一个压缩包：
-    · HWvrglass-Runtime-V1.1.3-Setup.zip
+  当前 Release 附件（GitHub Releases 页面 V1.1.3-beta）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1.3-beta-Setup.zip
       内含：
-      - HWvrglass-Runtime-Setup-V1.1.3.exe（单文件安装向导）
-      - Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - HWvrglass-Runtime-Setup-V1.1.3-beta.exe（单文件安装向导）
+      - Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
       - README.txt（安装速查说明）
       校验和：见 Release 页 SHA256SUMS.txt
 

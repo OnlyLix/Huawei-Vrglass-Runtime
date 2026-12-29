@@ -102,9 +102,10 @@ has_openxr_loader(DWORD pid)
 }
 
 /* 模块枚举（CreateToolhelp32Snapshot(SNAPMODULE)）开销很大：每 500 ms 对所有进程执行一次约占用 15% 单核 CPU。
- * 按 PID 缓存结果：新 PID 立即检查，未命中每 5 秒复核，命中每 15 秒复核；
+ * 按 PID 缓存结果：新 PID 立即检查，未命中每 30 秒复核，命中每 15 秒复核；
  * 新会话（main_app_visible 从 false 变为 true）会立即强制全量重扫一次。
- * 看门狗仍能在新应用启动后的第一个 tick 发现它。 */
+ * 看门狗仍能在新应用启动后的第一个 tick 发现它；非 XR 系统进程的模块列表
+ * 几乎不会变化，拉长到 30 秒可显著减少空闲期的模块快照扫描。 */
 #define MOD_CACHE_MAX 512
 struct mod_cache_entry
 {
@@ -147,7 +148,7 @@ has_openxr_loader_cached(DWORD pid, const wchar_t *exe, DWORD now, bool force)
 		g_mod_cache[slot].checked_ms = 0;
 		g_mod_cache[slot].is_app = false;
 	}
-	DWORD ttl = g_mod_cache[slot].is_app ? 15000u : 5000u;
+	DWORD ttl = g_mod_cache[slot].is_app ? 15000u : 30000u;
 	if (force || g_mod_cache[slot].checked_ms == 0 ||
 	    (DWORD)(now - g_mod_cache[slot].checked_ms) >= ttl) {
 		g_mod_cache[slot].is_app = has_openxr_loader(pid);
@@ -265,7 +266,9 @@ int wmain(int argc, wchar_t **argv)
 	memset(seen, 0, sizeof(seen));
 
 	for (;;) {
-		Sleep(500);
+		/* 进程快照 + 模块缓存查询每秒一次即可：心跳停顿阈值是秒级（stall=3000ms），
+		 * 1 秒轮询仍能在 3~4 秒内发现异常，同时把后台空转 CPU 减半。 */
+		Sleep(1000);
 
 		if (service_pid != 0) {
 			HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, service_pid);

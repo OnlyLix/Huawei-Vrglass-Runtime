@@ -1,13 +1,13 @@
-HWvrglass Runtime V1.1.3 安装说明
+HWvrglass Runtime V1.1.3-beta 安装说明
 ==================================
 
 本下载包包含三个文件：
-  HWvrglass-Runtime-Setup-V1.1.3.exe               安装程序（自带全部运行时文件）
-  Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
+  HWvrglass-Runtime-Setup-V1.1.3-beta.exe               安装程序（自带全部运行时文件）
+  Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
   README.txt                                       本安装速查说明
 
-版本说明：本版为 V1.1.3；上一版为 V1.1.2，更早版本见 CHANGELOG.txt。
-本版计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。主要更新：运行时窗口消息线程去空轮询、hwrx-watch / hwrx-panel 扫描缓存与快照复用、posehost 重复日志限流、overlay 菜单脏渲染与桌面 GPU 直传（保留 CPU/GDI 回退）。完整继承 V1.1.2 的升级保留个人设置、运行期抢占防护（HwrxGuard + 拦截名单）、控制中心保持运行时、面板掉线（phantom）自动恢复与 32 位 OpenXR 注册。为兼容已有安装、脚本与快捷方式，安装程序、默认安装目录与附件前缀仍沿用旧名 HWvrglass-Runtime / HWvrglass-Runtime-Setup。
+版本说明：本版为 V1.1.3-beta；上一版为 V1.1.2，更早版本见 CHANGELOG.txt。
+本版计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。主要更新：运行时窗口消息线程去空轮询、hwrx-watch / hwrx-panel 扫描缓存与快照复用、posehost 重复日志限流、overlay 菜单脏渲染与桌面 GPU 直传（保留 CPU/GDI 回退）；补充降低后台与空转开销（watch 模块缓存 30s/轮询 1s、guard 快照与路径缓存、隐藏态 panel/overlay 降频），并在“显示 → 渲染缩放”超过 100% 时提示掉帧与拖影风险、建议保持 100%。完整继承 V1.1.2 的升级保留个人设置、运行期抢占防护（HwrxGuard + 拦截名单）、控制中心保持运行时、面板掉线（phantom）自动恢复与 32 位 OpenXR 注册。为兼容已有安装、脚本与快捷方式，安装程序、默认安装目录与附件前缀仍沿用旧名 HWvrglass-Runtime / HWvrglass-Runtime-Setup。
 
 一、安装向导流程（中文，四步）
   启动安装程序时会弹出 UAC 提权（安装需要管理员权限）。

@@ -2,17 +2,17 @@
 
 > 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
 
-![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.3-beta-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.3-beta** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
 - 项目名称：`Huawei-Vrglass-Runtime`（V1.1.0 起启用；V1.0 发布包与 V1.1.x 安装器文件名沿用旧名 `HWvrglass-Runtime`）
-- 当前发布版本：`V1.1.3`（上一版为 `V1.1.2`；更早版本见 CHANGELOG）
+- 当前发布版本：`V1.1.3-beta`（上一版为 `V1.1.2`；更早版本见 CHANGELOG）
 - 仓库地址：`https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> V1.1.3 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+> V1.1.3-beta 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
 
-### V1.1.3 更新摘要
+### V1.1.3-beta 更新摘要
 
 **本版计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，并减少运行时侧开销，把更多性能留给游戏使用；以下为具体优化、实测数据与已完成的验证。**
 
@@ -21,6 +21,8 @@
 - **overlay 菜单与桌面 CPU 路径减负**：菜单仅在版本变化时重绘并上传纹理；桌面不透明快速路径改为 32 位整行拷贝，鼠标指针图标缓存 500 ms；动画光标形状刷新最多延迟约 0.5 秒，位置与静态光标不受影响。
 - **桌面 overlay GPU 直传**：桌面帧不再经过“GPU→CPU 回读→逐行转换→整帧 8 MB 上传”，改为在同一 D3D11 设备内将 DXGI Desktop Duplication 帧 `CopySubresourceRegion` 到持久 GPU 纹理，再由全屏着色器直接绘制到 OpenXR sRGB 交换链纹理；鼠标指针以独立小 quad 叠加；保留 CPU/GDI 自动回退与 30 帧一次 4 像素黑屏探针。桌面动态可见时 CPU 由约 25%–30% 降至 3.7%–5.9%，不降分辨率、不降色深、不做有损压缩。
 - **实测收益（主开发机 NVIDIA GTX 1650，Venture 游戏期）**：运行时 + 辅助工具 + overlay 合计 CPU 由约 153.7% 降至 28.7%（约省 1.25 个核心，降幅约 81%）；系统总 CPU 由 49.25% 降至 41.69%；游戏平均帧率 88.15、帧率中位数 90、p5 为 82.0；compose 由 4.20 ms 降至 3.17 ms，present 由 2.79 ms 降至 1.16 ms。官方 6DoF 驱动（`posehost`）按要求未改动。
+- **补充优化（2026-12-29，SUPERHOT VR 自动化采样）**：`hwrx-watch` 模块扫描未命中缓存 TTL 5 s → 30 s、主循环轮询 500 ms → 1000 ms（心跳停顿阈值仍为 3000 ms）；`hwrx-guard` 改用 Toolhelp32 进程快照并缓存进程路径 30 s，默认轮询 500 ms、路径比较忽略大小写；`hwrx-panel` 隐藏态定时器 500 ms → 2 s、设备探测 2 s → 30 s 并跳过隐藏窗口重绘，窗口可见后立即恢复 500 ms；`ov_xr` 无图层空帧主动让出 40 ms，`ov_desktop` 在主应用遮挡桌面且自动隐藏时把配置轮询降为 2 s、显示器枚举降为 5 s，恢复显示后下一帧恢复 400 ms / 500 ms。两轮优化后，同一 SUPERHOT VR 自动化测试中我方运行时相关进程合计单核 CPU 由 39.14% 降至 30.31%（相对下降约 22.6%），系统总 CPU 19.46% → 17.23%，平均帧率 89.76 → 89.52；测试时挂起官方 `posehost` 以单独观测我方开销，官方驱动未改动。
+- **渲染缩放提示**：显示 → 渲染缩放超过 100% 时，调整数值后的状态栏、保存状态以及“保存并重启运行时”确认框都会提示：超过 100% 会使像素量按平方增加，显卡性能不足时掉帧并因重复显示旧帧在运动中表现为拖影/重影，建议保持 100%。
 - **功能继承**：完整保留 V1.1.2 的升级安装保留个人设置、运行期抢占防护与拦截名单、控制中心保持运行时与自动恢复、面板掉线恢复、32 位运行时、多屏选屏/热插拔与全部既有能力。
 > **非官方声明**
 > 本项目为个人 / 社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
@@ -277,8 +279,8 @@ Huawei-Vrglass-Runtime/
 
 ### 方式 A：安装包安装（推荐）
 
-1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) 下载最新的 V1.1.3 安装包 `HWvrglass-Runtime-V1.1.3-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装说明 `README.txt`。
-2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.3.exe`，启动时会弹出 UAC 提权。
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) 下载最新的 V1.1.3-beta 安装包 `HWvrglass-Runtime-V1.1.3-beta-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf` 与安装说明 `README.txt`。
+2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.3-beta.exe`，启动时会弹出 UAC 提权。
 3. 按中文四步向导完成：
    - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
    - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
@@ -360,7 +362,7 @@ Huawei-Vrglass-Runtime/
 | `exclusive` | 布尔 | `false` | 是否请求独占全屏（`output_mode` 会派生 `XRT_COMPOSITOR_EXCLUSIVE` / `XRT_COMPOSITOR_WINDOWED`） |
 | `preferred_image_count` | 整数 \| null | `null` | 首选交换链图像数 |
 | `use_display_timing` | 布尔 | `true` | 是否使用显示时序 |
-| `scale_percent` | 整数 | `100` | 合成缩放百分比 |
+| `scale_percent` | 整数 | `100` | 合成缩放百分比；默认 100%，超过 100% 时像素量按平方增加，显卡性能不足会掉帧并出现运动拖影/重影，建议保持 100% |
 | `mesh_size` | 整数 \| null | `null` | 畸变网格尺寸 |
 | `compute` | 布尔 | `false` | 是否使用计算着色器路径 |
 | `null_compositor` | 布尔 | `false` | 空合成器（调试用） |
@@ -534,7 +536,7 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 ### 安装程序
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.3.exe                     # 图形向导（默认）
+HWvrglass-Runtime-Setup-V1.1.3-beta.exe                     # 图形向导（默认）
   --check <输出文件>                                          # 检测本机组件并输出结果
   --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
 ```
@@ -616,7 +618,7 @@ set HWRX_DIAG_RAW=1
 仓库不包含编译好的二进制。发布时将自行编译的 exe / dll 与 `packaging/` 组合为如下目录（**不得**放入任何华为官方文件、SteamVR 文件、日志或个人配置）：
 
 ```text
-HWvrglass-Runtime-V1.1.3/
+HWvrglass-Runtime-V1.1.3-beta/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # build_installer.cmd 编译后放入
@@ -652,8 +654,8 @@ installer\build_installer.cmd <发布目录> <输出exe>
 
 ### 发布附件
 
-- 当前对外版本：`V1.1.3`
-  - 下载包 `HWvrglass-Runtime-V1.1.3-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.3.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装速查 `README.txt`。
+- 当前对外版本：`V1.1.3-beta`
+  - 下载包 `HWvrglass-Runtime-V1.1.3-beta-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.3-beta.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf` 与安装速查 `README.txt`。
   - SHA256 见 Release 页 `SHA256SUMS.txt`。
 - 历史版本：V1.0（发布附件沿用旧项目名 `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`，不再更名）
 

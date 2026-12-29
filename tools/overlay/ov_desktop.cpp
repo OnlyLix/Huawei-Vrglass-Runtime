@@ -1362,9 +1362,9 @@ publish_anchor(struct hwrx_shm_ctrl *ctrl, const DesktopRun &d, float tex_aspect
 }
 
 static void
-poll_cfg(DesktopRun *d, long long *last_poll_ms)
+poll_cfg(DesktopRun *d, long long *last_poll_ms, long long interval_ms)
 {
-	if (!ov_due(last_poll_ms, 400)) {
+	if (!ov_due(last_poll_ms, interval_ms)) {
 		return;
 	}
 	ov_desktop_cfg next = d->cfg;
@@ -2070,7 +2070,7 @@ ov_run_desktop(OvXr *x)
 	DesktopRun *d = new DesktopRun();
 	ov_desktop_cfg_defaults(&d->cfg);
 	long long init_poll = 0;
-	poll_cfg(d, &init_poll);
+	poll_cfg(d, &init_poll, 400);
 
 	DesktopCapture *cap = new DesktopCapture();
 	cap->dup_force = d->cfg.dup_force;
@@ -2156,14 +2156,23 @@ ov_run_desktop(OvXr *x)
 
 	ov_xr_run_frames(x, [&](const XrFrameState &fs, std::vector<const XrCompositionLayerBaseHeader *> &layers) {
 		(void)fs;
-		poll_cfg(d, &last_cfg_poll);
+		/* 游戏主应用可见且开启了自动隐藏时，桌面 overlay 不提交图层。此时不需要
+		 * 每 400ms 读配置、每 500ms 枚举显示器（ov_monitors_enumerate 会查 PnP 设备）；
+		 * 降到 2s / 5s，恢复显示后的下一帧会立即恢复 400ms / 500ms 节奏。 */
+		bool hidden_by_app = false;
+		if (ctrl != NULL) {
+			struct hwrx_shm_state st_hide;
+			if (hwrx_shm_state_read(ctrl, &st_hide) != 0) {
+				hidden_by_app = d->cfg.on > 0 && d->cfg.auto_show && st_hide.main_app_visible != 0 &&
+				                st_hide.calib_active == 0;
+			}
+		}
+		poll_cfg(d, &last_cfg_poll, hidden_by_app ? 2000 : 400);
 		cap->dup_force = d->cfg.dup_force;
 
-		/* Screen switch from the in-headset menu or display topology/renumbering
-		 * change: the stored stable PnP monitor id is resolved to the current
-		 * \\.\DISPLAYn every 500 ms. If the physical monitor is now exposed under
-		 * a different display number, rebind capture accordingly. */
-		if (ov_due(&last_monitor_poll, 500)) {
+		/* 头显内菜单切屏或显示拓扑/编号变化：定期把保存的稳定 PnP 显示器 ID
+		 * 解析为当前 \\.\DISPLAYn；若物理显示器换了显示编号，则重新绑定捕获。 */
+		if (ov_due(&last_monitor_poll, hidden_by_app ? 5000 : 500)) {
 			char want_dev[64] = {0};
 			char want_id[192] = {0};
 			if (monitor_wanted_device(d->cfg.monitor, d->cfg.monitor_id, want_dev, want_id, NULL) &&

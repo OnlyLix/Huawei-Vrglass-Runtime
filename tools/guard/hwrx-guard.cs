@@ -39,7 +39,7 @@ namespace HwrxGuard
         private static bool gNoSync = false;
         private static bool gNoServiceWatch = false;
         private static int gMaxSeconds = 0;
-        private static int gIntervalMs = 200;
+        private static int gIntervalMs = 500;
         private static string gLogPath = "";
         private static string gBlockPath = "";
         private static string gTombPath = "";
@@ -473,6 +473,116 @@ namespace HwrxGuard
             try { return p.ProcessName + ".exe"; } catch { return ""; }
         }
 
+        // 进程枚举快路径：用 Toolhelp32 一次快照拿 PID + 映像名，避免每 200 ms 为所有
+        // 进程创建 Process 对象并逐个查询 ProcessName（后者会反复打开进程句柄）。
+        // 只有命中黑名单/待检查的进程才用 QueryFullProcessImageName 查路径或 GetProcessById 结束。
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        private struct ProcInfo
+        {
+            public int Pid;
+            public string Exe;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")]
+        private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")]
+        private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        private static List<ProcInfo> SnapshotProcesses()
+        {
+            List<ProcInfo> list = new List<ProcInfo>();
+            IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0);
+            if (snap == new IntPtr(-1) || snap == IntPtr.Zero) return list;
+            try
+            {
+                PROCESSENTRY32W pe = new PROCESSENTRY32W();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (Process32First(snap, ref pe))
+                {
+                    do
+                    {
+                        if (pe.th32ProcessID > 4)
+                        {
+                            ProcInfo pi = new ProcInfo();
+                            pi.Pid = (int)pe.th32ProcessID;
+                            pi.Exe = pe.szExeFile ?? "";
+                            list.Add(pi);
+                        }
+                    } while (Process32Next(snap, ref pe));
+                }
+            }
+            finally { CloseHandle(snap); }
+            return list;
+        }
+
+        private static string QueryProcessPath(int pid)
+        {
+            const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                if (QueryFullProcessImageName(h, 0, sb, ref size)) return sb.ToString();
+                return "";
+            }
+            finally { CloseHandle(h); }
+        }
+
+        private sealed class PathCacheEntry
+        {
+            public string Exe = "";
+            public string Path = "";
+            public DateTime Checked = DateTime.MinValue;
+        }
+
+        // 全量扫描每 3 个 tick 检查所有进程的路径，但进程路径很少变化；
+        // 按 pid+exe 缓存 30 秒，避免每 600 ms 对全部进程逐个 OpenProcess/QueryFullProcessImageName。
+        private static string CachedProcessPath(int pid, string exe, Dictionary<int, PathCacheEntry> cache, DateTime now)
+        {
+            PathCacheEntry e;
+            if (cache.TryGetValue(pid, out e) &&
+                string.Equals(e.Exe, exe, StringComparison.OrdinalIgnoreCase) &&
+                (now - e.Checked).TotalSeconds < 30.0)
+            {
+                return e.Path;
+            }
+            string path = QueryProcessPath(pid);
+            if (e == null)
+            {
+                e = new PathCacheEntry();
+                cache[pid] = e;
+            }
+            e.Exe = exe;
+            e.Path = path;
+            e.Checked = now;
+            return path;
+        }
+
         private static void RunLoop()
         {
             if (!File.Exists(gBlockPath)) SeedDefaultBlockList();
@@ -486,9 +596,11 @@ namespace HwrxGuard
             bool everSeenService = false;
             int tick = 0;
             int mis64 = 0, mis32 = 0;
+            int selfPid = Process.GetCurrentProcess().Id;
             DateTime lastSync = DateTime.MinValue;
             DateTime lastDirScan = DateTime.MinValue;
             HashSet<string> runtimeDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<int, PathCacheEntry> pathCache = new Dictionary<int, PathCacheEntry>();
 
             while (true)
             {
@@ -503,8 +615,16 @@ namespace HwrxGuard
 
                     // Track monado-service sessions and reload the block list when
                     // a new runtime session starts (user edits take effect then).
-                    Process[] svcProcs = Process.GetProcessesByName("monado-service");
-                    int curPid = svcProcs.Length > 0 ? svcProcs[0].Id : 0;
+                    List<ProcInfo> snapshot = SnapshotProcesses();
+                    int curPid = 0;
+                    for (int i = 0; i < snapshot.Count; i++)
+                    {
+                        if (string.Equals(snapshot[i].Exe, "monado-service.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            curPid = snapshot[i].Pid;
+                            break;
+                        }
+                    }
                     if (curPid > 0)
                     {
                         everSeenService = true;
@@ -545,15 +665,14 @@ namespace HwrxGuard
                     }
 
                     bool fullScan = (tick % 3 == 0);
-                    Process[] procs = Process.GetProcesses();
-                    foreach (Process p in procs)
+                    if (fullScan && pathCache.Count > 512) pathCache.Clear();
+                    for (int pi = 0; pi < snapshot.Count; pi++)
                     {
-                        int pid = 0;
-                        string pname = "";
-                        try { pid = p.Id; pname = p.ProcessName + ".exe"; } catch { continue; }
-                        if (pid <= 4 || pid == Process.GetCurrentProcess().Id) { continue; }
-                        string lower = pname.ToLowerInvariant();
-                        if (lower == "hwrx-guard.exe" || lower == "monado-service.exe") continue;
+                        int pid = snapshot[pi].Pid;
+                        string pname = snapshot[pi].Exe;
+                        if (pid <= 4 || pid == selfPid || pname.Length == 0) { continue; }
+                        if (string.Equals(pname, "hwrx-guard.exe", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(pname, "monado-service.exe", StringComparison.OrdinalIgnoreCase)) continue;
 
                         string path = "";
                         string reason = null;
@@ -572,7 +691,7 @@ namespace HwrxGuard
                         }
                         if (nameCandidate)
                         {
-                            path = SafePath(p);
+                            path = QueryProcessPath(pid);
                             if (path.Length > 0 && InOurRoot(path, pname)) continue;
                             if (!InsideScope(path)) continue;
                             reason = MatchBlockList(blocks, pname, path);
@@ -586,7 +705,7 @@ namespace HwrxGuard
                         // Slow path: wildcard blocklist entries and registered runtime dirs.
                         if (reason == null && !nameCandidate && fullScan)
                         {
-                            path = path.Length > 0 ? path : SafePath(p);
+                            path = path.Length > 0 ? path : CachedProcessPath(pid, pname, pathCache, DateTime.UtcNow);
                             if (path.Length == 0 || InOurRoot(path, pname) || !InsideScope(path)) continue;
                             reason = MatchBlockList(blocks, pname, path);
                             if (reason == null)
@@ -628,8 +747,11 @@ namespace HwrxGuard
                         {
                             try
                             {
-                                p.Kill();
-                                p.WaitForExit(1500);
+                                using (Process target = Process.GetProcessById(pid))
+                                {
+                                    target.Kill();
+                                    target.WaitForExit(1500);
+                                }
                                 Log(string.Format("killed pid={0} exe={1}", pid, pname));
                             }
                             catch (Exception ex)

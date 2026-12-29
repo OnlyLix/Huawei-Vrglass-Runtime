@@ -311,6 +311,12 @@ ov_xr_run_frames(OvXr *x,
 				       (unsigned)layers.size());
 			}
 		}
+		/* 隐藏的 overlay（桌面层被游戏盖住、菜单未打开）不提交任何图层时，本轮帧没有
+		 * 有效内容；不要以 90 Hz 空转 xrWaitFrame/xrEndFrame 和共享内存轮询。主动让出
+		 * 一点时间，降低空闲 overlay 对运行时 IPC 与 CPU 的占用；需要显示时下一帧立即恢复。 */
+		if (layers.empty()) {
+			Sleep(40);
+		}
 	}
 	return true;
 }
