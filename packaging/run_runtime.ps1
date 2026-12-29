@@ -595,19 +595,30 @@ if ((Test-Path -LiteralPath $cfgPath) -and $mapPath) {
 			if ($null -ne $cur) { continue }
 			[Environment]::SetEnvironmentVariable($p[2], $val, 'Process')
 		}
-		# Derived: output_mode direct/extended -> EXCLUSIVE/WINDOWED (same
-		# rule as tools\hwrx_config.py).
+		# Derived: output_mode direct/extended/exclusive -> EXCLUSIVE/WINDOWED (same
+		# rule as tools\hwrx_config.py). exclusive 是开发者选项里的实验档：
+		# 先按直连铺好无边框全屏，再交给合成器申请应用控制型真独占全屏。
 		$om = ''
 		if ($cfgJson.compositor -and $cfgJson.compositor.output_mode) {
 			$om = ([string]$cfgJson.compositor.output_mode).Trim().ToLower()
 		}
-		if ($om -eq 'direct' -or $om -eq 'extended') {
-			$direct = ($om -eq 'direct')
+		if ($om -eq 'direct' -or $om -eq 'extended' -or $om -eq 'exclusive') {
+			$direct = ($om -eq 'direct' -or $om -eq 'exclusive')
 			if (-not $env:XRT_COMPOSITOR_EXCLUSIVE) {
 				$env:XRT_COMPOSITOR_EXCLUSIVE = if ($direct) { '1' } else { '0' }
 			}
 			if (-not $env:XRT_COMPOSITOR_WINDOWED) {
 				$env:XRT_COMPOSITOR_WINDOWED = if ($direct) { '0' } else { '1' }
+			}
+			if ($om -eq 'exclusive') {
+				# 独占全屏（实验）固定组合：应用控制型真独占 + 运行时抑制预览窗 +
+				# 会话期间强制保持输出窗口在前台。仅开发者模式可选。
+				if (-not $env:HWRX_FSE_APP_CONTROLLED) {
+					$env:HWRX_FSE_APP_CONTROLLED = '1'
+				}
+				if (-not $env:HWRX_KEEP_FOREGROUND) {
+					$env:HWRX_KEEP_FOREGROUND = 'session'
+				}
 			}
 		}
 	} catch {

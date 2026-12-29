@@ -49,11 +49,14 @@ bool
 ov_xr_poll(OvXr *x);
 
 /*! One frame: wait -> begin -> callback builds layers -> end. Stops when
- *  ov_xr_poll reports exit. */
+ *  ov_xr_poll reports exit. pre_frame (optional) runs outside any open frame,
+ *  after the session is running and before xrWaitFrame/xrBeginFrame; use it
+ *  for swapchain creation/destruction that OpenXR forbids inside a frame. */
 bool
 ov_xr_run_frames(OvXr *x,
                  const std::function<void(const XrFrameState &fs,
-                                          std::vector<const XrCompositionLayerBaseHeader *> &layers)> &fn);
+                                          std::vector<const XrCompositionLayerBaseHeader *> &layers)> &fn,
+                 const std::function<void()> &pre_frame = {});
 
 /*! Pick a swapchain color format. prefer_srgb selects an _SRGB format first
  *  (desktop / calibration chart uploaded as sRGB bytes). Menu and calib drawing

@@ -1264,14 +1264,19 @@ refresh_local_snapshots(struct xrt_space_overseer *xso)
 	math_quat_normalize(&xsr.pose.orientation);
 
 	struct xrt_pose local_pose = xsr.pose;
-	struct xrt_pose local_floor_pose = xsr.pose;
-	if (xso->semantic.stage != NULL) {
+	float floor_y = 0.0f;
+	if (xso->semantic.stage != NULL &&
+	    u_space(xso->semantic.stage)->type == U_SPACE_TYPE_OFFSET) {
 		struct xrt_pose stage_offset;
 		get_offset_or_ident_read_locked(u_space(xso->semantic.stage), &stage_offset);
-		local_floor_pose.position.y = stage_offset.position.y;
-	} else {
-		local_floor_pose.position.y = 0.0f;
+		floor_y = stage_offset.position.y;
 	}
+	// The per-app LOCAL_FLOOR is a child of LOCAL so that its offset is not
+	// identity (LOCAL sits at eye height).  This keeps its relation chain
+	// non-trivial and preserves POSITION_VALID when the head pose is only
+	// orientation-valid (OpenXR CTS XR_EXT_local_floor).
+	struct xrt_pose local_floor_rel = (struct xrt_pose)XRT_POSE_IDENTITY;
+	local_floor_rel.position.y = floor_y - local_pose.position.y;
 
 	uint32_t updated = 0;
 	pthread_rwlock_wrlock(&uso->lock);
@@ -1286,7 +1291,7 @@ refresh_local_snapshots(struct xrt_space_overseer *xso)
 		if (xso->localfloorspace[i] != NULL) {
 			struct u_space *us = u_space(xso->localfloorspace[i]);
 			if (us->type == U_SPACE_TYPE_NULL || us->type == U_SPACE_TYPE_OFFSET) {
-				update_offset_write_locked(us, &local_floor_pose);
+				update_offset_write_locked(us, &local_floor_rel);
 				updated++;
 			}
 		}
@@ -1300,7 +1305,7 @@ refresh_local_snapshots(struct xrt_space_overseer *xso)
 	        updated, (double)local_pose.position.x, (double)local_pose.position.y,
 	        (double)local_pose.position.z, (double)local_pose.orientation.x,
 	        (double)local_pose.orientation.y, (double)local_pose.orientation.z,
-	        (double)local_pose.orientation.w, (double)local_floor_pose.position.y);
+	        (double)local_pose.orientation.w, (double)floor_y);
 	fflush(stderr);
 
 	return XRT_SUCCESS;
@@ -1354,13 +1359,27 @@ create_local_space(struct xrt_space_overseer *xso,
 	}
 
 	if (out_local_floor_space != NULL) {
-		if (xso->semantic.stage != NULL) {
+		float floor_y = 0.0f;
+		if (xso->semantic.stage != NULL &&
+		    u_space(xso->semantic.stage)->type == U_SPACE_TYPE_OFFSET) {
 			struct u_space *ustage = u_space(xso->semantic.stage);
-			xsr.pose.position.y = ustage->offset.pose.position.y;
-		} else {
-			xsr.pose.position.y = 0;
+			floor_y = ustage->offset.pose.position.y;
 		}
-		xret = create_offset_space(xso, xso->semantic.root, &xsr.pose, out_local_floor_space);
+		if (out_local_space != NULL) {
+			// Make per-app LOCAL_FLOOR a child of LOCAL with a relative
+			// offset, so it stays at root y=floor_y while not collapsing to
+			// an identity/NULL space at eye height.  A NULL local-floor
+			// produced a single-step chain when located against a view space,
+			// dropping POSITION_VALID on orientation-only head poses (CTS
+			// XR_EXT_local_floor failure).
+			struct xrt_pose floor_rel = (struct xrt_pose)XRT_POSE_IDENTITY;
+			floor_rel.position.y = floor_y - xsr.pose.position.y;
+			xret = create_offset_space(xso, *out_local_space, &floor_rel, out_local_floor_space);
+		} else {
+			struct xrt_pose floor_abs = xsr.pose;
+			floor_abs.position.y = floor_y;
+			xret = create_offset_space(xso, xso->semantic.root, &floor_abs, out_local_floor_space);
+		}
 		if (xret != XRT_SUCCESS) {
 			U_LOG_E("Failed to create offset space LOCAL_FLOOR!");
 			return xret;

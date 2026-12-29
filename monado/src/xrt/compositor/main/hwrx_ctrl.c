@@ -37,6 +37,10 @@ static HANDLE g_ctrl_handle = NULL;
 static struct hwrx_shm_ctrl *g_ctrl = NULL;
 static HANDLE g_input_handle = NULL;
 static struct hwrx_shm_input_block *g_input = NULL;
+/* 性能监控 HUD 共享内存：由运行时每秒写入一次 present/compose 窗口统计，
+ * HUD 关闭时不读取、不产生额外采样。 */
+static HANDLE g_perf_handle = NULL;
+static struct hwrx_shm_perf *g_perf = NULL;
 
 static uint32_t g_last_cmd_seq[HWRX_ROLE_COUNT];
 static bool g_main_visible = false;
@@ -51,6 +55,9 @@ static uint64_t g_input_seq = 0;
 static int32_t g_ctrl_calib_valid[2] = {0, 0};
 static float g_ctrl_calib_q[2][4] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
 static uint32_t g_ctrl_calib_gen = 0;
+/* 主菜单「垂直同步」全局开关：1=开（FIFO），0=关（IMMEDIATE）；gen 每次菜单切换递增。 */
+static bool g_vsync_on = true;
+static uint32_t g_vsync_gen = 0;
 static CRITICAL_SECTION g_state_lock;
 static bool g_state_lock_ready = false;
 
@@ -464,6 +471,15 @@ ctrl_handle_cmd(int role, int kind, float f0, float f1, int i0, int i1)
 		ctrl_calib_publish();
 		U_LOG_I("HWRX-CTRL: 6dof calib RESET to factory defaults (role %d)", role);
 		break;
+	case HWRX_CMD_VSYNC: {
+		bool on = f0 > 0.5f;
+		bool changed = (on != g_vsync_on);
+		g_vsync_on = on;
+		g_vsync_gen++;
+		U_LOG_I("HWRX-CTRL: vsync=%d (%s, role %d, gen=%u, changed=%d)", on ? 1 : 0,
+		        on ? "FIFO" : "IMMEDIATE", role, (unsigned)g_vsync_gen, changed ? 1 : 0);
+		break;
+	}
 	case HWRX_CMD_NONE:
 	default: break;
 	}
@@ -653,6 +669,20 @@ hwrx_ctrl_runtime_init(void)
 	} else {
 		U_LOG_W("HWRX-CTRL: could not create %s", HWRX_INPUT_SHM_NAME);
 	}
+
+	g_perf_handle = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, (DWORD)sizeof(struct hwrx_shm_perf),
+	                                   HWRX_PERF_SHM_NAME);
+	if (g_perf_handle != NULL) {
+		g_perf = (struct hwrx_shm_perf *)MapViewOfFile(g_perf_handle, FILE_MAP_ALL_ACCESS, 0, 0,
+		                                               sizeof(struct hwrx_shm_perf));
+	}
+	if (g_perf != NULL) {
+		memset(g_perf, 0, sizeof(*g_perf));
+		g_perf->magic = HWRX_PERF_SHM_MAGIC;
+		g_perf->version = HWRX_PERF_SHM_VERSION;
+	} else {
+		U_LOG_W("HWRX-CTRL: could not create %s", HWRX_PERF_SHM_NAME);
+	}
 #endif
 
 	/* Seed the live IPD override so the compositor renderer and the session
@@ -744,4 +774,104 @@ bool
 hwrx_ctrl_calib_active(void)
 {
 	return g_calib_active;
+}
+
+bool
+hwrx_ctrl_vsync_on(void)
+{
+	return g_vsync_on;
+}
+
+uint32_t
+hwrx_ctrl_vsync_generation(void)
+{
+	return g_vsync_gen;
+}
+
+/* 写性能快照：seqlock 奇偶序号包住字段写入，读者最多重试 16 次。 */
+static void
+perf_begin_write(void)
+{
+	if (g_perf == NULL) {
+		return;
+	}
+#ifdef _WIN32
+	InterlockedIncrement((volatile LONG *)&g_perf->seq); /* odd: writing */
+	MemoryBarrier();
+#endif
+}
+
+static void
+perf_end_write(void)
+{
+	if (g_perf == NULL) {
+		return;
+	}
+#ifdef _WIN32
+	MemoryBarrier();
+	InterlockedIncrement((volatile LONG *)&g_perf->seq); /* even: stable */
+	g_perf->tick_ms = (uint32_t)GetTickCount();
+#endif
+}
+
+void
+hwrx_ctrl_publish_perf_present(double rate, double mean_ms, double p95_ms, double p99_ms, bool fse)
+{
+	if (g_perf == NULL) {
+		return;
+	}
+	/* present 和 compose 各自每秒回调一次，分别加锁写入各自字段即可；
+	 * 用同一个 seqlock 保证 HUD 读到的一组值属于同一个稳定时刻。 */
+	perf_begin_write();
+	g_perf->present_rate = (float)rate;
+	g_perf->present_mean_ms = (float)mean_ms;
+	g_perf->present_p95_ms = (float)p95_ms;
+	g_perf->present_p99_ms = (float)p99_ms;
+	g_perf->fullscreen_exclusive = fse ? 1u : 0u;
+	g_perf->valid = 1u;
+	perf_end_write();
+}
+
+void
+hwrx_ctrl_publish_perf_compose(double rate, double mean_ms, double p95_ms, double p99_ms)
+{
+	if (g_perf == NULL) {
+		return;
+	}
+	perf_begin_write();
+	g_perf->compose_rate = (float)rate;
+	g_perf->compose_mean_ms = (float)mean_ms;
+	g_perf->compose_p95_ms = (float)p95_ms;
+	g_perf->compose_p99_ms = (float)p99_ms;
+	perf_end_write();
+}
+
+bool
+hwrx_ctrl_hud_read(char *out, size_t cap)
+{
+	if (g_perf == NULL) {
+		return false;
+	}
+	int on = 0;
+	uint32_t tick = 0;
+	char tmp[64];
+	if (!hwrx_shm_hud_read(g_perf, &on, tmp, sizeof(tmp), &tick) || on == 0) {
+		return false;
+	}
+#ifdef _WIN32
+	/* Menu writes a heartbeat every second; hide stale text if it died. */
+	if ((uint32_t)(GetTickCount() - tick) > 3000u) {
+		return false;
+	}
+#endif
+	if (out == NULL || cap == 0) {
+		return false;
+	}
+	size_t n = 0;
+	while (n + 1 < cap && tmp[n] != '\0') {
+		out[n] = tmp[n];
+		n++;
+	}
+	out[n] = '\0';
+	return n > 0;
 }

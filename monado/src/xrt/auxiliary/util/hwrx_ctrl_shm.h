@@ -39,8 +39,11 @@
 
 #define HWRX_CTRL_SHM_NAME "Local\\HuaweiXR_Ctrl"
 #define HWRX_INPUT_SHM_NAME "Local\\HuaweiXR_Input"
+#define HWRX_PERF_SHM_NAME "Local\\HuaweiXR_Perf"
 #define HWRX_CTRL_SHM_MAGIC 0x48575258u /* 'HWRX' */
 #define HWRX_CTRL_SHM_VERSION 1u
+#define HWRX_PERF_SHM_MAGIC 0x48575250u /* 'HWRP' */
+#define HWRX_PERF_SHM_VERSION 2u
 
 /* Overlay roles; index into hwrx_shm_ctrl::slots. */
 enum hwrx_shm_role
@@ -79,6 +82,11 @@ enum hwrx_shm_cmd_kind
 	 * Do not renumber. */
 	HWRX_CMD_CTRL_CALIB_SET = 12,
 	HWRX_CMD_CTRL_CALIB_RESET = 13,
+
+	/* Global vertical-sync toggle from the menu overlay (all apps share the
+	 * runtime compositor): f0 = 1 on (FIFO), 0 off (IMMEDIATE).
+	 * Do not renumber. */
+	HWRX_CMD_VSYNC = 14,
 };
 
 /* Number of remappable physical controller buttons (6 per hand):
@@ -205,6 +213,35 @@ struct hwrx_shm_input_block
 {
 	volatile uint32_t seq; /*!< seqlock */
 	struct hwrx_shm_input in;
+};
+
+/* Runtime performance snapshot for the in-headset HUD. Published once per
+ * second by monado-service (present/compose windows), read by the menu
+ * overlay only while the user has enabled the performance monitor. A
+ * separate mapping keeps the existing ctrl block layout unchanged. */
+struct hwrx_shm_perf
+{
+	volatile uint32_t magic;
+	volatile uint32_t version;
+	volatile uint32_t seq;       /*!< seqlock guarding all fields below */
+	volatile uint32_t valid;     /*!< 1 once present stats have been published */
+	volatile float present_rate; /*!< present calls per second (= output fps) */
+	volatile float present_mean_ms;
+	volatile float present_p95_ms;
+	volatile float present_p99_ms;
+	volatile float compose_rate;
+	volatile float compose_mean_ms;
+	volatile float compose_p95_ms;
+	volatile float compose_p99_ms;
+	volatile uint32_t fullscreen_exclusive; /*!< 1 when present path is FSE */
+	volatile uint32_t tick_ms;              /*!< writer heartbeat */
+
+	/* HUD 文本由菜单 overlay 写入、运行时畸变着色器直接绘制，不作为额外图层提交。
+	 * hud_seq 单独一把 seqlock，避免与运行时每秒写 present/compose 统计的 seq 互相干扰。 */
+	volatile uint32_t hud_on;                /*!< 菜单「性能监控」开关，1=显示 */
+	volatile uint32_t hud_seq;               /*!< seqlock guarding hud_on/hud_text/hud_tick_ms */
+	volatile uint32_t hud_tick_ms;           /*!< 菜单心跳（GetTickCount 低 32 位） */
+	char hud_text[64];                       /*!< 形如 "FPS 90 | GPU 39% | CPU 17% | 11.1MS" */
 };
 
 #ifdef _WIN32
@@ -404,6 +441,93 @@ hwrx_shm_input_read(const struct hwrx_shm_input_block *blk, struct hwrx_shm_inpu
 		if (s0 == s1) {
 			if (out != NULL) {
 				*out = in;
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Read the runtime performance block (seqlock). Returns 1 on success. */
+static inline int
+hwrx_shm_perf_read(const struct hwrx_shm_perf *p, struct hwrx_shm_perf *out)
+{
+	if (p == NULL) {
+		return 0;
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = p->seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		struct hwrx_shm_perf t;
+		t.magic = p->magic;
+		t.version = p->version;
+		t.seq = s0;
+		t.valid = p->valid;
+		t.present_rate = p->present_rate;
+		t.present_mean_ms = p->present_mean_ms;
+		t.present_p95_ms = p->present_p95_ms;
+		t.present_p99_ms = p->present_p99_ms;
+		t.compose_rate = p->compose_rate;
+		t.compose_mean_ms = p->compose_mean_ms;
+		t.compose_p95_ms = p->compose_p95_ms;
+		t.compose_p99_ms = p->compose_p99_ms;
+		t.fullscreen_exclusive = p->fullscreen_exclusive;
+		t.tick_ms = p->tick_ms;
+		MemoryBarrier();
+		uint32_t s1 = p->seq;
+		if (s0 == s1) {
+			if (out != NULL) {
+				*out = t;
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*! Read the HUD switch/text published by the menu overlay (seqlock). Returns 1 on
+ * success; text is NUL terminated and tick_out is the writer's GetTickCount. */
+static inline int
+hwrx_shm_hud_read(const struct hwrx_shm_perf *p, int *on_out, char *text, size_t cap, uint32_t *tick_out)
+{
+	if (p == NULL) {
+		return 0;
+	}
+	if (text != NULL && cap > 0) {
+		text[0] = '\0';
+	}
+	for (int tries = 0; tries < 16; tries++) {
+		uint32_t s0 = p->hud_seq;
+		if (s0 & 1u) {
+			continue;
+		}
+		MemoryBarrier();
+		uint32_t on = p->hud_on;
+		uint32_t tick = p->hud_tick_ms;
+		char tmp[64];
+		for (int i = 0; i < 63; i++) {
+			tmp[i] = p->hud_text[i];
+		}
+		tmp[63] = '\0';
+		MemoryBarrier();
+		uint32_t s1 = p->hud_seq;
+		if (s0 == s1) {
+			if (on_out != NULL) {
+				*on_out = (int)on;
+			}
+			if (tick_out != NULL) {
+				*tick_out = tick;
+			}
+			if (text != NULL && cap > 0) {
+				size_t n = 0;
+				while (n + 1 < cap && n < 63 && tmp[n] != '\0') {
+					text[n] = tmp[n];
+					n++;
+				}
+				text[n] = '\0';
 			}
 			return 1;
 		}

@@ -57,7 +57,9 @@ extern "C" {
  * https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPhysicalDeviceLimits.html
  * https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#limits-minmax
  */
-#define RENDER_ALWAYS_SAFE_UBO_ALIGNMENT (256)
+/* 图形管线网格 UBO 追加了性能监控 HUD 字段（hud_params/hud_rect/hud_text 共 96 字节），
+ * 结构总大小 272 字节超过 256，因此共享 UBO 的安全对齐/步长提升到 512（仍是设备对齐粒度的整数倍）。 */
+#define RENDER_ALWAYS_SAFE_UBO_ALIGNMENT (512)
 
 /*!
  * Max number of layers for layer squasher, can be different from
@@ -830,7 +832,20 @@ struct render_gfx
 
 	//! The current target we are rendering to, can change during command building.
 	struct render_gfx_target_resources *rtr;
+
+	//! 性能监控 HUD 文本（0 表示关闭）与打包后的 64 字符内容。
+	int32_t hud_len;
+	uint32_t hud_text[16];
 };
+
+/*!
+ * 设置本帧性能监控 HUD 文本（空字符串或 len<=0 表示关闭）。
+ * 图形管线会在畸变网格的片元着色器里把 HUD 直接画到最终帧缓冲的每个眼睛视口。
+ *
+ * @public @memberof render_gfx
+ */
+void
+render_gfx_set_hud(struct render_gfx *render, const char *text, int len);
 
 /*!
  * Init struct and create resources needed for rendering.
@@ -886,6 +901,15 @@ struct render_gfx_mesh_ubo_data
 	struct xrt_normalized_rect pre_transform;
 	struct xrt_matrix_4x4 transform_scanout_begin;
 	struct xrt_matrix_4x4 transform_scanout_end;
+
+	/* 性能监控 HUD（图形管线：在最终畸变网格的片元着色器里直接画到帧缓冲）。
+	 * 与 mesh.vert / mesh.frag 的 Config 布局逐字段对应：
+	 *   hud_params: enabled, text_len, cell_w, cell_h
+	 *   hud_rect:   帧缓冲绝对像素坐标 x, y, width, height
+	 *   hud_text:   64 个 ASCII 字符，按 4 字节小端打包成一个 uint32（16 个 uint32） */
+	int32_t hud_params[4];
+	int32_t hud_rect[4];
+	uint32_t hud_text[16];
 };
 
 /*!
@@ -1364,7 +1388,25 @@ struct render_compute_distortion_ubo_data
 	struct xrt_normalized_rect post_transforms[XRT_MAX_VIEWS];
 	struct xrt_matrix_4x4 transform_timewarp_scanout_begin[XRT_MAX_VIEWS];
 	struct xrt_matrix_4x4 transform_timewarp_scanout_end[XRT_MAX_VIEWS];
+
+	/* 性能监控 HUD（在畸变计算着色器里直接画到最终图像，不额外占图层）。
+	 * 与 distortion.comp 的 Config 布局逐字段对应：
+	 *   hud_params: enabled, text_len, cell_w, cell_h
+	 *   hud_rect:   x, y, width, height（相对当前视图视口，像素）
+	 *   hud_text:   64 个 ASCII 字符，按 4 字节小端打包成一个 uint32（16 个 uint32） */
+	int32_t hud_params[4];
+	int32_t hud_rect[4];
+	uint32_t hud_text[16];
 };
+
+/*!
+ * 设置本帧性能监控 HUD 文本（空字符串或 len<=0 表示关闭）。文本写入畸变 UBO，
+ * 着色器在最终图像左下方直接绘制，不创建交换链/图层。
+ *
+ * @public @memberof render_compute
+ */
+void
+render_compute_set_hud(struct render_compute *render, const char *text, int len);
 
 /*!
  * Init struct and create resources needed for compute rendering.

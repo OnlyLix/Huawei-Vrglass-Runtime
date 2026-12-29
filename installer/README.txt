@@ -1,13 +1,13 @@
-HWvrglass Runtime V1.1.3-beta 安装说明
+HWvrglass Runtime V1.1.3-RC 安装说明
 ==================================
 
 本下载包包含三个文件：
-  HWvrglass-Runtime-Setup-V1.1.3-beta.exe               安装程序（自带全部运行时文件）
-  Huawei-Vrglass-Runtime-V1.1.3-beta-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
-  README.txt                                       本安装速查说明
+  HWvrglass-Runtime-Setup-V1.1.3-RC.exe               安装程序（自带全部运行时文件）
+  Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf       使用说明（控制中心、VR 菜单与全部功能设置）
+  README.txt                                          本安装速查说明
 
-版本说明：本版为 V1.1.3-beta；上一版为 V1.1.2，更早版本见 CHANGELOG.txt。
-本版计划：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。主要更新：运行时窗口消息线程去空轮询、hwrx-watch / hwrx-panel 扫描缓存与快照复用、posehost 重复日志限流、overlay 菜单脏渲染与桌面 GPU 直传（保留 CPU/GDI 回退）；补充降低后台与空转开销（watch 模块缓存 30s/轮询 1s、guard 快照与路径缓存、隐藏态 panel/overlay 降频），并在“显示 → 渲染缩放”超过 100% 时提示掉帧与拖影风险、建议保持 100%。完整继承 V1.1.2 的升级保留个人设置、运行期抢占防护（HwrxGuard + 拦截名单）、控制中心保持运行时、面板掉线（phantom）自动恢复与 32 位 OpenXR 注册。为兼容已有安装、脚本与快捷方式，安装程序、默认安装目录与附件前缀仍沿用旧名 HWvrglass-Runtime / HWvrglass-Runtime-Setup。
+版本说明：本版为 V1.1.3-RC（正式版 V1.1.3 候选，真机验收通过后晋升）；上一测试版为 V1.1.3-beta，上一正式版为 V1.1.2，更早版本见 CHANGELOG.txt。
+本版目标：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。V1.1.3-beta 已完成运行时窗口消息线程去空轮询、hwrx-watch / hwrx-panel 扫描缓存与快照复用、posehost 重复日志限流、overlay 菜单脏渲染与桌面 GPU 直传（保留 CPU/GDI 回退）等优化；V1.1.3-RC 新增呼出菜单性能监控绿色 HUD 与垂直同步全局开关、控制中心刷新率（自动/90/70 赫兹）设置、图像缓冲数默认 3 张、独占全屏（实验）开发者隐藏项与【开发者】标记、菜单选项中文化；修复 CTS XR_EXT_local_floor 失败与 present_mode 保存后 JSON 非法问题。运行时声明 23 项 OpenXR 扩展（D3D11 / D3D12 / Vulkan 均已声明并定向验证，OpenGL 主动不声明），D3D11 全自动 CTS 107 用例 0 失败，D3D12 / Vulkan 定向 CTS 通过。完整继承 V1.1.2 的升级保留个人设置、运行期抢占防护（HwrxGuard + 拦截名单）、控制中心保持运行时、面板掉线（phantom）自动恢复与 32 位 OpenXR 注册。为兼容已有安装、脚本与快捷方式，安装程序、默认安装目录与附件前缀仍沿用旧名 HWvrglass-Runtime / HWvrglass-Runtime-Setup。
 
 一、安装向导流程（中文，四步）
   启动安装程序时会弹出 UAC 提权（安装需要管理员权限）。
@@ -52,3 +52,4 @@ HWvrglass Runtime V1.1.3-beta 安装说明
   · 控制中心右上角 X 只清理运行时并关闭窗口；需要回到官方助手时点击首页「OpenVR」按钮。
   · 「点亮眼镜」会停运行时 → 切回 PC 模式 → 厂商 HID PC-mode 指令 → 显示模式 90→70→90 重新初始化面板（最多约 20 秒）；若仍黑屏，拔掉眼镜 USB-C 约 10 秒再插回或重连官方助手。运行时启动期间保持显示器不休眠。
   · 安装程序为 .NET Framework 4.x 程序，Windows 10/11 自带运行环境。
+  · V1.1.3-RC 为正式版候选，建议回家后在真机完成覆盖安装、性能监控 HUD、垂直同步、刷新率、输出方式与常用游戏回归验证，确认无误后再晋升正式版 V1.1.3。

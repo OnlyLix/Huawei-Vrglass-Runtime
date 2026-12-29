@@ -261,12 +261,13 @@ static const struct
 	const char *sk;
 	const wchar_t *text;
 } DESCS[] = {
-        {"compositor.present_mode", L"送给 Vulkan 的呈现模式。fifo 最稳（默认，与 OpenXR 的 xrWaitFrame 阻塞节拍一致）；mailbox 低延迟不撕裂但可能丢帧；immediate 延迟最低但可能撕裂。驱动不支持所选模式时运行时会自动回退 fifo 并在日志提示。"},
-        {"compositor.output_mode", L"直连：独占全屏直接呈现（延迟最低，桌面不可见）。扩展：普通窗口，桌面可见、走桌面合成器。切换后需要重启运行时。"},
-        {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省 GPU，画面会变软。仅开发者选项可见。超过 100% 时像素量按平方增加：显卡性能不足会掉帧，运行时重复显示上一帧并继续更新头显姿态，运动中会出现拖影/重影，建议保持 100%。"},
-        {"compositor.preferred_image_count", L"交换链图像数量，自动表示交给运行时按模式决定。"},
+        {"compositor.present_mode", L"画面呈现模式，决定画面何时送到眼镜，和头显呼出菜单里的「垂直同步」开关是同一个设置。垂直同步（防撕裂）：与眼镜刷新节奏同步，最稳定、画面不撕裂，默认选项；低延迟（不撕裂）：多缓冲降低等待、画面不撕裂，但卡顿时可能跳帧；最低延迟（允许撕裂）：直接提交不等刷新，延迟最低，但快速运动可能出现画面撕裂。设备不支持所选模式时运行时会自动回退到垂直同步并在日志提示；切换时重建画面缓冲，当前会话立即生效。"},
+        {"compositor.output_mode", L"画面输出方式。直连（无边框全屏）：画面以无边框全屏直接送往眼镜，延迟低、稳定，桌面不可见，推荐默认；扩展（窗口合成）：通过桌面窗口合成显示，桌面可见、兼容性更好；独占全屏（实验，仅开发者模式可选）：向显卡申请真正的独占全屏，同时自动抑制桌面预览窗并强制保持运行时在前台（抑制预览与保持前台是这一档的固定组合，不可单独关闭）；选中后预览页全部设置不可用。实机测试中真独占仍会因游戏窗口抢占前台而丢失独占状态（保持前台可把帧率恢复到约 89），仅用于调试对比，不建议日常使用。切换后需要重启运行时。"},
+        {"compositor.refresh_hz", L"眼镜画面刷新率。自动（跟随屏幕）：不主动改 Windows 显示器模式，由运行时读取眼镜当前刷新率并同步帧节奏；90 赫兹：3200×1600 原生刷新率，动态画面最流畅，默认推荐；70 赫兹：降低刷新率与显卡负载，适合省电或低负载场景，但快速转头时画面更新没那么顺。切换后运行时会重设眼镜显示器刷新率并把合成器帧间隔同步到实际刷新率，需要重启运行时生效；如果当前显示器不支持所选刷新率，会自动保持原刷新率并在日志提示；运行时退出后会恢复切换前的 Windows 显示模式。"},
+        {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省显卡开销，但画面会变软。仅开发者选项可见。超过 100% 时像素数量按平方增加：显卡性能不足会掉帧，运行时重复显示上一帧并继续更新头显姿态，运动中会出现拖影、重影，建议保持 100%。"},
+        {"compositor.preferred_image_count", L"交换链图像数量（1–4），就是输出端同时准备几块画面缓冲；3 张为通用默认（三重缓冲），实测画面稳定、资源占用比 4 张低。仅开发者选项可见。"},
         {"compositor.use_display_timing", L"用面板的真实刷新时序安排送帧，关掉则按估算时间。"},
-        {"compositor.compute", L"用计算着色器做畸变，省采样器但吃 GPU 计算队列。"},
+        {"compositor.compute", L"用计算着色器做畸变校正，省采样器但更占用显卡计算队列。"},
         {"compositor.null_compositor", L"只跑空合成器，不出图，用于排查驱动链路。"},
         {"compositor.window_taskbar", L"合成器输出窗口（把画面送到眼镜的那块窗口）是否在任务栏显示图标。默认关：按工具窗口创建，不占任务栏也不进 Alt+Tab，任务栏只留「控制中心」；打开则恢复任务栏条目。只在开发者选项打开时显示，保存后重启运行时生效。"},
         {"render.viewport_scale_percent", L"应用推荐渲染尺寸的缩放（50–150%）。默认 100%；超过 100% 会让推荐尺寸大于原生面板（受设备最大尺寸限制），部分应用可能出现交换链分配失败或掉帧等兼容问题，运行时会在日志里记兼容性提醒，遇到就调回 100%。"},
@@ -287,7 +288,7 @@ static const struct
         {"driver.origin_from_vendor", L"以头显为原点（用户选定的方案）：地面由头高减眼高反推。"},
         {"driver.vendor_frame", L"直接使用厂商坐标系，不做额外轴变换。"},
 	{"render.pose_honest_ts", L"（1225改进3·D1，开发者选项专用）诚实时间戳：posehost 只有在厂商位姿数值真的变化时才推进采样时间戳，取轮询窗中点；重复的同值样本沿用旧时间戳。默认关（与旧行为一致）。打开后请配合「放宽外推上限」一起看，否则外推仍会被 1 帧上限卡住。保存并重启运行时生效。"},
-	{"render.pose_lead_relax", L"（1225改进3·D2，开发者选项专用）把每帧位姿外推的时长上限从 1 个刷新周期（90 Hz 时约 11.1 ms）放宽到 1.5 个（约 16.7 ms），让偏旧的诚实时间戳样本也能补齐。默认关；快速转头若见过冲就关回去。保存并重启运行时生效。"},
+	{"render.pose_lead_relax", L"（1225改进3·D2，开发者选项专用）把每帧位姿外推的时长上限从 1 个刷新周期（90 赫兹时约 11.1 毫秒）放宽到 1.5 个（约 16.7 毫秒），让偏旧的诚实时间戳样本也能补齐。默认关；快速转头若见过冲就关回去。保存并重启运行时生效。"},
         {"play_area.eye", L"合成器认定的眼高，米。地面 = 眼高取负。"},
         {"input.stick_deadzone_center", L"摇杆中心死区半径，低于此值视为不动；自动表示用驱动默认。"},
         {"input.stick_deadzone_outer", L"摇杆外圈死区，超过此值直接算满量程；自动表示用驱动默认。"},
@@ -298,13 +299,13 @@ static const struct
         {"cf20.offset_up_m", L"CF20 手柄相对头显的上下偏移，米，上正下负。默认 -0.15（下方 15 cm）。保存后立即生效。"},
         {"cf20.offset_forward_m", L"CF20 手柄相对头显的前偏移，米，默认 0.35（前方 35 cm）。沿头显水平朝向前推，不含俯仰。保存后立即生效。"},
         {"cf20.deadzone", L"CF20 触摸板中心死区（径向 0~0.5），默认 0.15。保存后立即生效。"},
-        {"play_area.radius", L"圆柱安全区半径，米，0 表示按矩形宽深自动取。圆柱只作可视围栏：上报给应用的 STAGE 边界永远是矩形，半径模式下发的是内接正方形（边长 = 1.414 × 半径）。"},
+        {"play_area.radius", L"圆柱安全区半径，米，0 表示按矩形宽深自动取。圆柱只作可视围栏：上报给应用的舞台边界永远是矩形，半径模式下发的是内接正方形（边长 = 1.414 × 半径）。"},
         {"play_area.warn", L"警告带宽度，米。离边界小于这个距离就亮围栏。"},
         {"play_area.width", L"矩形安全区宽，米，半径不为 0 时忽略。"},
         {"play_area.depth", L"矩形安全区深，米，半径不为 0 时忽略。"},
         {"play_area.center_x", L"安全区中心在 X 方向的偏移，米，0 表示跟随原点。"},
         {"play_area.center_z", L"安全区中心在 Z 方向的偏移，米，0 表示跟随原点。"},
-        {"compositor.log", L"合成器日志级别，调 debug 才有逐帧细节。"},
+        {"compositor.log", L"合成器日志级别。信息：记录启动和主要事件（默认）；警告：只记录警告和错误；错误：只记录严重错误；调试：记录逐帧细节，排查问题时使用。"},
         {"desktop.enabled", L"没有 VR 应用在跑时，把 Windows 桌面画到眼前一块屏幕上，用的是眼镜那块屏做扩展显示器。"},
         {"desktop.auto", L"开着：只在没有 VR 应用运行时显示桌面，应用启动后自动隐藏；关掉：无论是否有 VR 应用都保持显示，覆盖在应用画面前。"},
         {"desktop.distance_pct", L"屏幕远近，50 对应 1.5 m，往右更远（最远 2.4 m），往左更近（最近 0.6 m）。"},
@@ -314,13 +315,13 @@ static const struct
         {"desktop.curvature_deg", L"屏幕弯曲角度：仅“放在眼前”模式可调；其他模式固定为平面且不可选。0 是平面，越大越像影院环幕；调整曲率时屏幕中心位置不变。"},
         {"desktop.follow_center", L"跟随中心（仅“固定在空间”且连接 6DoF 套件时可用）：屏幕中心固定在空间中不动，但屏面始终转向头显，像一块广告牌。你可以围着屏幕转圈，始终看到正对且完整的桌面。3DoF 下自动关闭且不可选。"},
         {"desktop.opacity", L"屏幕不透明度，1 为完全不透明；调低可以透出真实环境（类似透视）。"},
-        {"driver.log", L"驱动日志级别，查位姿与畸变问题用 debug。"},
-        {"driver.seated_app_mode", L"座位型应用兼容：auto（默认）应用只创建 LOCAL/VIEW、未创建 STAGE/LOCAL_FLOOR 时，或进程是欧卡/美卡时，按座位型把参考原点放在眼睛高度（应用看到头高约 0，不叠加站姿眼高与地面平移）；force 始终按座位型；off 关闭。控制中心里的站姿/坐姿手动档继续保留。"},
+        {"driver.log", L"驱动日志级别。信息：记录启动和主要事件（默认）；警告：只记录警告和错误；错误：只记录严重错误；调试：记录位姿与畸变的逐帧细节，排查问题时使用。"},
+        {"driver.seated_app_mode", L"座位型应用兼容。自动识别（默认）：当应用没有请求地面或舞台空间、只有本地或视图空间时，或者进程是欧卡、美卡时，按座位型把参考原点放在眼睛高度（应用看到的头高约为零，不叠加站姿眼高和地面平移）；始终座位型：所有应用都按座位型处理；关闭：不启用这项兼容。控制中心里的站姿、坐姿手动档继续保留。"},
         {"debug.csv", L"把采样数据写成 CSV，分析抖动时用。"},
         {"debug.debug_gui", L"打开调试界面。"},
         {"debug.print_options", L"启动时打印构建选项与运行时选项。"},
-        {"debug.debug_entrypoints", L"打印 IPC 入口调用，排查卡在哪个调用上。"},
-        {"developer.enabled", L"开发者选项：打开后显示纯调试项（原点偏移、渲染缩放、日志/调试开关等）、「调试」页和输入页的按键映射；保存后生效。这是开发者模式的唯一开关（头显呼出菜单里不再单独设置）。"},
+        {"debug.debug_entrypoints", L"打印进程间通信（IPC）入口调用，排查卡在哪个调用上。"},
+        {"developer.enabled", L"开发者选项：打开后显示纯调试项（原点偏移、渲染缩放、图像缓冲数、独占全屏（实验：抑制预览+强制保持前台）、日志/调试开关等）、「调试」页和输入页的按键映射；所有仅开发者可见的设置名称前都会加【开发者】标记。保存后生效。这是开发者模式的唯一开关（头显呼出菜单里不再单独设置）。"},
 };
 
 static const wchar_t *
@@ -329,11 +330,11 @@ desc_of(int idx);
 
 static const struct setting SETTINGS[] = {
         /* display */
-        /* compositor.present_mode is selectable again: fifo (default),
-         * mailbox, immediate; the runtime falls back to fifo when the surface
-         * does not support the selected mode. */
+        /* compositor.present_mode 的配置文件值仍保留 fifo/mailbox/immediate 供运行时使用，
+         * 菜单界面通过 enum_display_label() 显示为中文。 */
         S("compositor", "present_mode", "呈现模式", K_ENUM, "fifo|mailbox|immediate", 0, 0, 0, 0, P_DISPLAY),
-        S("compositor", "output_mode", "直连/扩展", K_ENUM, "direct|extended", 0, 0, 0, 0, P_DISPLAY),
+        S("compositor", "output_mode", "画面输出方式", K_ENUM, "direct|extended", 0, 0, 0, 0, P_DISPLAY),
+        S("compositor", "refresh_hz", "刷新率", K_ENUM, "auto|70|90", 0, 0, 0, 0, P_DISPLAY),
         S("compositor", "scale_percent", "渲染缩放", K_NUM, NULL, 50, 150, 5, 0, P_DISPLAY),
         S("compositor", "preferred_image_count", "图像缓冲数", K_NUM_NULL, NULL, 1, 4, 1, 0, P_DISPLAY),
         S("compositor", "use_display_timing", "使用显示时序", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
@@ -363,9 +364,9 @@ static const struct setting SETTINGS[] = {
          * live to Local\HuaweiXR_ExtInput on save. */
         S("cf20", "enabled", "启用 CF20 蓝牙手柄", K_BOOL, NULL, 0, 0, 0, 0, P_INPUT),
         S("cf20", "profile", "设备档案序号", K_NUM, NULL, 0, 15, 1, 0, P_INPUT),
-        S("cf20", "offset_right_m", "CF20 右偏移 (m)", K_NUM, NULL, -0.5f, 0.5f, 0.01f, 2, P_INPUT),
-        S("cf20", "offset_up_m", "CF20 上下偏移 (m, 上正)", K_NUM, NULL, -0.5f, 0.3f, 0.01f, 2, P_INPUT),
-        S("cf20", "offset_forward_m", "CF20 前偏移 (m)", K_NUM, NULL, 0.0f, 0.8f, 0.01f, 2, P_INPUT),
+        S("cf20", "offset_right_m", "CF20 右偏移（米）", K_NUM, NULL, -0.5f, 0.5f, 0.01f, 2, P_INPUT),
+        S("cf20", "offset_up_m", "CF20 上下偏移（米，上正）", K_NUM, NULL, -0.5f, 0.3f, 0.01f, 2, P_INPUT),
+        S("cf20", "offset_forward_m", "CF20 前偏移（米）", K_NUM, NULL, 0.0f, 0.8f, 0.01f, 2, P_INPUT),
         S("cf20", "deadzone", "CF20 触摸板死区", K_NUM, NULL, 0.0f, 0.5f, 0.01f, 2, P_INPUT),
 
         /* play area */
@@ -1037,6 +1038,216 @@ ensure_compositor_taskbar_key(void)
 	fwrite(blk, 1, blen, f);
 	fwrite(t + cut, 1, (size_t)(n - cut), f);
 	fclose(f);
+	free(t);
+}
+
+/* 刷新率设置（compositor.refresh_hz）是新增键；旧配置没有它时补上 auto，
+ * 与默认配置和运行时行为保持一致。 */
+static void
+ensure_compositor_refresh_key(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = strchr(open, '}');
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	char *have = strstr(open, "\"refresh_hz\"");
+	if (have != NULL && have < close) {
+		free(t);
+		return;
+	}
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"refresh_hz\": \"auto\"";
+	static const char blk_comma[] = "\n    \"refresh_hz\": \"auto\"";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)cut, f);
+	fwrite(blk, 1, blen, f);
+	fwrite(t + cut, 1, (size_t)(n - cut), f);
+	fclose(f);
+	free(t);
+}
+
+/* 图像缓冲数的通用默认值是 3 张（三重缓冲）。旧配置里可能是 null（自动），
+ * 这里统一迁移成 3；配置里没有这个键时也补上，保证新老安装行为一致。
+ * 共享呈现模式下运行时仍会按设备能力夹取，不受这里影响。 */
+static void
+ensure_preferred_image_count_default(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	char *close = open ? strchr(open, '}') : NULL;
+	if (open == NULL || close == NULL) {
+		free(t);
+		return;
+	}
+	char *key = strstr(open, "\"preferred_image_count\"");
+	if (key != NULL && key < close) {
+		char *colon = strchr(key, ':');
+		if (colon == NULL || colon >= close) {
+			free(t);
+			return;
+		}
+		char *v = colon + 1;
+		while (v < close && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+			v++;
+		}
+		/* 只替换 null，用户明确选过的 1/2/3/4 一律保留。 */
+		if (v + 4 <= close && strncmp(v, "null", 4) == 0) {
+			char *out = (char *)malloc((size_t)n + 1);
+			if (out != NULL) {
+				size_t head = (size_t)(v - t);
+				size_t tail = (size_t)(n - (int)(head + 4));
+				memcpy(out, t, head);
+				out[head] = '3';
+				memcpy(out + head + 1, v + 4, tail);
+				size_t total = head + 1 + tail;
+				FILE *f = fopen(CONFIG_PATH, "wb");
+				if (f != NULL) {
+					fwrite(out, 1, total, f);
+					fclose(f);
+				}
+				free(out);
+			}
+		}
+		free(t);
+		return;
+	}
+	/* 旧配置没有 preferred_image_count 键：在 compositor 右花括号前补上默认 3。 */
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"preferred_image_count\": 3";
+	static const char blk_comma[] = "\n    \"preferred_image_count\": 3";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f != NULL) {
+		fwrite(t, 1, (size_t)cut, f);
+		fwrite(blk, 1, blen, f);
+		fwrite(t + cut, 1, (size_t)(n - cut), f);
+		fclose(f);
+	}
+	free(t);
+}
+
+/* 非开发者模式下不允许保留实验性的独占全屏值：如果配置被手工改成了
+ * exclusive，或旧配置残留，启动时退回 direct（直连无边框全屏）。 */
+static void
+ensure_output_mode_dev_guard(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	bool dev_on = false;
+	char *dev = strstr(t, "\"developer\"");
+	if (dev != NULL) {
+		char *o = strchr(dev, '{');
+		char *c = o ? strchr(o, '}') : NULL;
+		char *e = o ? strstr(o, "\"enabled\"") : NULL;
+		if (o != NULL && c != NULL && e != NULL && e < c) {
+			char *colon = strchr(e, ':');
+			if (colon != NULL && colon < c) {
+				char *v = colon + 1;
+				while (v < c && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+					v++;
+				}
+				if (v + 4 <= c && strncmp(v, "true", 4) == 0) {
+					dev_on = true;
+				}
+			}
+		}
+	}
+	if (dev_on) {
+		free(t);
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	char *close = open ? strchr(open, '}') : NULL;
+	if (open == NULL || close == NULL) {
+		free(t);
+		return;
+	}
+	char *key = strstr(open, "\"output_mode\"");
+	if (key == NULL || key >= close) {
+		free(t);
+		return;
+	}
+	char *colon = strchr(key, ':');
+	if (colon == NULL || colon >= close) {
+		free(t);
+		return;
+	}
+	char *v = colon + 1;
+	while (v < close && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+		v++;
+	}
+	static const char excl[] = "\"exclusive\"";
+	size_t elen = strlen(excl);
+	if ((size_t)(close - v) > elen && strncmp(v, excl, elen) == 0) {
+		static const char direct[] = "\"direct\"";
+		size_t dlen = strlen(direct);
+		char *out = (char *)malloc((size_t)n + 1);
+		if (out != NULL) {
+			size_t head = (size_t)(v - t);
+			size_t tail = (size_t)(n - (int)(head + elen));
+			memcpy(out, t, head);
+			memcpy(out + head, direct, dlen);
+			memcpy(out + head + dlen, v + elen, tail);
+			size_t total = head + dlen + tail;
+			FILE *f = fopen(CONFIG_PATH, "wb");
+			if (f != NULL) {
+				fwrite(out, 1, total, f);
+				fclose(f);
+			}
+			free(out);
+		}
+	}
 	free(t);
 }
 
@@ -3876,7 +4087,54 @@ setting_opts(const struct setting *s)
 	if (strcmp(s->section, "desktop") == 0 && strcmp(s->key, "mode") == 0) {
 		return dev_enabled() ? "放在眼前|固定在空间|平移到眼前" : "放在眼前|固定在空间";
 	}
+	/* 「独占全屏（实验）」只在开发者选项打开时出现在选项列表里；
+	 * 它是「抑制预览+强制保持前台」的固定组合，仅开发者模式可选。普通用户只能在直连（无边框全屏）与扩展（窗口合成）之间切换。 */
+	if (strcmp(s->section, "compositor") == 0 && strcmp(s->key, "output_mode") == 0) {
+		return dev_enabled() ? "direct|extended|exclusive" : "direct|extended";
+	}
 	return s->opts;
+}
+
+/* 枚举项在界面上的中文显示文本。配置文件里仍保存原始值（如 fifo/immediate）供运行时读取；
+ * 菜单界面不显示这些英文键值，只做显示映射，不参与保存。 */
+static const wchar_t *
+enum_display_label(const struct setting *s, const char *raw)
+{
+	if (strcmp(s->section, "compositor") == 0 && strcmp(s->key, "present_mode") == 0) {
+		if (strcmp(raw, "fifo") == 0) return L"垂直同步（防撕裂）";
+		if (strcmp(raw, "mailbox") == 0) return L"低延迟（不撕裂）";
+		if (strcmp(raw, "immediate") == 0) return L"最低延迟（允许撕裂）";
+	}
+	if (strcmp(s->section, "compositor") == 0 && strcmp(s->key, "output_mode") == 0) {
+		/* 直连在本运行时里是眼镜面板上的无边框全屏，不是应用控制型真独占；
+		 * exclusive 才是带 FSE 的实验选项，需在开发者选项打开后才可选。 */
+		if (strcmp(raw, "direct") == 0) return L"直连（无边框全屏）";
+		if (strcmp(raw, "extended") == 0) return L"扩展（窗口合成）";
+		if (strcmp(raw, "exclusive") == 0) return L"独占全屏（实验）";
+	}
+	if (strcmp(s->section, "compositor") == 0 && strcmp(s->key, "refresh_hz") == 0) {
+		if (strcmp(raw, "auto") == 0) return L"自动（跟随屏幕）";
+		if (strcmp(raw, "90") == 0) return L"90 赫兹";
+		if (strcmp(raw, "70") == 0) return L"70 赫兹";
+	}
+	if (strcmp(s->section, "driver") == 0 && strcmp(s->key, "seated_app_mode") == 0) {
+		if (strcmp(raw, "auto") == 0) return L"自动识别";
+		if (strcmp(raw, "force") == 0) return L"始终座位型";
+		if (strcmp(raw, "off") == 0) return L"关闭";
+	}
+	if ((strcmp(s->section, "compositor") == 0 || strcmp(s->section, "driver") == 0) &&
+	    strcmp(s->key, "log") == 0) {
+		if (strcmp(raw, "info") == 0) return L"信息";
+		if (strcmp(raw, "warn") == 0) return L"警告";
+		if (strcmp(raw, "error") == 0) return L"错误";
+		if (strcmp(raw, "debug") == 0) return L"调试";
+	}
+	if (strcmp(s->section, "preview") == 0 && strcmp(s->key, "fps") == 0) {
+		if (strcmp(raw, "15") == 0) return L"15 帧/秒";
+		if (strcmp(raw, "30") == 0) return L"30 帧/秒";
+		if (strcmp(raw, "60") == 0) return L"60 帧/秒";
+	}
+	return NULL;
 }
 
 /* Index of the current value inside an enum's '|' list, -1 when unknown. */
@@ -3951,12 +4209,29 @@ desktop_key_in(const char *key, const char *const *keys)
 	return false;
 }
 
+/* 当前是否选中了仅开发者可用的「独占全屏（实验）」输出方式。真独占期间
+ * 运行时不会创建/显示桌面预览窗，因此相关设置项一并置灰不可操作。 */
+static bool
+output_mode_is_exclusive(void)
+{
+	int idx = set_index("compositor", "output_mode");
+	if (idx < 0) {
+		return false;
+	}
+	char cur[32];
+	val_unquote(idx, cur, sizeof(cur));
+	return strcmp(cur, "exclusive") == 0;
+}
+
 /* A row is disabled when it belongs to a mode that is not active. Disabled
  * rows stay visible (dimmed) so the user can see what switching back enables. */
 static bool
 setting_disabled(int idx)
 {
 	const struct setting *s = &SETTINGS[idx];
+	if (strcmp(s->section, "preview") == 0 && output_mode_is_exclusive()) {
+		return true;
+	}
 	if (strcmp(s->section, "desktop") != 0) {
 		return false;
 	}
@@ -4180,10 +4455,56 @@ desktop_state_write(void)
 	fclose(f);
 }
 
+/* 主菜单可能已单独改写 compositor.present_mode（垂直同步开关）。若控制中心本次
+ * 没有编辑这一项，保存前先从磁盘重新读取该值，避免用启动时的旧值把菜单里的
+ * 垂直同步选择覆盖回旧状态；如果用户在控制中心改过这一项，则以界面值为准。 */
+static void
+present_mode_resync_if_unedited(void)
+{
+	int idx = set_index("compositor", "present_mode");
+	if (idx < 0 || strcmp(g_val[idx], g_orig[idx]) != 0) {
+		return;
+	}
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	const char *k = strstr(t, "\"present_mode\"");
+	if (k != NULL) {
+		const char *p = k + strlen("\"present_mode\"");
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		if (*p == ':') {
+			p++;
+			while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+			if (*p == '"') {
+				p++;
+				const char *e = strchr(p, '"');
+				if (e != NULL) {
+					size_t len = (size_t)(e - p);
+					if ((len == 3 && _strnicmp(p, "fifo", 3) == 0) ||
+					    (len == 7 && _strnicmp(p, "mailbox", 7) == 0) ||
+					    (len == 9 && _strnicmp(p, "immediate", 9) == 0)) {
+						char v[16];
+						memcpy(v, p, len);
+						v[len] = '\0';
+						/* 这里从磁盘读回的是不带引号的裸值（fifo/mailbox/immediate），
+						 * 而 g_val 存放的是 JSON 值片段，config_save() 会原样写回；
+						 * 必须补上双引号，否则保存后 present_mode 会变成非法 JSON。 */
+						snprintf(g_val[idx], sizeof(g_val[idx]), "\"%s\"", v);
+					}
+				}
+			}
+		}
+	}
+	free(t);
+}
+
 /* Write config and mirror it into the per-unit profile. */
 static void
 save_all(void)
 {
+	present_mode_resync_if_unedited();
 	if (!config_save()) {
 		say(L"保存失败：配置无法写入");
 		return;
@@ -4242,6 +4563,9 @@ profile_apply_if_new(void)
 		ensure_cf20_section();
 		ensure_preview_section();
 		ensure_compositor_taskbar_key();
+		ensure_compositor_refresh_key();
+		ensure_preferred_image_count_default();
+		ensure_output_mode_dev_guard();
 		config_load();
 		desktop_state_write();
 		/* keep the unit's snapshot in step, so the next start does not undo it */
@@ -4438,7 +4762,15 @@ draw_row(float x, float y, float w, int idx)
 	bool disabled = setting_disabled(idx);
 
 	wchar_t label[128];
-	widen(s->label, label, 128);
+	wchar_t base_label[96];
+	widen(s->label, base_label, 96);
+	/* 所有只在开发者选项打开时才出现的设置，统一在名称前加【开发者】标记，
+	 * 方便在画面、跟踪、输入、桌面等各页里一眼分辨哪些是隐藏调试项。 */
+	if (setting_is_dev(idx)) {
+		swprintf_s(label, 128, L"【开发者】%ls", base_label);
+	} else {
+		wcscpy_s(label, 128, base_label);
+	}
 
 	/* Whole row is hoverable so the tooltip works over the label too; the
 	 * buttons drawn below are added later and win the hit test. */
@@ -4474,7 +4806,12 @@ draw_row(float x, float y, float w, int idx)
 		char cur[64];
 		wchar_t cw[64];
 		val_unquote(idx, cur, sizeof(cur));
-		widen(cur, cw, 64);
+		const wchar_t *label = enum_display_label(s, cur);
+		if (label != NULL) {
+			swprintf_s(cw, 64, L"%ls", label);
+		} else {
+			widen(cur, cw, 64);
+		}
 		step_value_text(cw, rx, y, disabled);
 		draw_step_buttons(rx, y, A_DEC, A_INC, idx, disabled);
 		return;
@@ -5071,11 +5408,17 @@ preview_snap_resolution(int aspect, int default_idx)
 static void
 draw_preview(float x, float y, float w)
 {
-	float h = 46.0f + 5 * ROW_H + 64.0f;
+	bool blocked = output_mode_is_exclusive();
+	float note_h = blocked ? 26.0f : 0.0f;
+	float h = 46.0f + 5 * ROW_H + 64.0f + note_h;
 	card(x, y, x + w, y + h);
 	text(L"桌面预览窗（合成器内，右眼平面画面）", x + 20, y + 10, w - 40, 24, g_f_small, C_DIM);
+	if (blocked) {
+		text(L"当前画面输出方式为「独占全屏（实验，抑制预览+强制保持前台）」，桌面预览窗不可用；请先到「显示」页切回直连或扩展。",
+		     x + 20, y + 32, w - 40, 24, g_f_small, C_WARN);
+	}
 
-	float ry = y + 42.0f;
+	float ry = y + 42.0f + note_h;
 	int en = set_index("preview", "enabled");
 	int asp = set_index("preview", "aspect");
 	int wi = set_index("preview", "width");
@@ -5086,12 +5429,16 @@ draw_preview(float x, float y, float w)
 	}
 	ry += ROW_H;
 	{
-		text(L"重置预览窗", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body, C_TEXT);
+		text(L"重置预览窗", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body,
+		     blocked ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
 		float bx0 = x + w - 20 - 132.0f;
 		float bx1 = x + w - 20;
 		card(bx0, ry + 4, bx1, ry + ROW_H - 4);
-		text_center(L"恢复显示", bx0, ry + 6, 132.0f, ROW_H - 8, g_f_body, C_TEXT);
-		add_hit(bx0, ry + 4, bx1, ry + ROW_H - 4, A_PREV_RESET, 0);
+		text_center(L"恢复显示", bx0, ry + 6, 132.0f, ROW_H - 8, g_f_body,
+		            blocked ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
+		if (!blocked) {
+			add_hit(bx0, ry + 4, bx1, ry + ROW_H - 4, A_PREV_RESET, 0);
+		}
 	}
 	ry += ROW_H;
 	if (asp >= 0) {
@@ -5099,13 +5446,16 @@ draw_preview(float x, float y, float w)
 	}
 	ry += ROW_H;
 	if (wi >= 0 && hi >= 0) {
-		add_hit(x + 20, ry, x + w - 20, ry + ROW_H, A_NONE, wi);
-		text(L"预览分辨率（随比例联动）", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body, C_TEXT);
+		if (!blocked) {
+			add_hit(x + 20, ry, x + w - 20, ry + ROW_H, A_NONE, wi);
+		}
+		text(L"预览分辨率（随比例联动）", x + 20, ry, (w - 40) * 0.55f, ROW_H, g_f_body,
+		     blocked ? D2D1::ColorF(0.36f, 0.38f, 0.42f) : C_TEXT);
 		wchar_t buf[64];
 		swprintf_s(buf, 64, L"%d \x00D7 %d", (int)(val_num(wi) + 0.5f), (int)(val_num(hi) + 0.5f));
 		float rx = x + w - 20.0f;
-		step_value_text(buf, rx, ry, false);
-		draw_step_buttons(rx, ry, A_PREV_RES_DEC, A_PREV_RES_INC, 0, false);
+		step_value_text(buf, rx, ry, blocked);
+		draw_step_buttons(rx, ry, A_PREV_RES_DEC, A_PREV_RES_INC, 0, blocked);
 	}
 	ry += ROW_H;
 	if (fps >= 0) {
@@ -5114,7 +5464,7 @@ draw_preview(float x, float y, float w)
 	text(L"比例支持 16:9 / 4:3 / 1:1，画面按比例从右眼画面中心裁剪；分辨率档随比例联动，上限 1600 宽。"
 	     L"窗口不抢焦点，仅在 OpenXR 应用运行（VR 会话）时显示，桌面空闲时自动隐藏；默认贴主屏左边。"
 	     L"可在 VR 中途打开/关闭，保存后 0.5 秒内热生效；关闭窗口只隐藏，不会中断画面输出。",
-	     x + 20, y + 42.0f + 5 * ROW_H + 4.0f, w - 40, 56.0f, g_f_small, C_DIM);
+	     x + 20, y + 42.0f + note_h + 5 * ROW_H + 4.0f, w - 40, 56.0f, g_f_small, C_DIM);
 	g_content_h = y + h + 14.0f;
 }
 
@@ -5468,12 +5818,28 @@ apply_action(int act, int idx)
 		break;
 
 	case A_ROW: {
+		if (setting_disabled(idx)) {
+			break;
+		}
 		if (s->kind == K_BOOL) {
 			bool now = !val_bool(idx);
 			snprintf(g_val[idx], sizeof(g_val[idx]), "%s", now ? "true" : "false");
 			mark_edited(idx);
 			if (strcmp(s->section, "developer") == 0 && !now && g_page == P_DEBUG) {
 				g_page = P_HOME; /* 调试页随开发者选项关闭而隐藏 */
+			}
+			/* 关闭开发者选项时，把只属于开发者模式的「独占全屏（实验）」退回
+			 * 安全的直连（无边框全屏），避免隐藏选项仍在后台生效。 */
+			if (strcmp(s->section, "developer") == 0 && !now) {
+				int om = set_index("compositor", "output_mode");
+				if (om >= 0) {
+					char cur[32];
+					val_unquote(om, cur, sizeof(cur));
+					if (strcmp(cur, "exclusive") == 0) {
+						snprintf(g_val[om], sizeof(g_val[om]), "\"direct\"");
+						mark_edited(om);
+					}
+				}
 			}
 		}
 		break;
@@ -5688,6 +6054,10 @@ apply_action(int act, int idx)
 	}
 
 	case A_PREV_RESET: {
+		if (output_mode_is_exclusive()) {
+			say(L"当前为独占全屏（实验，抑制预览+强制保持前台），桌面预览窗不可用，请先切回直连或扩展");
+			break;
+		}
 		int pe = set_index("preview", "enabled");
 		if (pe >= 0 && !val_bool(pe)) {
 			snprintf(g_val[pe], sizeof(g_val[pe]), "true");
@@ -5706,6 +6076,9 @@ apply_action(int act, int idx)
 
 	case A_PREV_RES_DEC:
 	case A_PREV_RES_INC: {
+		if (output_mode_is_exclusive()) {
+			break;
+		}
 		int ai = enum_index("preview", "aspect");
 		if (ai < 0 || ai > 2) {
 			ai = 0;
@@ -6370,6 +6743,9 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	ensure_cf20_section();
 	ensure_preview_section();
 	ensure_compositor_taskbar_key();
+	ensure_compositor_refresh_key();
+	ensure_preferred_image_count_default();
+	ensure_output_mode_dev_guard();
 	config_load();
 	ctrl_panel_load();
 	desktop_state_write();

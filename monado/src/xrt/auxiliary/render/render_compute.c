@@ -303,6 +303,42 @@ dispatch_project_pipeline(struct render_compute *render,
 		data->views[i] = views[i];
 		data->post_transforms[i] = src_norm_rects[i];
 	}
+	/* HUD 位置：注视点与左下角的中点；宽高按字符数计算。视图内的像素坐标。 */
+	if (data->hud_params[0] != 0 && views[0].w > 0 && views[0].h > 0) {
+		int32_t len = data->hud_params[1];
+		int32_t cw = data->hud_params[2];
+		int32_t ch = data->hud_params[3];
+		if (len < 1) {
+			len = 1;
+		}
+		if (len > 63) {
+			len = 63;
+		}
+		int32_t bw = len * cw + 20;
+		int32_t bh = ch + 10;
+		int32_t cx = (int32_t)views[0].w / 4;
+		int32_t cy = ((int32_t)views[0].h * 3) / 4;
+		int32_t x0 = cx - bw / 2;
+		int32_t y0 = cy - bh / 2;
+		if (x0 < 0) {
+			x0 = 0;
+		}
+		if (y0 < 0) {
+			y0 = 0;
+		}
+		if (x0 + bw > (int32_t)views[0].w) {
+			x0 = (int32_t)views[0].w - bw;
+		}
+		if (y0 + bh > (int32_t)views[0].h) {
+			y0 = (int32_t)views[0].h - bh;
+		}
+		data->hud_rect[0] = x0;
+		data->hud_rect[1] = y0;
+		data->hud_rect[2] = bw;
+		data->hud_rect[3] = bh;
+	} else {
+		data->hud_rect[0] = data->hud_rect[1] = data->hud_rect[2] = data->hud_rect[3] = 0;
+	}
 
 
 	/*
@@ -572,6 +608,39 @@ render_compute_layers(struct render_compute *render,
 	    w,             // groupCountX
 	    h,             // groupCountY
 	    1);            // groupCountZ
+}
+
+void
+render_compute_set_hud(struct render_compute *render, const char *text, int len)
+{
+	if (render == NULL || render->r == NULL) {
+		return;
+	}
+	struct render_compute_distortion_ubo_data *data =
+	    (struct render_compute_distortion_ubo_data *)render->r->compute.distortion.ubo.mapped;
+	if (data == NULL) {
+		return;
+	}
+	if (text == NULL || len <= 0) {
+		data->hud_params[0] = 0;
+		data->hud_params[1] = 0;
+		data->hud_params[2] = 12;
+		data->hud_params[3] = 18;
+		return;
+	}
+	if (len > 63) {
+		len = 63;
+	}
+	for (int i = 0; i < 16; i++) {
+		data->hud_text[i] = 0;
+	}
+	for (int i = 0; i < len; i++) {
+		data->hud_text[i / 4] |= ((uint32_t)(unsigned char)text[i]) << (8 * (i % 4));
+	}
+	data->hud_params[0] = 1;
+	data->hud_params[1] = len;
+	data->hud_params[2] = 12; /* 字符格宽：10px 字形 + 2px 间距 */
+	data->hud_params[3] = 18; /* 字符格高：14px 字形 + 4px 行距 */
 }
 
 void

@@ -2,6 +2,7 @@ compositor|gpu_index|XRT_COMPOSITOR_FORCE_GPU_INDEX|num
 compositor|client_gpu_index|XRT_COMPOSITOR_FORCE_CLIENT_GPU_INDEX|num
 compositor|desired_mode|XRT_COMPOSITOR_DESIRED_MODE|num
 compositor|present_mode|XRT_COMPOSITOR_PRESENT_MODE|str
+compositor|refresh_hz|HWRX_REFRESH_HZ|str
 compositor|exclusive|XRT_COMPOSITOR_EXCLUSIVE|flag
 compositor|preferred_image_count|XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT|num
 compositor|use_display_timing|XRT_COMPOSITOR_USE_DISPLAY_TIMING|bool

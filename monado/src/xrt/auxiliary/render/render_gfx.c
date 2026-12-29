@@ -965,11 +965,34 @@ render_gfx_init(struct render_gfx *render, struct render_resources *r)
 {
 	// Init fields.
 	render->r = r;
+	render->hud_len = 0;
 
 	// Used to sub-allocate UBOs from, restart from scratch each frame.
 	render_sub_alloc_tracker_init(&render->ubo_tracker, &r->gfx.shared_ubo);
 
 	return true;
+}
+
+void
+render_gfx_set_hud(struct render_gfx *render, const char *text, int len)
+{
+	if (render == NULL) {
+		return;
+	}
+	if (text == NULL || len <= 0) {
+		render->hud_len = 0;
+		return;
+	}
+	if (len > 63) {
+		len = 63;
+	}
+	for (int i = 0; i < 16; i++) {
+		render->hud_text[i] = 0;
+	}
+	for (int i = 0; i < len; i++) {
+		render->hud_text[i / 4] |= ((uint32_t)(unsigned char)text[i]) << (8 * (i % 4));
+	}
+	render->hud_len = len;
 }
 
 bool

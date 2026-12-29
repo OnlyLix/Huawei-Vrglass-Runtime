@@ -22,6 +22,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +54,27 @@ hwrx_ctrl_ipd_mm(void);
 /*! Current calibration space open state as tracked by the runtime. */
 bool
 hwrx_ctrl_calib_active(void);
+
+/*! Publish one 1-second present window (fps and call cost percentiles). */
+void
+hwrx_ctrl_publish_perf_present(double rate, double mean_ms, double p95_ms, double p99_ms, bool fse);
+
+/*! Publish one 1-second compose window (rate and draw cost percentiles). */
+void
+hwrx_ctrl_publish_perf_compose(double rate, double mean_ms, double p95_ms, double p99_ms);
+
+/*! Read the HUD text published by the menu overlay. Returns false when the HUD
+ *  is off, the shared block is missing, or the menu heartbeat is stale (>3 s). */
+bool
+hwrx_ctrl_hud_read(char *out, size_t cap);
+
+/*! 主菜单「垂直同步」全局开关：true=开（FIFO），false=关（IMMEDIATE）。 */
+bool
+hwrx_ctrl_vsync_on(void);
+
+/*! 每次菜单切换递增；渲染器据此在帧开始前重建交换链，使设置全局即时生效。 */
+uint32_t
+hwrx_ctrl_vsync_generation(void);
 
 #ifdef __cplusplus
 }

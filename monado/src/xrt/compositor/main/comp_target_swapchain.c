@@ -21,6 +21,7 @@
 
 #include "main/comp_compositor.h"
 #include "main/comp_target_swapchain.h"
+#include "main/hwrx_ctrl.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -46,7 +47,10 @@
  * probably want 3, but most compositors on Linux sets the minImageCount
  * to 3 anyways so we get what we want.
  */
-DEBUG_GET_ONCE_NUM_OPTION(preferred_at_least_image_count, "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", 2)
+/* 通用默认交换链图像数改为 3 张（输出端三重缓冲）：直连/扩展下的实测表明
+ * 3 张与 4 张都能稳定跑满刷新率，3 张占用更少，4 张只在垂直同步下略微降低
+ * 合成与呈现耗时；共享呈现模式下 select_image_count() 仍会按设备能力夹取。 */
+DEBUG_GET_ONCE_NUM_OPTION(preferred_at_least_image_count, "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", 3)
 DEBUG_GET_ONCE_BOOL_OPTION(use_present_wait, "XRT_COMPOSITOR_USE_PRESENT_WAIT", false)
 DEBUG_GET_ONCE_BOOL_OPTION(use_display_timing, "XRT_COMPOSITOR_USE_DISPLAY_TIMING", true)
 
@@ -896,8 +900,13 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 #ifdef VK_EXT_full_screen_exclusive
 	const char *fse_excl_env = getenv("XRT_COMPOSITOR_EXCLUSIVE");
 	const char *fse_win_env = getenv("XRT_COMPOSITOR_WINDOWED");
+	/* 只允许主输出窗口（由 comp_window_mswin_create_surface 选好显示器并写入
+	 * fse_hmonitor 的那个 target）申请独占全屏。桌面预览窗口等其他 swapchain
+	 * 没有 fse_hmonitor；如果它们也跟随全局环境变量申请 FSE，NVIDIA 驱动会在
+	 * 预览 swapchain 创建失败（VK_ERROR_INITIALIZATION_FAILED）的同时让主输出
+	 * swapchain 立刻丢失独占模式（每帧 present 返回 FULL_SCREEN_EXCLUSIVE_MODE_LOST）。 */
 	const bool want_fse = vk->has_EXT_full_screen_exclusive && fse_excl_env != NULL && fse_excl_env[0] == '1' &&
-	                      !(fse_win_env != NULL && fse_win_env[0] == '1');
+	                      !(fse_win_env != NULL && fse_win_env[0] == '1') && cts->fse_hmonitor != NULL;
 #endif
 	VkSwapchainCreateInfoKHR swapchain_info = {
 	    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -932,10 +941,15 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 #if defined(VK_EXT_full_screen_exclusive) && defined(VK_USE_PLATFORM_WIN32_KHR)
 	// VK_EXT_full_screen_exclusive: per the current spec VkWin32SurfaceCreateInfoKHR.pNext must be
 	// NULL, the FSE structs go on VkSwapchainCreateInfoKHR.pNext instead.
+	// FSE 申请模式：默认沿用 ALLOWED；HWRX_FSE_APP_CONTROLLED=1 时用
+	// APPLICATION_CONTROLLED 做 A/B 验证（部分驱动只在应用显式申请时允许独占全屏）。
+	const char *fse_app_ctrl_env = getenv("HWRX_FSE_APP_CONTROLLED");
+	const bool fse_app_controlled = fse_app_ctrl_env != NULL && fse_app_ctrl_env[0] == '1';
 	VkSurfaceFullScreenExclusiveInfoEXT fse_info = {
 	    .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
 	    .pNext = NULL,
-	    .fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_ALLOWED_EXT,
+	    .fullScreenExclusive = fse_app_controlled ? VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT
+	                                              : VK_FULL_SCREEN_EXCLUSIVE_ALLOWED_EXT,
 	};
 	VkSurfaceFullScreenExclusiveWin32InfoEXT fse_win32 = {
 	    .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT,
@@ -947,7 +961,9 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 			fse_info.pNext = &fse_win32;
 		}
 		swapchain_info.pNext = &fse_info;
-		COMP_INFO(ct->c, "HWRX-FSE swapchain requesting FULL_SCREEN_EXCLUSIVE_ALLOWED (hmonitor=%p)",
+		COMP_INFO(ct->c, "HWRX-FSE swapchain requesting %s (hmonitor=%p)",
+		          fse_app_controlled ? "FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED"
+		                             : "FULL_SCREEN_EXCLUSIVE_ALLOWED",
 		          cts->fse_hmonitor);
 	}
 #endif
@@ -1192,10 +1208,18 @@ comp_target_swapchain_present(struct comp_target *ct,
 	{
 		// Present cost probe: a growing vkQueuePresentKHR time means the
 		// swapchain/GPU is the limit, a flat one means the pacing math is.
+		// 除均值/最大值外记录 P50/P95/P99，用于区分偶发卡顿与持续高负载；
+		// 1 秒窗口最多 512 个样本，秒末排序一次。
+		enum
+		{
+			PRESENT_SAMPLE_CAP = 512,
+		};
 		static int64_t window_start_ns;
 		static int64_t frames;
 		static int64_t sum_ns;
 		static int64_t max_ns;
+		static int64_t samples_ns[PRESENT_SAMPLE_CAP];
+		static int sample_count;
 		if (window_start_ns == 0) {
 			window_start_ns = t_present_start;
 		}
@@ -1204,26 +1228,45 @@ comp_target_swapchain_present(struct comp_target *ct,
 		if (cost > max_ns) {
 			max_ns = cost;
 		}
+		if (sample_count < PRESENT_SAMPLE_CAP) {
+			samples_ns[sample_count++] = cost;
+		}
 		frames++;
 		if (t_present_end - window_start_ns >= 1000000000LL) {
 			double secs = (double)(t_present_end - window_start_ns) / 1e9;
 			double mean_ms = (double)sum_ns / (double)(frames > 0 ? frames : 1) / 1e6;
 			double rate = (double)frames / secs;
-			// Which path this present took. A present that returns in well under a
-			// millisecond at full rate means the frame reaches the panel without
-			// waiting for a vblank (direct scan-out). A present that costs about
-			// one or more vblanks means the frame goes through the desktop
-			// compositor, which throttles us and is the cause of a 30 Hz cadence.
-			// Note: this says nothing about whether the glasses are lit - both
-			// paths can be showing a real picture.
-			const char *path = cts->fullscreen_exclusive ? "fse"
-			                 : ((mean_ms < 1.0 && rate > 60.0) ? "direct" : "dwm");
-			COMP_INFO(ct->c, "present: %.1f/s cost mean %.2fms max %.2fms ret %d path=%s",
-			          rate, mean_ms, (double)max_ns / 1e6, (int)ret, path);
+			int64_t sorted[PRESENT_SAMPLE_CAP];
+			int n = sample_count;
+			for (int i = 0; i < n; i++) {
+				sorted[i] = samples_ns[i];
+			}
+			for (int i = 1; i < n; i++) {
+				int64_t key = sorted[i];
+				int j = i - 1;
+				while (j >= 0 && sorted[j] > key) {
+					sorted[j + 1] = sorted[j];
+					j--;
+				}
+				sorted[j + 1] = key;
+			}
+			double p50 = n > 0 ? (double)sorted[(n - 1) * 50 / 100] / 1e6 : 0.0;
+			double p95 = n > 0 ? (double)sorted[(n - 1) * 95 / 100] / 1e6 : 0.0;
+			double p99 = n > 0 ? (double)sorted[(n - 1) * 99 / 100] / 1e6 : 0.0;
+			// 记录真实呈现路径：只有 FSE 申请成功才是 fse，否则一律为 borderless
+			// （经 Windows DWM 合成）。旧版按 present 耗时猜 direct/dwm 会把
+			// 失败回退后的低耗时边框全屏误标成 direct，导致排障误判。
+			const char *path = cts->fullscreen_exclusive ? "fse" : "borderless";
+			COMP_INFO(ct->c,
+			          "present: %.1f/s cost mean %.2fms max %.2fms ret %d path=%s p50 %.2fms p95 %.2fms p99 %.2fms",
+			          rate, mean_ms, (double)max_ns / 1e6, (int)ret, path, p50, p95, p99);
+			/* 发布给呼出菜单里的性能监控 HUD（共享内存，1 秒一次，开销可忽略）。 */
+			hwrx_ctrl_publish_perf_present(rate, mean_ms, p95, p99, cts->fullscreen_exclusive);
 			window_start_ns = t_present_end;
 			frames = 0;
 			sum_ns = 0;
 			max_ns = 0;
+			sample_count = 0;
 		}
 	}
 

@@ -2261,6 +2261,13 @@ huawei_ctrl_set_output(struct xrt_device *xdev,
 
 	float amplitude = value->vibration.amplitude;
 	float duration_s = (float)((double)value->vibration.duration_ns / 1000000000.0);
+	// 零幅度/零时长表示停止震动或空反馈：OpenXR 应用（含游戏）可能每帧都调用
+	// xrApplyHapticFeedback(amp=0)，旧逻辑会把 0 夹到最小幅度并排队一次新脉冲，
+	// 同时每帧往 stderr 刷两行日志（实测约 180 行/秒、8KB/秒，连带拖慢 panel
+	// 读日志）。这里直接当作“无震动”返回，不写共享内存、不打日志。
+	if (!(amplitude > 0.0f) || !(duration_s > 0.0f)) {
+		return XRT_SUCCESS;
+	}
 	if (!hw_ctrl_haptic_enabled()) {
 		static int quiet = 0;
 		if (quiet < 3) {
@@ -2274,9 +2281,15 @@ huawei_ctrl_set_output(struct xrt_device *xdev,
 		return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
 	}
 
-	fprintf(stderr, "HUAWEI_CTRL %s haptic amp=%.2f dur=%.3fs\n", hc->left ? "L" : "R",
-	        amplitude, duration_s);
-	fflush(stderr);
+	// 真脉冲日志做 250ms 限流：连续按住/持续震动时不至于每帧写盘刷屏。
+	static ULONGLONG last_log_ms;
+	ULONGLONG now_ms = GetTickCount64();
+	if (now_ms - last_log_ms >= 250) {
+		last_log_ms = now_ms;
+		fprintf(stderr, "HUAWEI_CTRL %s haptic amp=%.2f dur=%.3fs\n", hc->left ? "L" : "R",
+		        amplitude, duration_s);
+		fflush(stderr);
+	}
 	return XRT_SUCCESS;
 }
 

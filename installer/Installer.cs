@@ -1,4 +1,4 @@
-// HWvrglass Runtime V1.1.3-beta installer (single-file wizard, .NET Framework 4.x, C# 5).
+// HWvrglass Runtime V1.1.3-RC installer (single-file wizard, .NET Framework 4.x, C# 5).
 // Payload: an embedded zip produced by build_installer.cmd (the runtime package).
 // Modes:
 //   (no args)                 GUI wizard
@@ -1034,7 +1034,7 @@ namespace HWvrglassSetup
     public class InstallerForm : Form
     {
         const string Product = "HWvrglass Runtime";
-        public const string Version = "V1.1.3-beta";
+        public const string Version = "V1.1.3-RC";
         const string GitHubUrl = "https://github.com/OnlyLix/Huawei-Vrglass-Runtime";
 
         Panel header;

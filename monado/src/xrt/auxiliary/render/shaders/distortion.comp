@@ -29,6 +29,10 @@ layout(set = 0, binding = 3, std140) uniform restrict Config
 	vec4 post_transform[2];
 	mat4 transform_timewarp_scanout_begin[2];
 	mat4 transform_timewarp_scanout_end[2];
+	ivec4 hud_params; // enabled, text_len, cell_w, cell_h
+	ivec4 hud_rect;   // x, y, w, h (viewport pixels)
+	// 16 个 uint32（64 ASCII 字符，每 uint32 小端打包 4 字节）；用 uvec4[4] 避免 std140 标量数组按 16 字节对齐造成空洞。
+	uvec4 hud_text[4];
 }ubo;
 
 
@@ -104,6 +108,34 @@ vec2 transform_uv(vec2 uv, uint iz, float scanout_fraction)
 	return transform_uv_subimage(uv, iz);
 }
 
+/* 5x7 位图字模，仅包含 HUD 用到的字符：0-9 空格 | % . - F P S G U C M。
+ * 每行 5 位，bit4 为最左列。由运行时畸变着色器直接绘制，不依赖外部纹理/字体。 */
+const uint k_font[154] = uint[154](
+    14, 17, 19, 21, 25, 17, 14, 4, 12, 4, 4, 4, 4, 14, 14, 17, 1, 2, 4, 8, 31, 30, 1, 1, 14, 1, 1, 30,
+    2, 6, 10, 18, 31, 2, 2, 31, 16, 16, 30, 1, 1, 30, 14, 16, 16, 30, 17, 17, 14, 31, 1, 2, 4, 8, 8, 8,
+    14, 17, 17, 14, 17, 17, 14, 14, 17, 17, 15, 1, 1, 14, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4,
+    25, 26, 4, 4, 8, 11, 19, 0, 0, 0, 0, 0, 6, 6, 0, 0, 0, 14, 0, 0, 0, 31, 16, 16, 30, 16, 16, 16,
+    30, 17, 17, 30, 16, 16, 16, 15, 16, 16, 14, 1, 1, 30, 14, 17, 16, 23, 17, 17, 14, 17, 17, 17, 17,
+    17, 17, 14, 14, 17, 16, 16, 16, 17, 14, 17, 27, 21, 21, 17, 17, 17);
+
+int glyph_index(uint c)
+{
+	if (c >= 48u && c <= 57u) return int(c - 48u); // '0'..'9'
+	if (c == 32u) return 10;  // space
+	if (c == 124u) return 11; // |
+	if (c == 37u) return 12;  // %
+	if (c == 46u) return 13;  // .
+	if (c == 45u) return 14;  // -
+	if (c == 70u) return 15;  // F
+	if (c == 80u) return 16;  // P
+	if (c == 83u) return 17;  // S
+	if (c == 71u) return 18;  // G
+	if (c == 85u) return 19;  // U
+	if (c == 67u) return 20;  // C
+	if (c == 77u) return 21;  // M
+	return 10;
+}
+
 void main()
 {
 	uint ix = gl_GlobalInvocationID.x;
@@ -140,6 +172,44 @@ void main()
 
 	// Do colour correction here since there are no automatic conversion in hardware available.
 	colour = vec4(from_linear_to_srgb(colour.rgb), 1);
+
+	// 性能监控 HUD：只在 HUD 矩形内做少量位图采样并混合到最终图像，缺省关闭时该分支不进入。
+	if (ubo.hud_params.x != 0 && ubo.hud_rect.z > 0 && ubo.hud_rect.w > 0) {
+		int hx = int(ix) - ubo.hud_rect.x;
+		int hy = int(iy) - ubo.hud_rect.y;
+		int bw = ubo.hud_rect.z;
+		int bh = ubo.hud_rect.w;
+		if (hx >= 0 && hx < bw && hy >= 0 && hy < bh) {
+			bool border = (hx < 1 || hx >= bw - 1 || hy < 1 || hy >= bh - 1);
+			vec3 c = border ? vec3(0.05, 0.55, 0.25) : vec3(0.0, 0.02, 0.01);
+			float a = border ? 0.85 : 0.55;
+			int cw = ubo.hud_params.z;
+			int ch = ubo.hud_params.w;
+			int tx = hx - 10;
+			int ty = hy - 5;
+			if (tx >= 0 && ty >= 0) {
+				int gi = tx / cw;
+				int lx = tx - gi * cw;
+				int ly = ty - (ty / ch) * ch;
+				if (gi < ubo.hud_params.y && gi < 63) {
+					uint ch_word = ubo.hud_text[(gi / 4) / 4][(gi / 4) % 4];
+					uint ch_code = (ch_word >> (8 * (gi % 4))) & 0xFFu;
+					int fi = glyph_index(ch_code);
+					/* 字形 10x14：在每个 12x18 字符格内左右各留 1px、上下各留 2px。 */
+					int fx = lx - 1;
+					int fy = ly - 2;
+					if (fx >= 0 && fx < 10 && fy >= 0 && fy < 14) {
+						uint row = k_font[fi * 7 + fy / 2];
+						if (((row >> (4 - fx / 2)) & 1u) != 0u) {
+							c = vec3(0.10, 1.0, 0.42);
+							a = 1.0;
+						}
+					}
+				}
+			}
+			colour.rgb = mix(colour.rgb, c, a);
+		}
+	}
 
 	imageStore(target, ivec2(offset.x + ix, offset.y + iy), colour);
 }

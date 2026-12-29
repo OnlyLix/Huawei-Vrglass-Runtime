@@ -38,6 +38,7 @@ MAPPING = [
     ("compositor", "client_gpu_index", "XRT_COMPOSITOR_FORCE_CLIENT_GPU_INDEX", "num"),
     ("compositor", "desired_mode", "XRT_COMPOSITOR_DESIRED_MODE", "num"),
     ("compositor", "present_mode", "XRT_COMPOSITOR_PRESENT_MODE", "str"),
+    ("compositor", "refresh_hz", "HWRX_REFRESH_HZ", "str"),
     ("compositor", "exclusive", "XRT_COMPOSITOR_EXCLUSIVE", "flag"),
     ("compositor", "preferred_image_count", "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", "num"),
     ("compositor", "use_display_timing", "XRT_COMPOSITOR_USE_DISPLAY_TIMING", "bool"),
@@ -173,19 +174,30 @@ def collect(cfg, force=False):
             continue
         out.append((env, text, "config"))
 
-    # ---- derived: 直连 / 扩展 (direct / extended output) -------------------
-    # One user facing choice, two environment variables: direct is exclusive
-    # fullscreen on the glasses panel, extended is a normal window on that
-    # monitor so the Windows desktop stays visible.
+    # ---- derived: 直连 / 扩展 / 独占全屏（实验） ---------------------------
+    # One user facing choice, two environment variables: direct is borderless
+    # fullscreen on the glasses panel's monitor, extended is a normal window on
+    # that monitor so the Windows desktop stays visible. exclusive is the
+    # developer-only experimental mode that additionally asks the Vulkan
+    # compositor to acquire application-controlled true exclusive fullscreen.
     mode = str(cfg.get("compositor", {}).get("output_mode") or "").strip().lower()
-    if mode in ("direct", "extended"):
-        direct = mode == "direct"
+    if mode in ("direct", "extended", "exclusive"):
+        direct = mode in ("direct", "exclusive")
         for env, text in (("XRT_COMPOSITOR_EXCLUSIVE", "1" if direct else "0"),
                           ("XRT_COMPOSITOR_WINDOWED", "0" if direct else "1")):
             if not force and env in os.environ and os.environ[env].strip() != "":
                 out.append((env, os.environ[env], "shell"))
             else:
                 out.append((env, text, "config"))
+        if mode == "exclusive":
+            # 独占全屏（实验）是固定组合：应用控制型真独占 + 运行时抑制预览窗 +
+            # 会话期间强制保持输出窗口在前台。仅开发者模式可选。
+            for env, text in (("HWRX_FSE_APP_CONTROLLED", "1"),
+                              ("HWRX_KEEP_FOREGROUND", "session")):
+                if not force and env in os.environ and os.environ[env].strip() != "":
+                    out.append((env, os.environ[env], "shell"))
+                else:
+                    out.append((env, text, "config"))
     return out
 
 

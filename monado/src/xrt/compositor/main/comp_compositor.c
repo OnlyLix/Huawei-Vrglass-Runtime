@@ -434,10 +434,18 @@ compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sy
 	{
 		// Compose cost probe: how long one composed frame takes on the CPU side,
 		// which is what decides whether the next vblank can still be caught.
+		// 每帧耗时除均值/最大值外同时记录 P50/P95/P99：偶发长帧比均值更影响主观流畅度，
+		// 固定 1 秒窗口最多 512 个样本，秒末排序一次，开销可忽略。
+		enum
+		{
+			COMPOSE_SAMPLE_CAP = 512,
+		};
 		static int64_t window_start_ns;
 		static int64_t frames;
 		static int64_t sum_ns;
 		static int64_t max_ns;
+		static int64_t samples_ns[COMPOSE_SAMPLE_CAP];
+		static int sample_count;
 		if (window_start_ns == 0) {
 			window_start_ns = t_draw_start;
 		}
@@ -446,17 +454,41 @@ compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sy
 		if (cost > max_ns) {
 			max_ns = cost;
 		}
+		if (sample_count < COMPOSE_SAMPLE_CAP) {
+			samples_ns[sample_count++] = cost;
+		}
 		frames++;
 		if (t_draw_end - window_start_ns >= 1000000000LL) {
 			double secs = (double)(t_draw_end - window_start_ns) / 1e9;
-			COMP_INFO(c, "compose: %.1f/s cost mean %.2fms max %.2fms",
+			int64_t sorted[COMPOSE_SAMPLE_CAP];
+			int n = sample_count;
+			for (int i = 0; i < n; i++) {
+				sorted[i] = samples_ns[i];
+			}
+			for (int i = 1; i < n; i++) {
+				int64_t key = sorted[i];
+				int j = i - 1;
+				while (j >= 0 && sorted[j] > key) {
+					sorted[j + 1] = sorted[j];
+					j--;
+				}
+				sorted[j + 1] = key;
+			}
+			double p50 = n > 0 ? (double)sorted[(n - 1) * 50 / 100] / 1e6 : 0.0;
+			double p95 = n > 0 ? (double)sorted[(n - 1) * 95 / 100] / 1e6 : 0.0;
+			double p99 = n > 0 ? (double)sorted[(n - 1) * 99 / 100] / 1e6 : 0.0;
+			COMP_INFO(c,"compose: %.1f/s cost mean %.2fms max %.2fms p50 %.2fms p95 %.2fms p99 %.2fms",
 			          (double)frames / secs,
 			          (double)sum_ns / (double)(frames > 0 ? frames : 1) / 1e6,
-			          (double)max_ns / 1e6);
+			          (double)max_ns / 1e6, p50, p95, p99);
+			/* 发布给呼出菜单里的性能监控 HUD（共享内存，1 秒一次，开销可忽略）。 */
+			hwrx_ctrl_publish_perf_compose((double)frames / secs,
+			                               (double)sum_ns / (double)(frames > 0 ? frames : 1) / 1e6, p95, p99);
 			window_start_ns = t_draw_end;
 			frames = 0;
 			sum_ns = 0;
 			max_ns = 0;
+			sample_count = 0;
 		}
 	}
 

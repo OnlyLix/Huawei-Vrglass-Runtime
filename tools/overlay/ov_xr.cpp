@@ -270,11 +270,16 @@ ov_xr_poll(OvXr *x)
 bool
 ov_xr_run_frames(OvXr *x,
                  const std::function<void(const XrFrameState &fs,
-                                          std::vector<const XrCompositionLayerBaseHeader *> &layers)> &fn)
+                                          std::vector<const XrCompositionLayerBaseHeader *> &layers)> &fn,
+                 const std::function<void()> &pre_frame)
 {
 	while (!x->exiting) {
 		if (!ov_xr_poll(x)) {
 			break;
+		}
+		/* 在帧外创建/销毁交换链：OpenXR 不允许在 begin/end frame 之间做这些操作。 */
+		if (x->sessionBegun && pre_frame) {
+			pre_frame();
 		}
 		XrFrameWaitInfo fwi = {XR_TYPE_FRAME_WAIT_INFO};
 		XrFrameState fs = {XR_TYPE_FRAME_STATE};

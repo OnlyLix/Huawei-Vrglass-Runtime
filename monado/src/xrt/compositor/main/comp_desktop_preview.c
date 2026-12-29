@@ -377,12 +377,25 @@ preview_apply_settings(struct comp_desktop_preview *p)
 	}
 	p->vr_was_active = vr_active;
 	bool want_open = p->enabled && vr_active && !p->closed;
+	/* 真独占全屏（output_mode=exclusive）下禁止创建/显示桌面预览窗：
+	 * 实机验证表明，游戏进入 VR 会话后预览窗一创建（即使预览 swapchain 已经不申请 FSE），
+	 * NVIDIA 驱动也会在同一时刻让主输出 swapchain 丢失独占模式；因此这里强制隐藏且不建窗。 */
+	const char *fse_app = getenv("HWRX_FSE_APP_CONTROLLED");
+	const bool true_fse = fse_app != NULL && fse_app[0] == '1';
+	if (true_fse) {
+		want_open = false;
+		static bool noted = false;
+		if (!noted && p->enabled && vr_active) {
+			noted = true;
+			COMP_INFO(p->c, "preview: suppressed while true exclusive fullscreen is active");
+		}
+	}
 
 	if (p->hwnd != NULL && !want_open) {
 		if (IsWindowVisible(p->hwnd)) {
 			ShowWindow(p->hwnd, SW_HIDE);
 			COMP_INFO(p->c, "preview: hidden (%s)",
-			          !p->enabled ? "disabled" : (!vr_active ? "no active VR session" : "closed by user"));
+			          true_fse ? "true exclusive fullscreen" : (!p->enabled ? "disabled" : (!vr_active ? "no active VR session" : "closed by user")));
 		}
 	}
 	if (!want_open) {

@@ -62,6 +62,13 @@ struct comp_window_mswin
 	//! Default off: the window is created as a tool window so it stays out of the
 	//! taskbar and Alt+Tab; it is the glasses output, not a window the user clicks.
 	bool want_taskbar;
+	//! Requested display refresh rate in Hz from HWRX_REFRESH_HZ (0 = auto/current).
+	int want_refresh_hz;
+	//! Actual refresh rate applied to monitor/compositor pacing at init.
+	int active_refresh_hz;
+	//! Original display mode saved before a mode/refresh switch so teardown restores it.
+	DEVMODEW saved_mode;
+	bool have_saved_mode;
 	//! True when we actually switched the display mode and must restore it.
 	bool display_mode_changed;
 };
@@ -352,6 +359,24 @@ find_huawei_panel_device(wchar_t *out, size_t cap)
 }
 
 /*!
+ * 读取用户配置的显示器刷新率（HWRX_REFRESH_HZ）。
+ * 返回 0 表示自动，跟随 Windows 当前显示器刷新率；其他返回 30..144 的整数 Hz。
+ */
+static int
+hwrx_requested_refresh_hz(void)
+{
+	const char *e = getenv("HWRX_REFRESH_HZ");
+	if (e == NULL || e[0] == '\0' || strcmp(e, "0") == 0 || _stricmp(e, "auto") == 0) {
+		return 0;
+	}
+	int hz = atoi(e);
+	if (hz < 30 || hz > 144) {
+		return 0;
+	}
+	return hz;
+}
+
+/*!
  * Pick the monitor we render to, honouring the environment.
  *
  *   XRT_COMPOSITOR_MONITOR    monitor index (0, 1, ...) or device name
@@ -360,6 +385,7 @@ find_huawei_panel_device(wchar_t *out, size_t cap)
  *   XRT_COMPOSITOR_WINDOWED   1 = stay a normal window, no fullscreen
  *   HWRX_WINDOW_TASKBAR       1 = keep a taskbar / Alt+Tab entry for the output
  *                             window (default 0: tool window, no taskbar entry)
+ *   HWRX_REFRESH_HZ           auto/0 = 跟随当前显示器刷新率；70/90 = 切到指定刷新率
  */
 static void
 comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
@@ -423,9 +449,105 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
 
 	w->want_exclusive = excl_env != NULL && excl_env[0] == '1';
 	w->want_windowed = win_env != NULL && win_env[0] == '1';
+	w->want_refresh_hz = hwrx_requested_refresh_hz();
 	{
 		const char *tb_env = getenv("HWRX_WINDOW_TASKBAR");
 		w->want_taskbar = tb_env != NULL && tb_env[0] == '1';
+	}
+}
+
+/*!
+ * 保存切换前的显示器模式，退出或重新选屏时按原值精确恢复。
+ */
+static bool
+comp_window_mswin_save_mode(struct comp_window_mswin *w)
+{
+	if (w->monitor_device[0] == 0) {
+		return false;
+	}
+	DEVMODEW dm;
+	U_ZERO(&dm);
+	dm.dmSize = sizeof(dm);
+	if (!EnumDisplaySettingsW(w->monitor_device, ENUM_CURRENT_SETTINGS, &dm)) {
+		return false;
+	}
+	w->saved_mode = dm;
+	w->have_saved_mode = true;
+	return true;
+}
+
+static int
+comp_window_mswin_current_hz(struct comp_window_mswin *w)
+{
+	if (w->monitor_device[0] == 0) {
+		return 0;
+	}
+	DEVMODEW dm;
+	U_ZERO(&dm);
+	dm.dmSize = sizeof(dm);
+	if (!EnumDisplaySettingsW(w->monitor_device, ENUM_CURRENT_SETTINGS, &dm)) {
+		return 0;
+	}
+	return (int)dm.dmDisplayFrequency;
+}
+
+/*!
+ * 把当前显示器真实刷新率同步到合成器帧间隔，保证 xrWaitFrame / 合成节拍
+ * 与眼镜面板一致（自动档也按 Windows 当前模式走）。
+ */
+static void
+comp_window_mswin_sync_refresh(struct comp_window_mswin *w)
+{
+	int hz = comp_window_mswin_current_hz(w);
+	if (hz <= 0) {
+		hz = w->want_refresh_hz > 0 ? w->want_refresh_hz : 90;
+	}
+	w->active_refresh_hz = hz;
+	uint64_t interval_ns = 1000000000ull / (uint64_t)hz;
+	struct comp_compositor *c = w->base.base.c;
+	if (c == NULL) {
+		return;
+	}
+	c->frame_interval_ns = interval_ns;
+	c->settings.nominal_frame_interval_ns = interval_ns;
+	if (c->xdev != NULL && c->xdev->hmd != NULL) {
+		c->xdev->hmd->screens[0].nominal_frame_interval_ns = interval_ns;
+	}
+	COMP_INFO(c, "HWRX refresh: monitor=%ls requested=%dHz(0=auto) effective=%dHz interval=%.3fms",
+	          w->monitor_device, w->want_refresh_hz, hz, (double)interval_ns / 1000000.0);
+}
+
+/*!
+ * 扩展（窗口）模式不切全屏分辨率，但刷新率设置仍要作用到眼镜显示器上。
+ */
+static void
+comp_window_mswin_apply_refresh_only(struct comp_window_mswin *w)
+{
+	if (w->monitor_device[0] == 0 || w->want_refresh_hz <= 0) {
+		return;
+	}
+	int cur_hz = comp_window_mswin_current_hz(w);
+	if (cur_hz == w->want_refresh_hz) {
+		return;
+	}
+	comp_window_mswin_save_mode(w);
+	DEVMODEW dm;
+	U_ZERO(&dm);
+	dm.dmSize = sizeof(dm);
+	if (!EnumDisplaySettingsW(w->monitor_device, ENUM_CURRENT_SETTINGS, &dm)) {
+		return;
+	}
+	dm.dmDisplayFrequency = (DWORD)w->want_refresh_hz;
+	dm.dmFields = DM_PELSHEIGHT | DM_PELSWIDTH | DM_DISPLAYFREQUENCY;
+	LONG res = ChangeDisplaySettingsExW(w->monitor_device, &dm, NULL, 0, NULL);
+	if (res == DISP_CHANGE_SUCCESSFUL) {
+		w->display_mode_changed = true;
+		COMP_INFO(w->base.base.c, "HWRX refresh: monitor %ls switched %d -> %d Hz",
+		          w->monitor_device, cur_hz, w->want_refresh_hz);
+	} else {
+		COMP_INFO(w->base.base.c,
+		          "HWRX refresh: monitor %ls switch to %d Hz failed (code %ld), keeping %d Hz",
+		          w->monitor_device, w->want_refresh_hz, (long)res, cur_hz);
 	}
 }
 
@@ -446,25 +568,44 @@ comp_window_mswin_enter_exclusive(struct comp_window_mswin *w)
 		return false;
 	}
 
-	DEVMODEW dm;
-	U_ZERO(&dm);
-	dm.dmSize = sizeof(dm);
-	if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+	DEVMODEW cur;
+	U_ZERO(&cur);
+	cur.dmSize = sizeof(cur);
+	if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur)) {
 		return false;
 	}
+	w->saved_mode = cur;
+	w->have_saved_mode = true;
 
+	DEVMODEW dm = cur;
 	dm.dmPelsWidth = (DWORD)(w->monitor_rect.right - w->monitor_rect.left);
 	dm.dmPelsHeight = (DWORD)(w->monitor_rect.bottom - w->monitor_rect.top);
 	dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+	if (w->want_refresh_hz > 0) {
+		dm.dmDisplayFrequency = (DWORD)w->want_refresh_hz;
+		dm.dmFields |= DM_DISPLAYFREQUENCY;
+	}
 
 	LONG res = ChangeDisplaySettingsExW(mi.szDevice, &dm, NULL, CDS_FULLSCREEN, NULL);
+	if (res != DISP_CHANGE_SUCCESSFUL && w->want_refresh_hz > 0) {
+		COMP_INFO(w->base.base.c,
+		          "HWRX refresh: %d Hz not accepted with fullscreen mode (code %ld), keeping %lu Hz",
+		          w->want_refresh_hz, (long)res, (unsigned long)cur.dmDisplayFrequency);
+		/* 刷新率组合不被接受时退回只切分辨率，保持原有可用行为。 */
+		dm = cur;
+		dm.dmPelsWidth = (DWORD)(w->monitor_rect.right - w->monitor_rect.left);
+		dm.dmPelsHeight = (DWORD)(w->monitor_rect.bottom - w->monitor_rect.top);
+		dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+		res = ChangeDisplaySettingsExW(mi.szDevice, &dm, NULL, CDS_FULLSCREEN, NULL);
+	}
 	if (res != DISP_CHANGE_SUCCESSFUL) {
 		COMP_INFO(w->base.base.c, "exclusive fullscreen failed (code %ld), using borderless", (long)res);
 		return false;
 	}
 
 	w->display_mode_changed = true;
-	COMP_INFO(w->base.base.c, "exclusive fullscreen engaged on %ls", mi.szDevice);
+	COMP_INFO(w->base.base.c, "exclusive fullscreen engaged on %ls (%ldx%ld @ %lu Hz)", mi.szDevice,
+	          (long)dm.dmPelsWidth, (long)dm.dmPelsHeight, (unsigned long)dm.dmDisplayFrequency);
 	return true;
 }
 
@@ -474,19 +615,26 @@ comp_window_mswin_enter_exclusive(struct comp_window_mswin *w)
 static void
 comp_window_mswin_leave_exclusive(struct comp_window_mswin *w)
 {
-	if (!w->display_mode_changed || w->monitor == NULL) {
+	if (!w->display_mode_changed || w->monitor_device[0] == 0) {
 		return;
 	}
 
-	MONITORINFOEXW mi;
-	U_ZERO(&mi);
-	mi.cbSize = sizeof(mi);
-	if (GetMonitorInfoW(w->monitor, (MONITORINFO *)&mi)) {
-		ChangeDisplaySettingsExW(mi.szDevice, NULL, NULL, 0, NULL);
+	LONG res = DISP_CHANGE_BADMODE;
+	if (w->have_saved_mode) {
+		DEVMODEW restore = w->saved_mode;
+		restore.dmFields = DM_PELSHEIGHT | DM_PELSWIDTH | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+		res = ChangeDisplaySettingsExW(w->monitor_device, &restore, NULL, 0, NULL);
+		if (res != DISP_CHANGE_SUCCESSFUL) {
+			res = ChangeDisplaySettingsExW(w->monitor_device, NULL, NULL, 0, NULL);
+		}
+	} else {
+		res = ChangeDisplaySettingsExW(w->monitor_device, NULL, NULL, 0, NULL);
 	}
 
 	w->display_mode_changed = false;
-	COMP_INFO(w->base.base.c, "exclusive fullscreen released");
+	w->have_saved_mode = false;
+	COMP_INFO(w->base.base.c, "exclusive fullscreen released on %ls (restore result %ld)", w->monitor_device,
+	          (long)res);
 }
 
 /*!
@@ -661,7 +809,10 @@ comp_window_mswin_reposition(struct comp_window_mswin *w)
 	}
 	if (w->want_exclusive && fullscreen) {
 		comp_window_mswin_enter_exclusive(w);
+	} else if (w->want_refresh_hz > 0) {
+		comp_window_mswin_apply_refresh_only(w);
 	}
+	comp_window_mswin_sync_refresh(w);
 	COMP_INFO(w->base.base.c, "display change: output window retargeted to %ls %ldx%ld at (%d,%d) fullscreen=%d",
 	          w->monitor_device, (long)cx, (long)cy, x, y, (int)fullscreen);
 }
@@ -913,10 +1064,14 @@ comp_window_mswin_init(struct comp_target *ct)
 	COMP_INFO(ct->c, "panel size from device: %ux%u", w, h);
 
 	comp_window_mswin_pick_monitor(cwm, true);
+	comp_window_mswin_save_mode(cwm);
 
 	if (cwm->want_exclusive) {
 		comp_window_mswin_enter_exclusive(cwm);
+	} else {
+		comp_window_mswin_apply_refresh_only(cwm);
 	}
+	comp_window_mswin_sync_refresh(cwm);
 
 	if (os_thread_helper_start(&cwm->oth, comp_window_mswin_thread_func, cwm) != 0) {
 		COMP_ERROR(ct->c, "Failed to start Windows window message thread");

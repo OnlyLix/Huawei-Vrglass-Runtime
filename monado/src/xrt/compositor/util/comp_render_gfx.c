@@ -552,6 +552,49 @@ crg_distortion_common(struct render_gfx *render,
 			    &data.transform_scanout_end);        //
 		}
 
+		/* 性能监控 HUD：把文本和每个眼睛视口内的矩形写入网格 UBO，
+		 * 由 mesh.frag 在最终畸变输出上直接绘制（绝对帧缓冲像素坐标）。 */
+		const struct render_viewport_data *hud_vp = &d->views[i].target.viewport_data;
+		if (render->hud_len > 0 && hud_vp->w > 0 && hud_vp->h > 0) {
+			int32_t hlen = render->hud_len;
+			if (hlen > 63) {
+				hlen = 63;
+			}
+			int32_t bw = hlen * 12 + 20;
+			int32_t bh = 18 + 10;
+			int32_t vx = (int32_t)hud_vp->x;
+			int32_t vy = (int32_t)hud_vp->y;
+			int32_t vw = (int32_t)hud_vp->w;
+			int32_t vh = (int32_t)hud_vp->h;
+			int32_t cx = vx + vw / 4;
+			int32_t cy = vy + (vh * 3) / 4;
+			int32_t x0 = cx - bw / 2;
+			int32_t y0 = cy - bh / 2;
+			if (x0 < vx) {
+				x0 = vx;
+			}
+			if (y0 < vy) {
+				y0 = vy;
+			}
+			if (x0 + bw > vx + vw) {
+				x0 = vx + vw - bw;
+			}
+			if (y0 + bh > vy + vh) {
+				y0 = vy + vh - bh;
+			}
+			data.hud_params[0] = 1;
+			data.hud_params[1] = hlen;
+			data.hud_params[2] = 12;
+			data.hud_params[3] = 18;
+			data.hud_rect[0] = x0;
+			data.hud_rect[1] = y0;
+			data.hud_rect[2] = bw;
+			data.hud_rect[3] = bh;
+			for (int k = 0; k < 16; k++) {
+				data.hud_text[k] = render->hud_text[k];
+			}
+		}
+
 		ret = render_gfx_mesh_alloc_and_write( //
 		    render,                            //
 		    &data,                             //

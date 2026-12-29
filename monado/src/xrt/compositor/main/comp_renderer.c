@@ -38,6 +38,8 @@
 #include "main/comp_frame.h"
 #include "main/comp_compositor.h"
 #include "main/comp_mirror_to_debug_gui.h"
+#include "main/hwrx_ctrl.h"
+#include <string.h>
 
 #ifdef XRT_FEATURE_WINDOW_PEEK
 #include "main/comp_window_peek.h"
@@ -129,6 +131,10 @@ struct comp_renderer
 	//! The compositor we were created by
 	struct comp_compositor *c;
 	struct comp_settings *settings;
+
+	/* 最近一次已应用的菜单「垂直同步」设置代号；与 hwrx_ctrl 的代号不一致时
+	 * 在下一帧开始前重建交换链（FIFO / IMMEDIATE 全局切换）。 */
+	uint32_t vsync_generation;
 
 	struct comp_mirror_to_debug_gui mirror_to_debug_gui;
 
@@ -722,6 +728,7 @@ renderer_init(struct comp_renderer *r, struct comp_compositor *c, VkExtent2D scr
 
 	r->c = c;
 	r->settings = &c->settings;
+	r->vsync_generation = 0;
 
 	r->acquired_buffer = -1;
 	r->fenced_buffer = -1;
@@ -1080,6 +1087,14 @@ dispatch_graphics(struct comp_renderer *r,
 	comp_passthrough_add_layer(c, fovs, world_poses_scanout_begin, render->r->view_count);
 	layer_count = c->base.layer_accum.layer_count;
 
+	/* 性能监控 HUD：读菜单 overlay 发布的文本，交给图形管线的畸变片元着色器直接画到最终帧缓冲，
+	 * 不新增 OpenXR 图层，因此不会把合成器从快速路径推到多层 squasher 慢路径。 */
+	{
+		char hud_text[64];
+		bool hud_on = hwrx_ctrl_hud_read(hud_text, sizeof(hud_text));
+		render_gfx_set_hud(render, hud_on ? hud_text : NULL, hud_on ? (int)strlen(hud_text) : 0);
+	}
+
 	{
 		static int64_t last_dbg_ns2 = 0;
 		int64_t now_dbg_ns = os_monotonic_get_ns();
@@ -1174,6 +1189,14 @@ dispatch_compute(struct comp_renderer *r,
 	VkImage target_image = r->c->target->images[r->acquired_buffer].handle;
 	VkImageView target_storage_view = r->c->target->images[r->acquired_buffer].view;
 	VkImageLayout target_final_layout = r->c->target->final_layout;
+
+	/* 性能监控 HUD：读菜单 overlay 发布的文本，交给畸变着色器直接画到最终图像，
+	 * 不新增 OpenXR 图层，因此不会把合成器从快速路径推到多层 squasher 慢路径。 */
+	{
+		char hud_text[64];
+		bool hud_on = hwrx_ctrl_hud_read(hud_text, sizeof(hud_text));
+		render_compute_set_hud(render, hud_on ? hud_text : NULL, hud_on ? (int)strlen(hud_text) : 0);
+	}
 
 	// Target view information.
 	struct render_viewport_data target_viewport_datas[XRT_MAX_VIEWS];
@@ -1397,6 +1420,24 @@ comp_renderer_draw(struct comp_renderer *r)
 
 	struct comp_target *ct = r->c->target;
 	struct comp_compositor *c = r->c;
+
+	/* 主菜单「垂直同步」全局开关：菜单切换后在下一次合成前等待 GPU 空闲并重建
+	 * 交换链，开=FIFO（与刷新同步），关=IMMEDIATE（不等待垂直同步）；对当前
+	 * 运行时承载的所有应用和 overlay 统一生效，重启后由配置文件保持。 */
+	uint32_t vsync_gen = hwrx_ctrl_vsync_generation();
+	if (vsync_gen != r->vsync_generation) {
+		r->vsync_generation = vsync_gen;
+		VkPresentModeKHR want = hwrx_ctrl_vsync_on() ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
+		if (want != r->settings->present_mode) {
+			COMP_INFO(c, "HWRX-VSYNC switch present mode %s -> %s, recreating swapchain",
+			          r->settings->present_mode == VK_PRESENT_MODE_FIFO_KHR ? "fifo" : "immediate",
+			          want == VK_PRESENT_MODE_FIFO_KHR ? "fifo" : "immediate");
+			r->settings->present_mode = want;
+			if (comp_target_check_ready(ct)) {
+				renderer_ensure_images_and_renderings(r, true);
+			}
+		}
+	}
 
 	int64_t ui_now_ns = os_monotonic_get_ns();
 	comp_desktop_preview_poll(c->preview, ui_now_ns);

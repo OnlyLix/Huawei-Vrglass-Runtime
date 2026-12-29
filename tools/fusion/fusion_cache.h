@@ -11,7 +11,7 @@
 #include <vector>
 
 //! Default cache path: %LOCALAPPDATA%\HuaweiXR\fusion_cache.txt, overridable
-//! with HWRX_FUSION_CACHE (used by tests to keep files inside D:\huawei).
+//! with HWRX_FUSION_CACHE (used by tests to redirect cache files to a temporary directory).
 std::string
 fusion_default_cache_path(void);
 
