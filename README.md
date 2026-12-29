@@ -2,7 +2,7 @@
 
 > 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
 
-![Version](https://img.shields.io/badge/version-V1.1.3-RC-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.3--RC-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
 **V1.1.3-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
