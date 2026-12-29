@@ -65,7 +65,6 @@ enum
 	SU_K_MONITOR,
 	SU_K_PASSTHRU,
 	SU_K_PERF,
-	SU_K_VSYNC,
 	SU_K_GUNSOUND,
 	SU_K_GUNVIB,
 	SU_K_CALIB,
@@ -325,9 +324,6 @@ struct Menu
 	/* 性能监控 HUD：开关持久化在同目录伴生文件 hwrx.desktop.state.perf_hud，开启后即使菜单
 	 * 关闭也在注视点左下方显示一排绿色精简数据；关闭时释放全部采样资源。 */
 	bool perf_on = false;
-	/* 主菜单「垂直同步」全局开关：true=开（FIFO），false=关（IMMEDIATE），
-	 * 与 hwrx.config.json 的 compositor.present_mode 同源，重启后保持。 */
-	bool vsync_on = true;
 	OvPerfHud perf;
 	/* Visible rows depend on state / calib, so the list is rebuilt whenever one
 	 * of those changes instead of being a fixed static table. */
@@ -442,7 +438,6 @@ struct Menu
 		cur_rows.push_back(su_row{SU_K_SIZE, L"桌面大小", 0});
 		cur_rows.push_back(su_row{SU_K_MONITOR, L"切换屏幕", 0});
 		cur_rows.push_back(su_row{SU_K_PASSTHRU, L"相机透视", 0});
-		cur_rows.push_back(su_row{SU_K_VSYNC, L"垂直同步", 0});
 		cur_rows.push_back(su_row{SU_K_PERF, L"性能监控", 0});
 		/* 桌面预览窗的设置不在这里：预览窗由控制中心/配置管理，呼出菜单只留显示与输入。 */
 		cur_rows.push_back(su_row{SU_K_HEADER, L"输入", 0});
@@ -644,8 +639,8 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 		}
 		rt->DrawText(rows[i].label, (UINT32)wcslen(rows[i].label), m.gfx.f_label.Get(),
 		             D2D1::RectF(48, ry + 2, 310, ry + SU_ROW_H - 2), m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-		if (kind == SU_K_PASSTHRU || kind == SU_K_PERF || kind == SU_K_VSYNC) {
-			bool on = (kind == SU_K_PASSTHRU) ? m.pt_on : ((kind == SU_K_PERF) ? m.perf_on : m.vsync_on);
+		if (kind == SU_K_PASSTHRU || kind == SU_K_PERF) {
+			bool on = (kind == SU_K_PASSTHRU) ? m.pt_on : m.perf_on;
 			const wchar_t *t = on ? L"开" : L"关";
 			rt->DrawText(t, (UINT32)wcslen(t), m.gfx.f_value_r.Get(),
 			             D2D1::RectF(300, ry + 2, (float)SU_VALUE_RIGHT, ry + SU_ROW_H - 2), m.gfx.value,
@@ -747,178 +742,6 @@ perf_hud_save(bool on)
 		fputs(on ? "1\n" : "0\n", f);
 		fclose(f);
 	}
-}
-
-/* 主菜单「垂直同步」全局设置的配置文件路径：优先 HWRX_CONFIG_JSON（run_runtime.ps1
- * 会传给运行时和 overlay），否则取 hwrx.desktop.state 同目录的 hwrx.config.json。 */
-static bool
-vsync_cfg_path(char *out, size_t n)
-{
-	const char *env = getenv("HWRX_CONFIG_JSON");
-	if (env != NULL && env[0] != '\0') {
-		snprintf(out, n, "%s", env);
-		return true;
-	}
-	const char *state = hwrx_settings_path();
-	if (state != NULL && state[0] != '\0') {
-		const char *slash = strrchr(state, '\\');
-		const char *fwd = strrchr(state, '/');
-		if (fwd != NULL && (slash == NULL || fwd > slash)) {
-			slash = fwd;
-		}
-		if (slash != NULL) {
-			size_t len = (size_t)(slash - state + 1);
-			if (len + strlen("hwrx.config.json") + 1 <= n) {
-				memcpy(out, state, len);
-				strcpy(out + len, "hwrx.config.json");
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
-/* 读取配置里的 compositor.present_mode：fifo 视为垂直同步开，mailbox/immediate 视为关；
- * 配置或键缺失时退回环境变量（默认 fifo → 开）。 */
-static bool
-vsync_cfg_load(void)
-{
-	char path[600];
-	if (vsync_cfg_path(path, sizeof(path))) {
-		FILE *f = fopen(path, "rb");
-		if (f != NULL) {
-			char buf[65536];
-			size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-			fclose(f);
-			buf[n] = '\0';
-			const char *k = strstr(buf, "\"present_mode\"");
-			if (k != NULL) {
-				const char *p = k + strlen("\"present_mode\"");
-				while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-				if (*p == ':') {
-					p++;
-					while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-					if (*p == '"') {
-						p++;
-						const char *e = strchr(p, '"');
-						if (e != NULL) {
-							size_t len = (size_t)(e - p);
-							if (len == 3 && _strnicmp(p, "fifo", 3) == 0) {
-								return true;
-							}
-							if ((len == 7 && _strnicmp(p, "mailbox", 7) == 0) ||
-							    (len == 9 && _strnicmp(p, "immediate", 9) == 0)) {
-								return false;
-							}
-							return true;
-						}
-					}
-				}
-			}
-		}
-	}
-	const char *env = getenv("XRT_COMPOSITOR_PRESENT_MODE");
-	if (env != NULL && (_stricmp(env, "immediate") == 0 || _stricmp(env, "mailbox") == 0)) {
-		return false;
-	}
-	return true;
-}
-
-/* 把指定配置文件里的 compositor.present_mode 字符串值改成 fifo/immediate，
- * 只替换该键的值，保留其余内容和格式；先写临时文件再原子替换。 */
-static bool
-vsync_patch_file(const char *path, bool on)
-{
-	FILE *f = fopen(path, "rb");
-	if (f == NULL) {
-		return false;
-	}
-	char buf[65536];
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	buf[n] = '\0';
-	const char *k = strstr(buf, "\"present_mode\"");
-	if (k == NULL) {
-		return false;
-	}
-	const char *p = k + strlen("\"present_mode\"");
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != ':') {
-		return false;
-	}
-	p++;
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-	if (*p != '"') {
-		return false;
-	}
-	const char *val = p + 1;
-	const char *e = strchr(val, '"');
-	if (e == NULL) {
-		return false;
-	}
-	const char *newval = on ? "fifo" : "immediate";
-	std::string out(buf, (size_t)(val - buf));
-	out += newval;
-	out.append(e, n - (size_t)(e - buf));
-	char tmp[640];
-	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-	FILE *w = fopen(tmp, "wb");
-	if (w == NULL) {
-		return false;
-	}
-	size_t wrote = fwrite(out.data(), 1, out.size(), w);
-	fclose(w);
-	if (wrote != out.size()) {
-		DeleteFileA(tmp);
-		return false;
-	}
-	if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-		DeleteFileA(tmp);
-		return false;
-	}
-	return true;
-}
-
-/* 写入 compositor.present_mode = fifo/immediate，同时更新 profiles\<序列号>\hwrx.config.json：
- * 控制中心启动时会用每台眼镜的档案覆盖主配置，只改主配置会在下次启动被旧档案冲掉。 */
-static bool
-vsync_cfg_save(bool on)
-{
-	char path[600];
-	if (!vsync_cfg_path(path, sizeof(path))) {
-		return false;
-	}
-	bool ok = vsync_patch_file(path, on);
-
-	char dir[600];
-	snprintf(dir, sizeof(dir), "%s", path);
-	char *slash = strrchr(dir, '\\');
-	char *fwd = strrchr(dir, '/');
-	if (fwd != NULL && (slash == NULL || fwd > slash)) {
-		slash = fwd;
-	}
-	if (slash != NULL) {
-		*slash = '\0';
-		char pat[600];
-		snprintf(pat, sizeof(pat), "%s\\profiles\\*", dir);
-		WIN32_FIND_DATAA fd;
-		HANDLE h = FindFirstFileA(pat, &fd);
-		if (h != INVALID_HANDLE_VALUE) {
-			do {
-				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-				    strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
-					continue;
-				}
-				char prof[600];
-				snprintf(prof, sizeof(prof), "%s\\profiles\\%s\\hwrx.config.json", dir, fd.cFileName);
-				if (GetFileAttributesA(prof) != INVALID_FILE_ATTRIBUTES) {
-					vsync_patch_file(prof, on);
-				}
-			} while (FindNextFileA(h, &fd));
-			FindClose(h);
-		}
-	}
-	return ok;
 }
 
 /* -------------------------------------------------------------- actions */
@@ -1101,15 +924,6 @@ activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
 		perf_hud_save(on);
 		ov_log("menu: perf_hud -> %d", (int)on);
 		m.set_status(on ? L"性能监控 开" : L"性能监控 关");
-		break;
-	}
-	case SU_K_VSYNC: {
-		bool on = !m.vsync_on;
-		m.vsync_on = on;
-		bool saved = vsync_cfg_save(on);
-		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_VSYNC, on ? 1.0f : 0.0f, 0, 0, 0);
-		ov_log("menu: vsync -> %d (cfg_saved=%d)", (int)on, saved ? 1 : 0);
-		m.set_status(on ? L"垂直同步已开启：画面防撕裂、更稳定" : L"垂直同步已关闭：延迟更低，快速运动可能出现撕裂");
 		break;
 	}
 	case SU_K_GUNSOUND:
@@ -1626,7 +1440,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			int kind = m.rows()[item].kind;
 			int arg = m.rows()[item].arg;
 			bool simple = (kind == SU_K_RECENTER || kind == SU_K_CALIB || kind == SU_K_DONE || kind == SU_K_CLOSE ||
-			               kind == SU_K_PASSTHRU || kind == SU_K_PERF || kind == SU_K_VSYNC || kind_is_ctrl_cal(kind));
+			               kind == SU_K_PASSTHRU || kind == SU_K_PERF || kind_is_ctrl_cal(kind));
 			if (simple || part == SU_PART_MINUS || part == SU_PART_PLUS) {
 				activate(m, ctrl, kind, part, arg);
 			}
@@ -1673,7 +1487,6 @@ ov_run_menu(OvXr *x)
 	}
 	m->rts.resize(images.size());
 	m->perf_on = perf_hud_load();
-	m->vsync_on = vsync_cfg_load();
 	m->rebuild_rows();
 	m->gun = ov_gun_create(x, fmt);
 	if (m->gun == NULL) {
