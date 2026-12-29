@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-V1.1.3-RC-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.3-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
 
 - Project name: `Huawei-Vrglass-Runtime` (in use since V1.1.0; V1.0 release artifacts and the V1.1.x installer executable keep the old name `HWvrglass-Runtime`)
 - Current release: `V1.1.3-RC` (release candidate for the formal `V1.1.3`; previous prerelease: `V1.1.3-beta`; previous stable release: `V1.1.2`; the original V1.1 is now numbered `V1.1.0`)
@@ -308,7 +308,7 @@ Huawei-Vrglass-Runtime/
 
 ### Option A: Installer (Recommended)
 
-1. Download the latest V1.1.3-RC package `HWvrglass-Runtime-V1.1.3-RC-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/latest) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf`, and the quick installation notes `README.txt`.
+1. Download the latest V1.1.3-RC package `HWvrglass-Runtime-V1.1.3-RC-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf`, and the quick installation notes `README.txt`.
 2. Run `HWvrglass-Runtime-Setup-V1.1.3-RC.exe` inside; Windows will prompt for UAC elevation.
 3. Complete the four-step Chinese wizard:
    - Welcome page: notice (non-profit open source, unrelated to Huawei, author and GitHub address);
