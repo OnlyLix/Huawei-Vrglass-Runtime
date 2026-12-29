@@ -1,27 +1,29 @@
 ══════════════════════════════════════════════════════════════════════════════
-  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.3-RC
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.3
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
-完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.3-RC 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.3 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.3-RC-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.1.3-RC.exe，按向导安装即可（详见下文 六、组装 Release）
-    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf 与安装速查 README.txt。
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.3-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.3.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf 与安装速查 README.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
-  · 版本编号：V1.1.3-RC 为当前版（正式版 V1.1.3 候选，真机验收通过后晋升）；
+  · 版本编号：V1.1.3 为当前正式版；
     上一测试版为 V1.1.3-beta，上一正式版为 V1.1.2；更早版本见 CHANGELOG.txt。
   · 本版目标：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时开销，把更多
     性能留给游戏使用。V1.1.3-beta 已完成：monado-service 窗口消息循环阻塞化（CPU 约
     112.9%→15.6%）、watch/panel/guard 缓存与降频、overlay 菜单脏渲染、桌面 overlay GPU
     直传（动态桌面 CPU 约 25%–30%→3.7%–5.9%，保留 CPU/GDI 回退）等。
-  · V1.1.3-RC 新增与修复：呼出菜单「性能监控」绿色精简 HUD 开关（关闭即停止采样并释放
+  · V1.1.3 新增与修复：呼出菜单「性能监控」绿色精简 HUD 开关（关闭即停止采样并释放
     资源）；控制中心「呈现模式」全局选择垂直同步（FIFO）/低延迟/最低延迟（呼出菜单不再提供垂直同步项）；控制中心刷新率自动/90/70 赫兹设置；
     图像缓冲数默认 3 张（三重缓冲）；独占全屏（实验）改为仅开发者模式可选（自动抑制预览
     窗并强制保持前台，非开发者模式回退直连）；所有开发者项名称前加【开发者】标记；控制
     中心与呼出菜单选项中文化；过滤零幅度震动输出；修复 CTS XR_EXT_local_floor 与主菜单
-    present_mode 保存后 JSON 非法问题。
+    present_mode 保存后 JSON 非法问题。V1.1.3 正式版补充修复：性能监控 HUD 适配左右眼
+    相反的 ±90° 旋转并改为画面下方居中（高度不变），FPS 改为主应用实际渲染帧率（含
+    Vulkan 信号量提交路径，无主应用显示 --）；真机验收已完成。
   · 标准与验证：运行时声明 23 项 OpenXR 扩展（D3D11 / D3D12 / Vulkan 均已声明并定向
     验证，OpenGL 主动不声明）；D3D11 全自动 CTS 107 用例 74 通过 / 33 跳过 / 0 失败
     （49440 断言全部通过）；D3D12 / Vulkan 绑定与帧提交定向 CTS 全部通过；控制中心设置
@@ -60,7 +62,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.1.3-RC）
+  二、功能概览（V1.1.3）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -132,7 +134,7 @@
   │ · 三合一 overlay（hwrx-overlay）：主菜单 / 桌面 / 校准空间               │
   │   - 主菜单按功能分组：显示（重置视角 / 桌面距离 / 桌面大小 / 切换屏幕 /   │
   │     相机透视 / 性能监控）与输入（枪声 / 震感 / 校准空间）；             │
-  │     性能监控开启后注视点左下方显示绿色精简 HUD，关闭即停止采样并释放资源；│
+  │     性能监控开启后下方居中显示绿色精简 HUD（FPS 为游戏实际渲染帧率），关闭即释放资源；│
   │     菜单模式手模与枪模缩放为 0.5                                        │
   │   - 校准空间：清晰度测试图、瞳距、距离、大小、曲率、高度、枪口偏航/俯仰；│
   │     新增「6DoF 手柄校准」左右手独立指向准星采样、持久化与恢复默认        │
@@ -186,14 +188,14 @@
   │ 日期       │ 图形 API / 范围              │ 结果                                          │
   ├────────────┼──────────────────────────────┼───────────────────────────────────────────────┤
   │ 2026-12-29 │ D3D11，exclude:[interactive] │ 107 用例：74 通过 / 33 跳过；49440 条断言     │
-  │ V1.1.3-RC  │ 自动组（当前发布构建）       │ 全部通过、0 失败；耗时 146.8 s；跳过为未支持  │
+  │ V1.1.3  │ 自动组（当前发布构建）       │ 全部通过、0 失败；耗时 146.8 s；跳过为未支持  │
   │            │                              │ 的可选扩展或当前图形插件未启用的扩展          │
   ├────────────┼──────────────────────────────┼───────────────────────────────────────────────┤
   │ 2026-12-29 │ D3D12 / Vulkan / Vulkan2     │ 扩展启用、graphicsBindings、FrameSubmission   │
-  │ V1.1.3-RC  │ 定向 CTS                     │ 全部通过（每个用例 1 通过 / 0 失败）          │
+  │ V1.1.3  │ 定向 CTS                     │ 全部通过（每个用例 1 通过 / 0 失败）          │
   ├────────────┼──────────────────────────────┼───────────────────────────────────────────────┤
   │ 2026-12-29 │ 运行时扩展审计               │ 23 / 23 可启用；D3D11/D3D12/Vulkan 已声明，   │
-  │ V1.1.3-RC  │                              │ OpenGL 未声明                                 │
+  │ V1.1.3  │                              │ OpenGL 未声明                                 │
   ├────────────┼──────────────────────────────┼───────────────────────────────────────────────┤
   │ 2026-12-23 │ D3D11，exclude:[interactive] │ 107 用例：74 通过 / 33 跳过；49440 条断言     │
   │ V1.0 历史  │ 自动组                       │ 全部通过、0 失败；耗时 143.5 s                │
@@ -206,7 +208,7 @@
   └────────────┴──────────────────────────────┴───────────────────────────────────────────────┘
 
   · 以上均为开发阶段 CTS 原始输出的实测数据（用例数 / 断言数 / 耗时）。
-  · V1.1.3-RC 自动回归：控制中心设置保存 57/57 通过且非法 JSON 为 0；
+  · V1.1.3 自动回归：控制中心设置保存 57/57 通过且非法 JSON 为 0；
     XR_EXT_local_floor 单项 81 条断言通过；运行时开关 10 轮压力测试无残留进程；
     刷新率 70 Hz 切换 / 自动跟随 / 退出恢复 90 Hz 通过；主菜单与呼出菜单 16/16 通过。
   · 需要说明：交互类（需要真人按键/转头）用例只做过可选的部分试跑，没有取得
@@ -397,7 +399,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.1.3-RC/
+    HWvrglass-Runtime-V1.1.3/
       OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
@@ -437,7 +439,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-RC D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-RC-Setup\HWvrglass-Runtime-Setup-V1.1.3-RC.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.3-Setup\HWvrglass-Runtime-Setup-V1.1.3.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -458,11 +460,11 @@
   另支持 --check <输出文件> 与 --install <目录> [--no-shortcuts] [--no-system]
   用于自动测试（静默模式仍要求四项均已自动检测到）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.1.3-RC）只有一个压缩包：
-    · HWvrglass-Runtime-V1.1.3-RC-Setup.zip
+  当前 Release 附件（GitHub Releases 页面 V1.1.3）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1.3-Setup.zip
       内含：
-      - HWvrglass-Runtime-Setup-V1.1.3-RC.exe（单文件安装向导）
-      - Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - HWvrglass-Runtime-Setup-V1.1.3.exe（单文件安装向导）
+      - Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
       - README.txt（安装速查说明）
       校验和：见 Release 页 SHA256SUMS.txt
 

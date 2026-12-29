@@ -43,7 +43,7 @@
 #define HWRX_CTRL_SHM_MAGIC 0x48575258u /* 'HWRX' */
 #define HWRX_CTRL_SHM_VERSION 1u
 #define HWRX_PERF_SHM_MAGIC 0x48575250u /* 'HWRP' */
-#define HWRX_PERF_SHM_VERSION 2u
+#define HWRX_PERF_SHM_VERSION 3u
 
 /* Overlay roles; index into hwrx_shm_ctrl::slots. */
 enum hwrx_shm_role
@@ -233,6 +233,10 @@ struct hwrx_shm_perf
 	volatile float compose_mean_ms;
 	volatile float compose_p95_ms;
 	volatile float compose_p99_ms;
+	/* 主应用（游戏）实际向 OpenXR 运行时提交帧的速率（xrEndFrame/图层提交次数每秒），
+	 * 不是合成器输出帧率；app_tick_ms 为最近一次发布时刻，过期后 HUD 显示 --。 */
+	volatile float app_rate;
+	volatile uint32_t app_tick_ms;
 	volatile uint32_t fullscreen_exclusive; /*!< 1 when present path is FSE */
 	volatile uint32_t tick_ms;              /*!< writer heartbeat */
 
@@ -474,6 +478,8 @@ hwrx_shm_perf_read(const struct hwrx_shm_perf *p, struct hwrx_shm_perf *out)
 		t.compose_mean_ms = p->compose_mean_ms;
 		t.compose_p95_ms = p->compose_p95_ms;
 		t.compose_p99_ms = p->compose_p99_ms;
+		t.app_rate = p->app_rate;
+		t.app_tick_ms = p->app_tick_ms;
 		t.fullscreen_exclusive = p->fullscreen_exclusive;
 		t.tick_ms = p->tick_ms;
 		MemoryBarrier();

@@ -2,23 +2,23 @@
 
 > 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
 
-![Version](https://img.shields.io/badge/version-V1.1.3--RC-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
 - 项目名称：`Huawei-Vrglass-Runtime`（V1.1.0 起启用；V1.0 发布包与 V1.1.x 安装器文件名沿用旧名 `HWvrglass-Runtime`）
-- 当前发布版本：`V1.1.3-RC`（正式版 `V1.1.3` 候选；上一测试版为 `V1.1.3-beta`，上一正式版为 `V1.1.2`；更早版本见 CHANGELOG）
+- 当前发布版本：`V1.1.3`（正式版；上一测试版为 `V1.1.3-beta`，上一正式版为 `V1.1.2`；更早版本见 CHANGELOG）
 - 仓库地址：`https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> V1.1.3-RC 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+> V1.1.3 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
 
-### V1.1.3-RC 更新摘要
+### V1.1.3 更新摘要
 
 **本版目标：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。**
 
-V1.1.3-RC 是正式版 **V1.1.3** 的候选版本：在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CTS 与设置保存问题，并完成自动回归；真机验收通过后晋升为正式版 V1.1.3。
+V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CTS 与设置保存问题，并完成自动回归与真机验收；本版目标是让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。
 
-**一、运行时与 overlay 效率优化（V1.1.3-beta 起，已并入 RC）**
+**一、运行时与 overlay 效率优化（V1.1.3-beta 起，已并入 V1.1.3）**
 
 - **运行时窗口消息线程去空轮询**：`monado-service` 的 Windows 窗口消息循环由 `PeekMessageW` 紧密循环改为 `MsgWaitForMultipleObjectsEx` 阻塞等待（有消息立即唤醒，100 ms 仅作空闲超时，并回收全部线程队列消息），游戏期 `monado-service` CPU 约 112.9% → 15.6%。
 - **宿主辅助进程降负载**：`hwrx-watch` 增加 PID 级模块扫描缓存（负结果缓存 30 s、主循环 1 s，心跳阈值仍为 3000 ms）；`hwrx-panel` 合并进程快照、缓存 PID 路径、隐藏态定时器 2 s / 设备探测 30 s 并跳过隐藏重绘；`hwrx-guard` 使用进程快照、路径缓存 30 s、500 ms 轮询；`posehost` 仅对重复的 `HOST haptic event` 日志限流，不改变震动事件，官方驱动未改动。
@@ -26,9 +26,10 @@ V1.1.3-RC 是正式版 **V1.1.3** 的候选版本：在 V1.1.3-beta 的基础上
 - **overlay 菜单与桌面 CPU 路径减负**：菜单仅在版本变化时重绘并上传纹理；桌面不透明路径改为 32 位整行拷贝，鼠标指针形状缓存 500 ms；`hwrx-overlay` 无图层空帧主动让出 40 ms，桌面自动隐藏时降低配置轮询与显示器枚举。
 - **实测收益（NVIDIA GeForce GTX 1650，1920×1080）**：Venture 游戏期运行时 + 辅助工具 + overlay 合计 CPU 约 153.7% → 28.7%（约省 1.25 个核心），系统总 CPU 49.25% → 41.69%，compose 4.20 ms → 3.17 ms，present 2.79 ms → 1.16 ms；SUPERHOT VR 自动化采样（挂起官方 `posehost` 单独观测我方开销）我方相关进程合计单核 CPU 39.14% → 30.31%（相对 -22.6%），系统总 CPU 19.46% → 17.23%，平均帧率 89.76 → 89.52。性能提升主要来自释放 CPU 与减少运行时干扰，显卡硬件瓶颈不会因运行时优化消失。
 
-**二、V1.1.3-RC 新增与修复**
+**二、V1.1.3 新增与修复**
 
-- **呼出菜单性能监控 HUD**：主菜单「显示 → 性能监控」开启后，在注视点左下方显示一排绿色精简性能数据（参考小飞机），菜单收起后仍保留且不影响游戏层；关闭后停止采样并释放监控资源，不保留独立后台进程。
+- **呼出菜单性能监控 HUD**：主菜单「显示 → 性能监控」开启后，在画面下方中间显示一排绿色精简性能数据（水平居中，高度保持视口下方 3/4 处，参考小飞机），适配左右眼相反的 ±90° 网格旋转；FPS 显示主应用（游戏）实际渲染提交帧率（无主应用时显示 `--`），菜单收起后仍保留且不影响游戏层；关闭后停止采样并释放监控资源，不保留独立后台进程。
+- **真机验收补充修复**：性能监控 HUD 按 `vertex_rot` 逆变换回旋转前光学坐标，左右眼文字均为正立；HUD 位置由左下改为画面下方居中（高度不变）；FPS 统计同时覆盖普通提交与 Vulkan 信号量提交路径，排除 overlay 会话；刷新率 70 赫兹在重启运行时后实测生效（日志 effective=70Hz、present 70/s）。
 - **垂直同步（仅控制中心）**：控制中心「显示 → 呈现模式」选择「垂直同步（防撕裂）」（`fifo`，默认）、「低延迟（不撕裂）」（`mailbox`）或「最低延迟（允许撕裂）」（`immediate`），全局生效并持久化到 `hwrx.config.json`；呼出菜单不再提供「垂直同步」项，避免在头显内误触或与主设置重复。
 - **刷新率设置**：控制中心「显示 → 刷新率」支持自动（跟随屏幕）/ 90 赫兹 / 70 赫兹，默认自动；运行时按实际刷新率同步合成器帧间隔，退出运行时恢复切换前的 Windows 显示模式（不广告 `XR_EXT_display_refresh_rate` 扩展）。
 - **输出方式与开发者隐藏项**：画面输出方式保留「直连（无边框全屏，默认）」与「扩展（窗口合成）」；开发者模式额外提供「独占全屏（实验）」隐藏项——自动抑制桌面预览窗并强制保持运行时在前台，选中后预览页不可用，非开发者模式下强制回退直连。所有仅开发者可见的设置名称前统一加【开发者】标记。
@@ -185,9 +186,9 @@ V1.1.3-RC 是正式版 **V1.1.3** 的候选版本：在 V1.1.3-beta 的基础上
 
 | 日期 | 图形 API / 范围 | 结果 |
 | --- | --- | --- |
-| 2026-12-29（V1.1.3-RC） | D3D11，`exclude:[interactive]` 自动组（当前发布构建） | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 146.8 s；跳过项为未支持的可选扩展或当前图形插件未启用的扩展 |
-| 2026-12-29（V1.1.3-RC） | D3D12 / Vulkan / Vulkan2 定向 CTS | `XR_KHR_D3D12_enable`、`XR_KHR_vulkan_enable`、`XR_KHR_vulkan_enable2` 与 `graphicsBindings`、`FrameSubmission` 全部通过（每个用例 1 通过 / 0 失败） |
-| 2026-12-29（V1.1.3-RC） | 运行时扩展审计 | 23 / 23 项可启用；D3D11 / D3D12 / Vulkan 已声明，未声明 OpenGL |
+| 2026-12-29（V1.1.3） | D3D11，`exclude:[interactive]` 自动组（当前发布构建） | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 146.8 s；跳过项为未支持的可选扩展或当前图形插件未启用的扩展 |
+| 2026-12-29（V1.1.3） | D3D12 / Vulkan / Vulkan2 定向 CTS | `XR_KHR_D3D12_enable`、`XR_KHR_vulkan_enable`、`XR_KHR_vulkan_enable2` 与 `graphicsBindings`、`FrameSubmission` 全部通过（每个用例 1 通过 / 0 失败） |
+| 2026-12-29（V1.1.3） | 运行时扩展审计 | 23 / 23 项可启用；D3D11 / D3D12 / Vulkan 已声明，未声明 OpenGL |
 | 2026-12-23（V1.0 历史） | D3D11，`exclude:[interactive]` 自动组 | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 143.5 s |
 | 2026-12-22 | D3D11，`[composition]` `[interactive]` | 2465 条断言：0 失败，8 跳过（均为未广告扩展）；耗时 406.2 s |
 | 2026-12-22 | D3D12，`xrSyncActions*` + 虚拟手输入 | 815 条断言：0 失败，0 跳过 |
@@ -195,7 +196,7 @@ V1.1.3-RC 是正式版 **V1.1.3** 的候选版本：在 V1.1.3-beta 的基础上
 - 以上均为开发阶段 CTS 原始输出的实测数据（用例数 / 断言数 / 耗时）。
 - 交互类（需要真人按键 / 转头）用例只做过可选的部分试跑，**没有**取得“全量含交互一次通过”的 CTS 报告，因此**不能宣称已通过 Khronos OpenXR 合规认证**。自动组（无需人操作的全部用例）当前 0 失败。
 
-### V1.1.3-RC 自动回归验证（2026-12-29）
+### V1.1.3 自动回归验证（2026-12-29）
 
 | 项目 | 范围与结果 |
 | --- | --- |
@@ -310,8 +311,8 @@ Huawei-Vrglass-Runtime/
 
 ### 方式 A：安装包安装（推荐）
 
-1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) 下载最新的 V1.1.3-RC 安装包 `HWvrglass-Runtime-V1.1.3-RC-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf` 与安装说明 `README.txt`。
-2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.3-RC.exe`，启动时会弹出 UAC 提权。
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) 下载最新的 V1.1.3 安装包 `HWvrglass-Runtime-V1.1.3-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装说明 `README.txt`。
+2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.3.exe`，启动时会弹出 UAC 提权。
 3. 按中文四步向导完成：
    - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
    - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
@@ -568,7 +569,7 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 ### 安装程序
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.3-RC.exe                     # 图形向导（默认）
+HWvrglass-Runtime-Setup-V1.1.3.exe                     # 图形向导（默认）
   --check <输出文件>                                          # 检测本机组件并输出结果
   --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
 ```
@@ -629,7 +630,7 @@ set HWRX_DIAG_RAW=1
 
 核实方式：看 `fakehost.log` 最后一行 `done, polls=N elapsed=…ms avg=… Hz`，正常应 ≥ 150 Hz；`hwrx-3dof.exe simulate` 的发布节拍实测约 450~480 Hz。3DoF 姿态与 6DoF 一样从采样时间外推到显示时刻（上限一帧，角速度取眼镜 IMU，位置不外推）。
 
-`hwrx-fusion.exe` 与上述两个进程同法处理：可在日志中观察其 `Sleep(8)` 轮询节拍（此项待真机验收）。桌面模式窗口 `hwrx-desktop.exe` 同样调用 `timeBeginPeriod(1)`，使其按 90 Hz 排程的 `Sleep(11)` 从约 64 Hz 恢复到约 11.5 ms 节拍。
+`hwrx-fusion.exe` 与上述两个进程同法处理：可在日志中观察其 `Sleep(8)` 轮询节拍（此项已在 V1.1.3 真机验收中确认）。桌面模式窗口 `hwrx-desktop.exe` 同样调用 `timeBeginPeriod(1)`，使其按 90 Hz 排程的 `Sleep(11)` 从约 64 Hz 恢复到约 11.5 ms 节拍。
 
 ### 可选的位姿测量与调优环境变量
 
@@ -650,7 +651,7 @@ set HWRX_DIAG_RAW=1
 仓库不包含编译好的二进制。发布时将自行编译的 exe / dll 与 `packaging/` 组合为如下目录（**不得**放入任何华为官方文件、SteamVR 文件、日志或个人配置）：
 
 ```text
-HWvrglass-Runtime-V1.1.3-RC/
+HWvrglass-Runtime-V1.1.3/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # build_installer.cmd 编译后放入
@@ -686,8 +687,8 @@ installer\build_installer.cmd <发布目录> <输出exe>
 
 ### 发布附件
 
-- 当前对外版本：`V1.1.3-RC`
-  - 下载包 `HWvrglass-Runtime-V1.1.3-RC-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.3-RC.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf` 与安装速查 `README.txt`。
+- 当前对外版本：`V1.1.3`
+  - 下载包 `HWvrglass-Runtime-V1.1.3-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.3.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装速查 `README.txt`。
   - SHA256 见 Release 页 `SHA256SUMS.txt`。
 - 历史版本：V1.0（发布附件沿用旧项目名 `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`，不再更名）
 

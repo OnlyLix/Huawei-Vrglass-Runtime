@@ -566,7 +566,8 @@ crg_distortion_common(struct render_gfx *render,
 			int32_t vy = (int32_t)hud_vp->y;
 			int32_t vw = (int32_t)hud_vp->w;
 			int32_t vh = (int32_t)hud_vp->h;
-			int32_t cx = vx + vw / 4;
+			// 光学画面中的位置：水平居中，高度保持在视口下方 3/4 处（不再偏左下）。
+			int32_t cx = vx + vw / 2;
 			int32_t cy = vy + (vh * 3) / 4;
 			int32_t x0 = cx - bw / 2;
 			int32_t y0 = cy - bh / 2;
@@ -590,6 +591,11 @@ crg_distortion_common(struct render_gfx *render,
 			data.hud_rect[1] = y0;
 			data.hud_rect[2] = bw;
 			data.hud_rect[3] = bh;
+			// 当前眼睛视口范围：mesh.frag 用它对 ±90° 旋转的网格做逆变换，保证 HUD 正立。
+			data.hud_viewport[0] = vx;
+			data.hud_viewport[1] = vy;
+			data.hud_viewport[2] = vw;
+			data.hud_viewport[3] = vh;
 			for (int k = 0; k < 16; k++) {
 				data.hud_text[k] = render->hud_text[k];
 			}

@@ -846,6 +846,20 @@ hwrx_ctrl_publish_perf_compose(double rate, double mean_ms, double p95_ms, doubl
 	perf_end_write();
 }
 
+void
+hwrx_ctrl_publish_perf_app(double rate)
+{
+	if (g_perf == NULL) {
+		return;
+	}
+	perf_begin_write();
+	g_perf->app_rate = (float)rate;
+#ifdef _WIN32
+	g_perf->app_tick_ms = (uint32_t)GetTickCount();
+#endif
+	perf_end_write();
+}
+
 bool
 hwrx_ctrl_hud_read(char *out, size_t cap)
 {

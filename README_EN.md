@@ -2,23 +2,23 @@
 
 > A native Windows OpenXR runtime for HUAWEI VR Glass (CV10) — unofficial community project, based on Monado 25.1.0, supporting 3DoF with the headset alone and 6DoF with the official 6DoF kit.
 
-![Version](https://img.shields.io/badge/version-V1.1.3--RC-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
 
 - Project name: `Huawei-Vrglass-Runtime` (in use since V1.1.0; V1.0 release artifacts and the V1.1.x installer executable keep the old name `HWvrglass-Runtime`)
-- Current release: `V1.1.3-RC` (release candidate for the formal `V1.1.3`; previous prerelease: `V1.1.3-beta`; previous stable release: `V1.1.2`; the original V1.1 is now numbered `V1.1.0`)
+- Current release: `V1.1.3` (formal release; previous prerelease: `V1.1.3-beta`; previous stable release: `V1.1.2`; the original V1.1 is now numbered `V1.1.0`)
 - Repository: `https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> The V1.1.3-RC download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
+> The V1.1.3 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
 
-### V1.1.3-RC highlights
+### V1.1.3 highlights
 
 **Release goal: make our runtime and overlays deliver frames as efficiently and losslessly as possible, reduce runtime-side overhead, and leave more performance headroom for games.**
 
-V1.1.3-RC is the release candidate for the formal **V1.1.3**. It adds the remaining display / performance controls on top of V1.1.3-beta, fixes the CTS and settings-persistence issues, and completes automated regression; it will be promoted to the formal V1.1.3 after on-device acceptance.
+V1.1.3 adds the remaining display / performance controls on top of V1.1.3-beta, fixes the CTS and settings-persistence issues, and completes automated regression and on-device acceptance. The release goal remains efficient, lossless frame delivery with lower runtime overhead and more GPU headroom for games.
 
-**1. Runtime and overlay efficiency (from V1.1.3-beta, included in RC)**
+**1. Runtime and overlay efficiency (from V1.1.3-beta, included in V1.1.3)**
 
 - **No idle spin in the runtime window message thread**: the `monado-service` Windows message loop now blocks in `MsgWaitForMultipleObjectsEx` instead of spinning in `PeekMessageW` (wakes immediately on messages, 100 ms idle timeout, drains the thread queue). Gameplay `monado-service` CPU drops from about 112.9% to 15.6%.
 - **Lighter helper processes**: `hwrx-watch` caches per-PID module scans (negative TTL 30 s, 1 s main loop, 3000 ms heartbeat threshold), `hwrx-panel` merges process snapshots and skips hidden-state refreshes (2 s hidden timer / 30 s device probe), `hwrx-guard` uses process snapshots, a 30 s path cache and 500 ms polling, and `posehost` only throttles repeated `HOST haptic event` log lines without changing haptics. The official driver is untouched.
@@ -26,9 +26,10 @@ V1.1.3-RC is the release candidate for the formal **V1.1.3**. It adds the remain
 - **Lighter overlay menu and desktop CPU paths**: the menu only redraws when its version changes; the opaque desktop path uses 32-bit row copies and caches cursor shapes for 500 ms; `hwrx-overlay` yields 40 ms on empty frames and lowers config / monitor polling while the desktop is auto-hidden.
 - **Measured results (NVIDIA GeForce GTX 1650, 1920×1080)**: during Venture gameplay, runtime + helpers + overlays combined CPU drops from about 153.7% to 28.7% (about 1.25 cores saved), total system CPU from 49.25% to 41.69%, compose from 4.20 ms to 3.17 ms, present from 2.79 ms to 1.16 ms. In SUPERHOT VR automated sampling (official `posehost` suspended to isolate our overhead), our combined single-core CPU drops from 39.14% to 30.31% (about -22.6% relative), total system CPU from 19.46% to 17.23%, average fps from 89.76 to 89.52. The gains come from freeing CPU and reducing runtime interference; they do not remove a GPU hardware bottleneck.
 
-**2. New in V1.1.3-RC and fixes**
+**2. New in V1.1.3 and fixes**
 
-- **In-VR performance HUD**: the main menu item Display → Performance Monitor shows a compact row of green metrics at the lower-left of the gaze point (similar to MSI Afterburner), staying visible after the menu closes and not obstructing the game layer; turning it off stops sampling and releases monitor resources, with no separate background process.
+- **In-VR performance HUD**: the main menu item Display → Performance Monitor shows a compact row of green metrics centered horizontally in the lower part of the view (height kept at 3/4 down the viewport, similar to MSI Afterburner); it compensates for the opposite ±90° per-eye mesh rotation, and FPS reports the main application's actual rendered frame submission rate (shows `--` when no main app is submitting). It stays visible after the menu closes without obstructing the game layer; turning it off stops sampling and releases monitor resources, with no separate background process.
+- **On-device acceptance fixes**: HUD text is mapped back to pre-rotation optical coordinates via the inverse `vertex_rot` so both eyes are upright; HUD position moved from lower-left to bottom-center (same height); FPS counts both normal and Vulkan semaphore submission paths while excluding overlay sessions; 70 Hz refresh rate verified after restarting the runtime (log effective=70Hz, present 70/s).
 - **VSync (Control Center only)**: Control Center → Display → Present Mode selects VSync / tear-free (`fifo`, default), Low latency / tear-free (`mailbox`), or Lowest latency / tearing allowed (`immediate`); it is global and persisted to `hwrx.config.json`. The in-VR quick menu no longer offers a VSync row, avoiding accidental toggles in the headset and duplicated controls.
 - **Refresh-rate setting**: Control Center → Display → Refresh Rate offers Auto (follow display) / 90 Hz / 70 Hz, default Auto. The runtime syncs the compositor frame interval to the effective rate and restores the previous Windows display mode when the runtime exits (it does not advertise `XR_EXT_display_refresh_rate`).
 - **Output modes and developer-only hidden options**: Display Output keeps Direct (borderless fullscreen, default) and Extended (windowed composition); Developer mode adds Experimental Exclusive Fullscreen, which automatically suppresses the desktop preview window and forces the runtime to stay foreground, disables the Preview page while selected, and falls back to Direct when Developer mode is off. Every developer-only setting is prefixed with a 【Developer】 marker in the UI.
@@ -184,9 +185,9 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 
 | Date | Graphics API / Scope | Result |
 | --- | --- | --- |
-| 2026-12-29 (V1.1.3-RC) | D3D11, `exclude:[interactive]` automated suite (current release build) | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 146.8 s; skips are unsupported optional extensions or extensions not enabled by the selected graphics plugin |
-| 2026-12-29 (V1.1.3-RC) | D3D12 / Vulkan / Vulkan2 targeted CTS | `XR_KHR_D3D12_enable`, `XR_KHR_vulkan_enable`, `XR_KHR_vulkan_enable2`, `graphicsBindings` and `FrameSubmission` all passed (1 passed / 0 failed each) |
-| 2026-12-29 (V1.1.3-RC) | Runtime extension audit | 23 / 23 enabled; D3D11 / D3D12 / Vulkan advertised, OpenGL not advertised |
+| 2026-12-29 (V1.1.3) | D3D11, `exclude:[interactive]` automated suite (current release build) | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 146.8 s; skips are unsupported optional extensions or extensions not enabled by the selected graphics plugin |
+| 2026-12-29 (V1.1.3) | D3D12 / Vulkan / Vulkan2 targeted CTS | `XR_KHR_D3D12_enable`, `XR_KHR_vulkan_enable`, `XR_KHR_vulkan_enable2`, `graphicsBindings` and `FrameSubmission` all passed (1 passed / 0 failed each) |
+| 2026-12-29 (V1.1.3) | Runtime extension audit | 23 / 23 enabled; D3D11 / D3D12 / Vulkan advertised, OpenGL not advertised |
 | 2026-12-23 (historical V1.0) | D3D11, `exclude:[interactive]` automated suite | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 143.5 s |
 | 2026-12-22 | D3D11, `[composition]` `[interactive]` | 2,465 assertions: 0 failed, 8 skipped (all unadvertised extensions); 406.2 s |
 | 2026-12-22 | D3D12, `xrSyncActions*` + virtual hand input | 815 assertions: 0 failed, 0 skipped |
@@ -194,7 +195,7 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 - All figures above are measured from raw CTS output during development (case counts / assertion counts / runtime).
 - Interactive cases requiring real user input / head movement were only partially tried as optional runs; no “full interactive suite passed in one run” CTS report exists, so this project **does not claim Khronos OpenXR conformance certification**. The automated suite (all cases not requiring human operation) currently has 0 failures.
 
-### V1.1.3-RC Automated Regression (2026-12-29)
+### V1.1.3 Automated Regression (2026-12-29)
 
 | Area | Scope and Result |
 | --- | --- |
@@ -308,8 +309,8 @@ Huawei-Vrglass-Runtime/
 
 ### Option A: Installer (Recommended)
 
-1. Download the latest V1.1.3-RC package `HWvrglass-Runtime-V1.1.3-RC-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3-RC) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf`, and the quick installation notes `README.txt`.
-2. Run `HWvrglass-Runtime-Setup-V1.1.3-RC.exe` inside; Windows will prompt for UAC elevation.
+1. Download the latest V1.1.3 package `HWvrglass-Runtime-V1.1.3-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and the quick installation notes `README.txt`.
+2. Run `HWvrglass-Runtime-Setup-V1.1.3.exe` inside; Windows will prompt for UAC elevation.
 3. Complete the four-step Chinese wizard:
    - Welcome page: notice (non-profit open source, unrelated to Huawei, author and GitHub address);
    - Component paths page: auto-detect and confirm the four paths for official assistant / Steam / SteamVR / 6DoF driver (missing items can be browsed and selected manually);
@@ -566,7 +567,7 @@ python tools\hwrx_config.py --force    # config file takes precedence over exist
 ### Installer
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.3-RC.exe                     # GUI wizard (default)
+HWvrglass-Runtime-Setup-V1.1.3.exe                     # GUI wizard (default)
   --check <output-file>                                      # detect local components and write results
   --install <dir> [--no-shortcuts] [--no-system]             # silent install to the specified directory (for automated tests)
 ```
@@ -626,7 +627,7 @@ In addition, with `HWRX_OXR_DIAG=1`, OpenXR validation output is appended to `ox
 
 Verification: check the last line of `fakehost.log`, `done, polls=N elapsed=…ms avg=… Hz` — normally ≥ 150 Hz; `hwrx-3dof.exe simulate` measured ~450–480 Hz publish cadence. 3DoF poses, like 6DoF, are extrapolated from sample time to display time (at most one frame; angular velocity from headset IMU, position not extrapolated).
 
-`hwrx-fusion.exe` handles this the same way as the two processes above; its `Sleep(8)` polling cadence can be observed in logs (pending real-device acceptance). The desktop-mode window `hwrx-desktop.exe` also calls `timeBeginPeriod(1)`, restoring its 90 Hz `Sleep(11)` schedule from ~64 Hz to ~11.5 ms cadence.
+`hwrx-fusion.exe` handles this the same way as the two processes above; its `Sleep(8)` polling cadence can be observed in logs (confirmed during V1.1.3 on-device acceptance). The desktop-mode window `hwrx-desktop.exe` also calls `timeBeginPeriod(1)`, restoring its 90 Hz `Sleep(11)` schedule from ~64 Hz to ~11.5 ms cadence.
 
 ### Optional Pose Measurement and Tuning Environment Variables
 
@@ -647,7 +648,7 @@ The following environment variables are unset by default; behavior matches defau
 The repository contains no compiled binaries. For release, combine self-built exe / dll files with `packaging/` into the following directory (**do not** include any Huawei official files, SteamVR files, logs, or personal configuration):
 
 ```text
-HWvrglass-Runtime-V1.1.3-RC/
+HWvrglass-Runtime-V1.1.3/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # compiled by build_installer.cmd and added here
@@ -683,8 +684,8 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 
 ### Release Artifacts
 
-- Current public version: `V1.1.3-RC`
-  - `HWvrglass-Runtime-V1.1.3-RC-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.3-RC.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-RC-使用说明.pdf`, and quick installation notes `README.txt`.
+- Current public version: `V1.1.3`
+  - `HWvrglass-Runtime-V1.1.3-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.3.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and quick installation notes `README.txt`.
   - SHA256 checksums are listed in `SHA256SUMS.txt` on the Release page.
 - Historical version: V1.0 (release artifacts keep the old project name `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`; not renamed)
 

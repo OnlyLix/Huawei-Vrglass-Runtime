@@ -20,8 +20,9 @@ layout (binding = 1, std140) uniform Config
 	vec4 pre_transform;
 	mat4 transform_scanout_begin;
 	mat4 transform_scanout_end;
-	ivec4 hud_params; // enabled, text_len, cell_w, cell_h
-	ivec4 hud_rect;   // 帧缓冲绝对像素坐标 x, y, w, h
+	ivec4 hud_params;   // enabled, text_len, cell_w, cell_h
+	ivec4 hud_rect;     // 未旋转（光学画面）像素坐标 x, y, w, h
+	ivec4 hud_viewport; // 当前眼睛视口在帧缓冲中的像素坐标 x, y, w, h
 	// 16 个 uint32（64 ASCII 字符，每 uint32 小端打包 4 字节）；用 uvec4[4] 避免 std140 标量数组按 16 字节对齐造成空洞。
 	uvec4 hud_text[4];
 } ubo;
@@ -70,8 +71,21 @@ void main()
 
 	// 性能监控 HUD：只在 HUD 矩形内做少量位图采样并混合到最终输出。
 	if (ubo.hud_params.x != 0 && ubo.hud_rect.z > 0 && ubo.hud_rect.w > 0) {
-		int hx = int(floor(gl_FragCoord.x)) - ubo.hud_rect.x;
-		int hy = int(floor(gl_FragCoord.y)) - ubo.hud_rect.y;
+		// 眼镜左右眼视口各自旋转 ±90°（mesh.vert 对顶点乘了 vertex_rot）。
+		// gl_FragCoord 是旋转后的帧缓冲像素坐标；这里按 vertex_rot 的转置（正交矩阵的逆）
+		// 把片元坐标映射回旋转前的“光学画面”像素坐标，HUD 矩形和点阵字符都按该坐标绘制，
+		// 这样左眼（逆时针 90°）和右眼（顺时针 90°）看到的 HUD 文字都是正立的。
+		vec2 vp_origin = vec2(ubo.hud_viewport.xy);
+		vec2 vp_size = vec2(ubo.hud_viewport.zw);
+		vec2 ndc_rot = ((gl_FragCoord.xy - vp_origin) / vp_size) * 2.0 - 1.0;
+		mat2x2 rot = {
+			ubo.vertex_rot.xy,
+			ubo.vertex_rot.zw,
+		};
+		vec2 ndc_unrot = transpose(rot) * ndc_rot;
+		vec2 f_unrot = vp_origin + (ndc_unrot * 0.5 + 0.5) * vp_size;
+		int hx = int(floor(f_unrot.x)) - ubo.hud_rect.x;
+		int hy = int(floor(f_unrot.y)) - ubo.hud_rect.y;
 		int bw = ubo.hud_rect.z;
 		int bh = ubo.hud_rect.w;
 		if (hx >= 0 && hx < bw && hy >= 0 && hy < bh) {

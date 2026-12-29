@@ -63,6 +63,10 @@ hwrx_ctrl_publish_perf_present(double rate, double mean_ms, double p95_ms, doubl
 void
 hwrx_ctrl_publish_perf_compose(double rate, double mean_ms, double p95_ms, double p99_ms);
 
+/*! Publish one 1-second application frame submission window (game render fps). */
+void
+hwrx_ctrl_publish_perf_app(double rate);
+
 /*! Read the HUD text published by the menu overlay. Returns false when the HUD
  *  is off, the shared block is missing, or the menu heartbeat is stale (>3 s). */
 bool

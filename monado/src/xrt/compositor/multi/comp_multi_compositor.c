@@ -22,6 +22,7 @@
 #include "util/u_handles.h"
 #include "util/u_trace_marker.h"
 #include "util/u_distortion_mesh.h"
+#include "util/hwrx_ctrl_rt.h"
 
 #include "multi/comp_multi_private.h"
 
@@ -775,6 +776,31 @@ multi_compositor_layer_equirect2(struct xrt_compositor *xc,
 	return XRT_SUCCESS;
 }
 
+/* 性能监控的 FPS 统计主应用（游戏）实际提交渲染帧的速率：
+ * 主会话每次 xrEndFrame 最终走到 layer_commit 或 layer_commit_with_semaphore 一次
+ *（不同图形 API/同步方式走不同分支，两处都需要计数；overlay 会话不计入），
+ * 与合成器固定按显示刷新率输出的帧率区分开。 */
+static void
+multi_compositor_count_app_frame(struct multi_compositor *mc)
+{
+	if (mc->xsi.is_overlay) {
+		return;
+	}
+	static int64_t app_win_start_ns;
+	static int64_t app_frames;
+	int64_t now_ns = os_monotonic_get_ns();
+	if (app_win_start_ns == 0) {
+		app_win_start_ns = now_ns;
+	}
+	app_frames++;
+	if (now_ns - app_win_start_ns >= 1000000000LL) {
+		double secs = (double)(now_ns - app_win_start_ns) / 1e9;
+		hwrx_ctrl_publish_perf_app((double)app_frames / secs);
+		app_win_start_ns = now_ns;
+		app_frames = 0;
+	}
+}
+
 static xrt_result_t
 multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sync_handle)
 {
@@ -783,6 +809,8 @@ multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handl
 	struct multi_compositor *mc = multi_compositor(xc);
 	struct xrt_compositor_fence *xcf = NULL;
 	int64_t frame_id = mc->progress.data.frame_id;
+
+	multi_compositor_count_app_frame(mc);
 
 	do {
 		if (!xrt_graphics_sync_handle_is_valid(sync_handle)) {
@@ -830,6 +858,8 @@ multi_compositor_layer_commit_with_semaphore(struct xrt_compositor *xc,
 
 	struct multi_compositor *mc = multi_compositor(xc);
 	int64_t frame_id = mc->progress.data.frame_id;
+
+	multi_compositor_count_app_frame(mc);
 
 	push_semaphore_to_wait_thread(mc, frame_id, xcsem, value);
 

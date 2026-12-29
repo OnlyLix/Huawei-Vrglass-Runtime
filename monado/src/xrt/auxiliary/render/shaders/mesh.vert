@@ -20,8 +20,9 @@ layout (binding = 1, std140) uniform Config
 	mat4 transform_scanout_end;
 
 	// 性能监控 HUD（与 render_gfx_mesh_ubo_data 逐字段对应）。
-	ivec4 hud_params; // enabled, text_len, cell_w, cell_h
-	ivec4 hud_rect;   // 帧缓冲绝对像素坐标 x, y, w, h
+	ivec4 hud_params;   // enabled, text_len, cell_w, cell_h
+	ivec4 hud_rect;     // 未旋转（光学画面）像素坐标 x, y, w, h
+	ivec4 hud_viewport; // 当前眼睛视口在帧缓冲中的像素坐标 x, y, w, h
 	// 16 个 uint32（64 ASCII 字符，每 uint32 小端打包 4 字节）；用 uvec4[4] 避免 std140 标量数组按 16 字节对齐造成空洞。
 	uvec4 hud_text[4];
 } ubo;

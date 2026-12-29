@@ -57,8 +57,8 @@ extern "C" {
  * https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPhysicalDeviceLimits.html
  * https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#limits-minmax
  */
-/* 图形管线网格 UBO 追加了性能监控 HUD 字段（hud_params/hud_rect/hud_text 共 96 字节），
- * 结构总大小 272 字节超过 256，因此共享 UBO 的安全对齐/步长提升到 512（仍是设备对齐粒度的整数倍）。 */
+/* 图形管线网格 UBO 追加了性能监控 HUD 字段（hud_params/hud_rect/hud_viewport/hud_text 共 112 字节），
+ * 结构总大小 288 字节超过 256，因此共享 UBO 的安全对齐/步长提升到 512（仍是设备对齐粒度的整数倍）。 */
 #define RENDER_ALWAYS_SAFE_UBO_ALIGNMENT (512)
 
 /*!
@@ -904,11 +904,15 @@ struct render_gfx_mesh_ubo_data
 
 	/* 性能监控 HUD（图形管线：在最终畸变网格的片元着色器里直接画到帧缓冲）。
 	 * 与 mesh.vert / mesh.frag 的 Config 布局逐字段对应：
-	 *   hud_params: enabled, text_len, cell_w, cell_h
-	 *   hud_rect:   帧缓冲绝对像素坐标 x, y, width, height
-	 *   hud_text:   64 个 ASCII 字符，按 4 字节小端打包成一个 uint32（16 个 uint32） */
+	 *   hud_params:   enabled, text_len, cell_w, cell_h
+	 *   hud_rect:     未旋转（光学画面）像素坐标 x, y, width, height
+	 *   hud_viewport: 当前眼睛视口在帧缓冲中的绝对像素坐标 x, y, width, height，
+	 *                 片元着色器用它和 vertex_rot 把帧缓冲坐标逆变换回旋转前的像素坐标，
+	 *                 这样左右眼 ±90° 旋转时 HUD 文字仍保持正立
+	 *   hud_text:     64 个 ASCII 字符，按 4 字节小端打包成一个 uint32（16 个 uint32） */
 	int32_t hud_params[4];
 	int32_t hud_rect[4];
+	int32_t hud_viewport[4];
 	uint32_t hud_text[16];
 };
 

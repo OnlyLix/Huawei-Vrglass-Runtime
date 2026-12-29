@@ -136,9 +136,12 @@ OvPerfHud::sample(long long now_ms)
 
 	if (perf_shm != NULL) {
 		struct hwrx_shm_perf p;
-		if (hwrx_shm_perf_read(perf_shm, &p) && p.valid && p.present_rate > 0.0f) {
-			fps = p.present_rate;
+		if (hwrx_shm_perf_read(perf_shm, &p) && p.valid && p.app_rate > 0.5f &&
+		    (uint32_t)(GetTickCount() - p.app_tick_ms) <= 1500u) {
+			/* 主应用（游戏）实际渲染提交帧率；不是合成器输出/显示刷新率。 */
+			fps = p.app_rate;
 		} else {
+			/* 没有主应用或主应用长时间未提交帧时显示 --，不保留旧值。 */
 			fps = 0.0f;
 		}
 	} else {

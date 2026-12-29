@@ -20,6 +20,10 @@ hwrx_ctrl_set_main_app_visible(bool visible);
 bool
 hwrx_ctrl_main_app_visible(void);
 
+/*! 发布主应用（游戏）1 秒窗口内的实际渲染提交帧率，供性能监控 HUD 使用。 */
+void
+hwrx_ctrl_publish_perf_app(double rate);
+
 #ifdef __cplusplus
 }
 #endif
