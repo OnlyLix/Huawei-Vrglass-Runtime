@@ -373,7 +373,7 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 - **Switch runtimes**: use the “OpenXR / OpenVR” switch button in the control center, the root `OpenXR.exe`, or run `tools\hwrx-switch.exe --to-runtime` / `--to-official`. The top-right X only cleans up the runtime and closes the window; the OpenVR button opens the official assistant after cleanup.
 - **In-VR controls**: long-press the menu button to open the main menu for reset view, IPD, distance, size, input, camera passthrough, calibration space, gunshot sound / vibration, etc.; in menu mode, hand and gun models are scaled to 0.5. Use Calibration Space → 6DoF Controller Calibration to sample left / right hands separately by pointing at the center crosshair and pressing the trigger.
 - **Use OpenXR API Layers (such as OpenXR Toolkit)**: enable the layer on the control center's “Layers” page, or inject it into a single application with `hwrx-layer.exe --run <exe>`; per-app disabling of implicit layers writes the manifest's `disable_environment`; all off by default, effective on the next application session.
-- **3DoF without the kit**: connect only the headset; `hwrx-3dof` publishes poses automatically. For an external controller, enable CF20 Bluetooth controller on the control center's “Input” page and complete the Bluetooth connection.
+- **3DoF without the kit**: connect only the headset; `hwrx-3dof` publishes poses automatically. Seated games can be played without any controller: press `Ctrl+Alt+R` to recenter the view, and the in-VR menu does not pop up when no controller is present. For an external controller, enable CF20 Bluetooth controller on the control center's “Input” page and complete the Bluetooth connection.
 
 ---
 
