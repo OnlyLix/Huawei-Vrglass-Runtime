@@ -38,8 +38,15 @@ oxr_d3d11_get_requirements(struct oxr_logger *log,
                            struct oxr_system *sys,
                            XrGraphicsRequirementsD3D11KHR *graphicsRequirements)
 {
-	return oxr_d3d_get_requirements(log, sys, &graphicsRequirements->adapterLuid,
-	                                &graphicsRequirements->minFeatureLevel);
+	XrResult ret = oxr_d3d_get_requirements(log, sys, &graphicsRequirements->adapterLuid,
+	                                       &graphicsRequirements->minFeatureLevel);
+	if (ret == XR_SUCCESS) {
+		oxr_log(log, "D3D11 graphics requirements: adapterLuid=%08lX:%08lX minFeatureLevel=0x%X",
+		        (unsigned long)graphicsRequirements->adapterLuid.HighPart,
+		        (unsigned long)graphicsRequirements->adapterLuid.LowPart,
+		        (unsigned)graphicsRequirements->minFeatureLevel);
+	}
+	return ret;
 }
 
 XrResult
@@ -52,6 +59,12 @@ oxr_d3d11_check_device(struct oxr_logger *log, struct oxr_system *sys, ID3D11Dev
 		THROW_IF_FAILED(dxgiDevice->GetAdapter(adapter.put()));
 		DXGI_ADAPTER_DESC desc{};
 		adapter->GetDesc(&desc);
+		oxr_log(log,
+		        "D3D11 device check: supplied adapter=\"%ls\" LUID=%08lX:%08lX "
+		        "(VendorId=0x%04X DeviceId=0x%04X)",
+		        desc.Description, (unsigned long)desc.AdapterLuid.HighPart,
+		        (unsigned long)desc.AdapterLuid.LowPart, (unsigned)desc.VendorId,
+		        (unsigned)desc.DeviceId);
 		return oxr_d3d_check_luid(log, sys, &desc.AdapterLuid);
 	}
 	DEFAULT_CATCH(" failure checking adapter LUID")

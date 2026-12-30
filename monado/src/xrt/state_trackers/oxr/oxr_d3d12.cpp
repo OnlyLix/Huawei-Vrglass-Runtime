@@ -44,8 +44,15 @@ oxr_d3d12_get_requirements(struct oxr_logger *log,
                            struct oxr_system *sys,
                            XrGraphicsRequirementsD3D12KHR *graphicsRequirements)
 {
-	return oxr_d3d_get_requirements(log, sys, &graphicsRequirements->adapterLuid,
-	                                &graphicsRequirements->minFeatureLevel);
+	XrResult ret = oxr_d3d_get_requirements(log, sys, &graphicsRequirements->adapterLuid,
+	                                       &graphicsRequirements->minFeatureLevel);
+	if (ret == XR_SUCCESS) {
+		oxr_log(log, "D3D12 graphics requirements: adapterLuid=%08lX:%08lX minFeatureLevel=0x%X",
+		        (unsigned long)graphicsRequirements->adapterLuid.HighPart,
+		        (unsigned long)graphicsRequirements->adapterLuid.LowPart,
+		        (unsigned)graphicsRequirements->minFeatureLevel);
+	}
+	return ret;
 }
 
 XrResult
@@ -53,6 +60,8 @@ oxr_d3d12_check_device(struct oxr_logger *log, struct oxr_system *sys, ID3D12Dev
 {
 	try {
 		LUID luid = device->GetAdapterLuid();
+		oxr_log(log, "D3D12 device check: supplied LUID=%08lX:%08lX",
+		        (unsigned long)luid.HighPart, (unsigned long)luid.LowPart);
 		return oxr_d3d_check_luid(log, sys, &luid);
 	}
 	DEFAULT_CATCH(" failure checking adapter LUID")

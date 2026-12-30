@@ -93,6 +93,21 @@ function Write-Guard([string]$msg) {
 	Write-Host $line
 }
 
+# 管理员权限保护：提升权限的进程里 Windows Vulkan loader 会忽略
+# VK_DRIVER_FILES / VK_ICD_FILENAMES，只读 HKLM\SOFTWARE\Khronos\Vulkan\Drivers；
+# 系统未注册驱动项时枚举不到任何设备，运行时会在 Vulkan 初始化失败并被看护
+# 反复拉起。这里在停止任何旧进程之前直接拒绝启动，控制中心也会以普通权限为准。
+$isElevated = $false
+try {
+	$isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+		[Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch {}
+if ($isElevated) {
+	Write-Guard 'blocked: 当前为管理员权限；Vulkan loader 会忽略显卡 ICD 配置，无法枚举显卡。请关闭控制中心并以普通权限重新打开。'
+	Write-Host '当前为管理员权限：请关闭控制中心，改用普通权限重新打开后再启动运行时。'
+	exit 8
+}
+
 # ---------------------------------------------------------------------------
 # 日志容量上限
 #
@@ -414,6 +429,38 @@ if ([string]::IsNullOrWhiteSpace($displaySel)) {
 	exit 6
 }
 
+# 启动前校验保存的显示输出是否仍然存在且处于活动/HMD 路径中。
+# 使用控制中心同一套 QueryDisplayConfig 逻辑，避免选错或显示器失效时先停掉旧进程、
+# 再让合成器启动失败而被守护进程反复拉起。
+$panelCheck = Join-Path $M 'tools\panel\hwrx-panel.exe'
+if (-not (Test-Path -LiteralPath $panelCheck)) { $panelCheck = Join-Path $M 'tools\hwrx-panel.exe' }
+if (Test-Path -LiteralPath $panelCheck) {
+	$chkOut = Join-Path $M 'display_output_check.log'
+	$chkText = ''
+	$chkRc = -1
+	try {
+		$cp = Start-Process -FilePath $panelCheck -ArgumentList @('--check-output', $displaySel) `
+			-Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $chkOut
+		$chkRc = $cp.ExitCode
+		if (Test-Path -LiteralPath $chkOut) {
+			$chkText = [string](Get-Content -LiteralPath $chkOut -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+			if ($chkText) { $chkText = $chkText.Trim() }
+		}
+	} catch {
+		Write-Guard ("display output precheck: helper failed: {0}" -f $_.Exception.Message)
+	}
+	if ($chkRc -eq 7) {
+		Write-Guard ("display output validation failed: {0}" -f $chkText)
+		Write-Host '已保存的显示输出当前不可用或已变化：请打开控制中心，在「显示」页重新选择并保存后再启动运行时。'
+		exit 7
+	}
+	if ($chkRc -eq 0) {
+		Write-Guard ("display output validated: {0}" -f $chkText)
+	} elseif ($chkRc -ge 0) {
+		Write-Guard ("display output precheck: unexpected exit={0} detail={1}" -f $chkRc, $chkText)
+	}
+}
+
 # Stop the old instance politely. The compositor releases the panel on a clean
 # shutdown; TerminateProcess does not.
 Stop-Graceful 'hwrx-desktop'
@@ -692,7 +739,13 @@ if ([string]::IsNullOrWhiteSpace($env:VK_DRIVER_FILES) -and [string]::IsNullOrWh
 	} else {
 		Write-Guard 'vulkan: 未能从所选显示输出解析到显卡 Vulkan ICD，交给加载器默认枚举'
 	}
+} else {
+	Write-Guard ("vulkan: 沿用外部设置的 ICD 环境变量 VK_DRIVER_FILES={0} VK_ICD_FILENAMES={1}" -f `
+		[string]$env:VK_DRIVER_FILES, [string]$env:VK_ICD_FILENAMES)
 }
+# P2 诊断：记录进程权限与最终环境变量。
+Write-Guard ("vulkan: elevated={0} VK_DRIVER_FILES={1} VK_ICD_FILENAMES={2}" -f `
+	$isElevated, [string]$env:VK_DRIVER_FILES, [string]$env:VK_ICD_FILENAMES)
 
 # Belt and braces: the control centre rewrites hwrx.config.json from its own
 # copy on exit and has been seen putting driver.disable back to true, which

@@ -53,11 +53,23 @@ oxr_d3d_get_requirements(struct oxr_logger *log,
 		if (sys->xsysc->info.client_d3d_deviceLUID_valid) {
 			sys->suggested_d3d_luid =
 			    reinterpret_cast<const LUID &>(sys->xsysc->info.client_d3d_deviceLUID);
-			if (nullptr == getAdapterByLUID(sys->xsysc->info.client_d3d_deviceLUID, U_LOGGING_INFO)) {
+			auto adapter = getAdapterByLUID(sys->xsysc->info.client_d3d_deviceLUID, U_LOGGING_INFO);
+			if (nullptr == adapter) {
 				return oxr_error(log, XR_ERROR_RUNTIME_FAILURE,
 				                 " failure enumerating adapter for LUID specified for use.");
 			}
+			DXGI_ADAPTER_DESC desc{};
+			THROW_IF_FAILED(adapter->GetDesc(&desc));
+			oxr_log(log,
+			        "D3D graphics requirements: using selected Vulkan device LUID=%08lX:%08lX "
+			        "DXGI adapter=\"%ls\" (VendorId=0x%04X DeviceId=0x%04X)",
+			        (unsigned long)sys->suggested_d3d_luid.HighPart,
+			        (unsigned long)sys->suggested_d3d_luid.LowPart, desc.Description,
+			        (unsigned)desc.VendorId, (unsigned)desc.DeviceId);
 		} else {
+			oxr_warn(log,
+			         "D3D graphics requirements: client_d3d_deviceLUID_valid=0; falling back to "
+			         "DXGI adapter index 0 (this may pick the wrong GPU on multi-GPU systems)");
 			auto adapter = getAdapterByIndex(0, U_LOGGING_INFO);
 			if (adapter == nullptr) {
 				return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, " failure enumerating adapter LUIDs.");
@@ -65,6 +77,12 @@ oxr_d3d_get_requirements(struct oxr_logger *log,
 			DXGI_ADAPTER_DESC desc{};
 			THROW_IF_FAILED(adapter->GetDesc(&desc));
 			sys->suggested_d3d_luid = desc.AdapterLuid;
+			oxr_log(log,
+			        "D3D graphics requirements: fallback DXGI adapter[0]=\"%ls\" LUID=%08lX:%08lX "
+			        "(VendorId=0x%04X DeviceId=0x%04X)",
+			        desc.Description, (unsigned long)desc.AdapterLuid.HighPart,
+			        (unsigned long)desc.AdapterLuid.LowPart, (unsigned)desc.VendorId,
+			        (unsigned)desc.DeviceId);
 		}
 		sys->suggested_d3d_luid_valid = true;
 		*adapter_luid = sys->suggested_d3d_luid;
@@ -87,7 +105,10 @@ oxr_d3d_check_luid(struct oxr_logger *log, struct oxr_system *sys, LUID *adapter
 	    adapter_luid->LowPart != sys->suggested_d3d_luid.LowPart) {
 
 		return oxr_error(log, XR_ERROR_GRAPHICS_DEVICE_INVALID,
-		                 " supplied device does not match required LUID.");
+		                 " supplied device LUID=%08lX:%08lX does not match required LUID=%08lX:%08lX.",
+		                 (unsigned long)adapter_luid->HighPart, (unsigned long)adapter_luid->LowPart,
+		                 (unsigned long)sys->suggested_d3d_luid.HighPart,
+		                 (unsigned long)sys->suggested_d3d_luid.LowPart);
 	}
 
 	return XR_SUCCESS;

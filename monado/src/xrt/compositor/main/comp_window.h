@@ -135,6 +135,17 @@ extern const struct comp_target_factory comp_target_factory_android;
 struct comp_target *
 comp_window_mswin_create(struct comp_compositor *c);
 
+/*!
+ * Resolve the DXGI adapter LUID of the display output selected by
+ * XRT_COMPOSITOR_MONITOR, validating the source adapter and target monitor
+ * against QueryDisplayConfig. Returns false when the saved output is not
+ * present/active or cannot be matched; never falls back to another output.
+ */
+bool
+comp_window_mswin_resolve_selected_adapter_luid(xrt_luid_t *out_luid,
+                                                wchar_t *out_device_name,
+                                                size_t out_device_cap);
+
 extern const struct comp_target_factory comp_target_factory_mswin;
 #endif // XRT_OS_WINDOWS
 

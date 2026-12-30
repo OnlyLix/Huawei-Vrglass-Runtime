@@ -65,6 +65,17 @@ struct comp_vulkan_arguments
 	//! Vulkan physical device UUID to select when @ref lookup_with_uuid is true.
 	xrt_uuid_t selected_gpu_uuid;
 
+	//! When true, select the physical device whose Windows LUID matches @ref selected_gpu_luid.
+	bool lookup_with_luid;
+
+	//! DXGI adapter LUID to select when @ref lookup_with_luid is true.
+	xrt_luid_t selected_gpu_luid;
+
+	//! PCI vendor/device of the selected display adapter (0 if unknown), used only when
+	//! Windows reports a different LUID for the Vulkan physical device (seen on AMD iGPU).
+	uint32_t selected_gpu_vendor_id;
+	uint32_t selected_gpu_device_id;
+
 	//! Vulkan physical device index for clients to use, -1 for auto.
 	int client_gpu_index;
 };

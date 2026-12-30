@@ -1203,6 +1203,10 @@ namespace HWvrglassSetup
                 "    相关商标与接口权利归其所有者，如有侵权请联系作者删除。\r\n" +
                 "  · 作者：OnlyLix\r\n" +
                 "  · GitHub：" + GitHubUrl + "\r\n\r\n" +
+                "【验证说明】\r\n" +
+                "  · 本版为 V1.1.4-beta 测试版：已测 NVIDIA GTX 1650 独显 + AMD 核显环境；\r\n" +
+                "    因本机没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，\r\n" +
+                "    其它类型独显未验证，不宣称适配所有独立显卡。\r\n\r\n" +
                 "【安装内容】\r\n" +
                 "  · 运行时本体（monado-service / openxr_monado / posehost）及控制中心、overlay、切换器等工具\r\n" +
                 "  · 桌面和开始菜单的「VRGlass 助手」快捷方式\r\n\r\n" +

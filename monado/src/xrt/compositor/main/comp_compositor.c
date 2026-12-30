@@ -1051,6 +1051,41 @@ compositor_init_vulkan(struct comp_compositor *c)
 	 * Create the device.
 	 */
 
+	bool lookup_with_luid = false;
+	xrt_luid_t selected_gpu_luid = {0};
+	uint32_t selected_gpu_vendor_id = 0;
+	uint32_t selected_gpu_device_id = 0;
+#ifdef XRT_OS_WINDOWS
+	const char *selected_output_env = getenv("XRT_COMPOSITOR_MONITOR");
+	if (selected_output_env != NULL && strncmp(selected_output_env, "HWRX_OUTPUT|1|", 14) == 0) {
+		wchar_t resolved_device[64] = {0};
+		if (!comp_window_mswin_resolve_selected_adapter_luid(&selected_gpu_luid, resolved_device,
+		                                                     ARRAY_SIZE(resolved_device))) {
+			COMP_ERROR(c,
+			           "display output validation failed: saved output is not present or active in "
+			           "QueryDisplayConfig (%s); refusing to start on another GPU/display",
+			           selected_output_env);
+			return false;
+		}
+		const char *pci = strstr(selected_output_env, "PCI/VEN_");
+		if (pci != NULL) {
+			unsigned int ven = 0, dev = 0;
+			if (sscanf(pci, "PCI/VEN_%4X&DEV_%4X", &ven, &dev) == 2) {
+				selected_gpu_vendor_id = (uint32_t)ven;
+				selected_gpu_device_id = (uint32_t)dev;
+			}
+		}
+		LUID win_luid = {0};
+		memcpy(&win_luid, &selected_gpu_luid, sizeof(win_luid));
+		COMP_INFO(c,
+		          "display output resolved: view=%ls source adapter LUID=0x%08lX:%08lX "
+		          "PCI=0x%04X:0x%04X; will select the matching Vulkan physical device",
+		          resolved_device, (unsigned long)win_luid.HighPart, (unsigned long)win_luid.LowPart,
+		          selected_gpu_vendor_id, selected_gpu_device_id);
+		lookup_with_luid = true;
+	}
+#endif
+
 	struct comp_vulkan_arguments vk_args = {
 	    .get_instance_proc_address = vkGetInstanceProcAddr,
 	    .required_instance_version = required_instance_version,
@@ -1061,6 +1096,10 @@ compositor_init_vulkan(struct comp_compositor *c)
 	    .log_level = c->settings.log_level,
 	    .only_compute_queue = c->settings.use_compute,
 	    .selected_gpu_index = c->settings.selected_gpu_index,
+	    .lookup_with_luid = lookup_with_luid,
+	    .selected_gpu_luid = selected_gpu_luid,
+	    .selected_gpu_vendor_id = selected_gpu_vendor_id,
+	    .selected_gpu_device_id = selected_gpu_device_id,
 	    .client_gpu_index = c->settings.client_gpu_index,
 	    .timeline_semaphore = true, // Flag is optional, not a hard requirement.
 	};

@@ -107,7 +107,11 @@ do_output(const char *buf)
 			diag_enabled = (v != NULL && v[0] == '1') ? 1 : 0;
 		}
 		if (diag_enabled) {
-			FILE *f = fopen("D:\\huawei\\monado\\oxr_err.log", "a");
+			const char *diag_path = getenv("HWRX_OXR_DIAG_FILE");
+			if (diag_path == NULL || diag_path[0] == '\0') {
+				diag_path = "D:\\huawei\\monado\\oxr_err.log";
+			}
+			FILE *f = fopen(diag_path, "a");
 			if (f != NULL) {
 				fputs(buf, f);
 				fclose(f);

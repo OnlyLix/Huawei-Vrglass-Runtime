@@ -40,6 +40,14 @@ snprint_luid(char *str, size_t size, const xrt_luid_t *luid)
 }
 
 static void
+snprint_luid_hex(char *str, size_t size, const xrt_luid_t *luid)
+{
+	unsigned long long value = 0;
+	memcpy(&value, luid->data, sizeof(value));
+	snprintf(str, size, "0x%016llX", value);
+}
+
+static void
 snprint_uuid(char *str, size_t size, const xrt_uuid_t *uuid)
 {
 	for (size_t i = 0, offset = 0; i < ARRAY_SIZE(uuid->data) && offset < size; i++, offset += 3) {
@@ -104,7 +112,7 @@ get_device_uuid(struct vk_bundle *vk, int gpu_index, xrt_uuid_t *uuid)
 static VkResult
 resolve_selected_gpu_index(struct vk_bundle *vk, const struct comp_vulkan_arguments *vk_args, int *out_index)
 {
-	if (!vk_args->lookup_with_uuid) {
+	if (!vk_args->lookup_with_uuid && !vk_args->lookup_with_luid) {
 		*out_index = vk_args->selected_gpu_index;
 		return VK_SUCCESS;
 	}
@@ -123,6 +131,92 @@ resolve_selected_gpu_index(struct vk_bundle *vk, const struct comp_vulkan_argume
 	}
 	if (gpu_count == 0) {
 		VK_ERROR(vk, "vk_enumerate_physical_devices: Returned zero physical devices!");
+		free(phys);
+		return VK_ERROR_DEVICE_LOST;
+	}
+
+	if (vk_args->lookup_with_luid) {
+		char wanted[32] = {0};
+		snprint_luid_hex(wanted, ARRAY_SIZE(wanted), &vk_args->selected_gpu_luid);
+		VK_INFO(vk, "Selecting Vulkan physical device by display adapter LUID %s (%u candidate%s)",
+		        wanted, gpu_count, gpu_count == 1 ? "" : "s");
+		for (uint32_t i = 0; i < gpu_count; i++) {
+			VkPhysicalDeviceIDProperties pdidp = {
+			    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+			};
+			VkPhysicalDeviceProperties2 pdp2 = {
+			    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+			    .pNext = &pdidp,
+			};
+			vk->vkGetPhysicalDeviceProperties2(phys[i], &pdp2);
+			char candidate[32] = {0};
+			if (pdidp.deviceLUIDValid == VK_TRUE) {
+				xrt_luid_t luid = {0};
+				memcpy(luid.data, pdidp.deviceLUID, ARRAY_SIZE(luid.data));
+				snprint_luid_hex(candidate, ARRAY_SIZE(candidate), &luid);
+			} else {
+				snprintf(candidate, ARRAY_SIZE(candidate), "invalid");
+			}
+			VK_INFO(vk,
+			        "  candidate %u: name=\"%s\" vendor=0x%04X device=0x%04X type=%d luid=%s",
+			        i, pdp2.properties.deviceName, pdp2.properties.vendorID,
+			        pdp2.properties.deviceID, (int)pdp2.properties.deviceType, candidate);
+			if (pdidp.deviceLUIDValid == VK_TRUE &&
+			    memcmp(pdidp.deviceLUID, vk_args->selected_gpu_luid.data, XRT_LUID_SIZE) == 0) {
+				VK_INFO(vk, "Matched Vulkan device %u by LUID %s", i, wanted);
+				*out_index = (int)i;
+				free(phys);
+				return VK_SUCCESS;
+			}
+		}
+		/*
+		 * Windows 上部分 AMD 核显/虚拟显示适配器组合里，Vulkan deviceLUID 与
+		 * QueryDisplayConfig 返回的显示源适配器 LUID 不一致（同一块 GPU 的
+		 * 不同 DXGI 适配器实例），但所选输出对应的 VK_DRIVER_FILES 通常只
+		 * 暴露这一块 GPU。仅当 PCI vendor/device 唯一匹配所选显示适配器时
+		 * 才接受该设备，并明确记录；多候选或 PCI 不唯一时仍拒绝启动。
+		 */
+		if (vk_args->selected_gpu_vendor_id != 0 && vk_args->selected_gpu_device_id != 0) {
+			uint32_t match_count = 0;
+			uint32_t match_index = 0;
+			char match_name[256] = {0};
+			for (uint32_t i = 0; i < gpu_count; i++) {
+				VkPhysicalDeviceProperties props = {0};
+				vk->vkGetPhysicalDeviceProperties(phys[i], &props);
+				if (props.vendorID == vk_args->selected_gpu_vendor_id &&
+				    props.deviceID == vk_args->selected_gpu_device_id) {
+					match_count++;
+					match_index = i;
+					snprintf(match_name, ARRAY_SIZE(match_name), "%s", props.deviceName);
+				}
+			}
+			if (match_count == 1) {
+				VK_INFO(vk,
+				        "WARNING: no LUID match for selected display adapter LUID %s; accepting "
+				        "the single Vulkan device %u (name=\"%s\" vendor=0x%04X device=0x%04X) "
+				        "whose PCI vendor/device matches the selected output",
+				        wanted, match_index, match_name, vk_args->selected_gpu_vendor_id,
+				        vk_args->selected_gpu_device_id);
+				*out_index = (int)match_index;
+				free(phys);
+				return VK_SUCCESS;
+			}
+			VK_ERROR(vk,
+			         "No Vulkan physical device matches selected display adapter LUID %s and "
+			         "%u Vulkan device(s) match its PCI vendor/device 0x%04X:0x%04X (refusing to "
+			         "guess; check the selected output's GPU ICD and whether the runtime is running "
+			         "elevated, where Vulkan loader ignores VK_DRIVER_FILES/VK_ICD_FILENAMES)",
+			         wanted, match_count, vk_args->selected_gpu_vendor_id,
+			         vk_args->selected_gpu_device_id);
+			free(phys);
+			return VK_ERROR_DEVICE_LOST;
+		}
+		VK_ERROR(vk,
+		         "No Vulkan physical device matches selected display adapter LUID %s "
+		         "(refusing to fall back to another GPU; check the selected output's GPU ICD "
+		         "and whether the runtime is running elevated, where Vulkan loader ignores "
+		         "VK_DRIVER_FILES/VK_ICD_FILENAMES)",
+		         wanted);
 		free(phys);
 		return VK_ERROR_DEVICE_LOST;
 	}
@@ -197,7 +291,14 @@ fill_in_results(struct vk_bundle *vk, const struct comp_vulkan_arguments *vk_arg
 			char uuid_str[UUID_STR_SIZE] = {0};
 			snprint_uuid(uuid_str, ARRAY_SIZE(uuid_str), &vk_res->selected_gpu_deviceUUID);
 
-			VK_DEBUG(vk, "Selected %d with uuid: %s", vk_res->selected_gpu_index, uuid_str);
+			VK_INFO(vk, "Selected Vulkan physical device %d with uuid: %s",
+			        vk_res->selected_gpu_index, uuid_str);
+			{
+				VkPhysicalDeviceProperties props = {0};
+				vk->vkGetPhysicalDeviceProperties(vk->physical_device, &props);
+				VK_INFO(vk, "Selected Vulkan device: name=\"%s\" vendor=0x%04X device=0x%04X",
+				        props.deviceName, props.vendorID, props.deviceID);
+			}
 		} else {
 			VK_ERROR(vk, "Failed to get device %d uuid", vk_res->selected_gpu_index);
 		}

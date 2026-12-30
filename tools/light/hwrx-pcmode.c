@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include "../3dof/hwrx_hmd_hid_fix.h"
 
 static char g_log[1024];
 
@@ -131,6 +132,8 @@ int main(int argc, char **argv)
 		flush_log();
 		return 4;
 	}
+	int hidfix = hwrx_hmd_patch_createfilea(h);
+	if (!quiet) say("[pcmode] hid selector patch=%d", hidfix);
 
 	/* MSVC x64 mangling of "void __cdecl setPCMode(void)". */
 	typedef void (__cdecl *SETPCMODE)(void);
@@ -146,6 +149,7 @@ int main(int argc, char **argv)
 	fn();
 	DWORD dt = GetTickCount() - t0;
 	say("[pcmode] setPCMode() returned after %lu ms", (unsigned long)dt);
+	if (!quiet) say("[pcmode] hid collections skipped=%d", g_hwrx_hmd_hid_skipped);
 
 	/* The call only flips the panel out of direct mode; give the display stack a
 	 * moment so callers that read the monitor list right after see it. */

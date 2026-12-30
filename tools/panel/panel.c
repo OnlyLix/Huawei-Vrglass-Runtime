@@ -1604,12 +1604,15 @@ struct display_output_choice
 {
 	char token[OUTPUT_TOKEN_MAX];
 	char adapter_key[200];
+	char adapter_luid[32];
 	wchar_t label[300];
 	int score;
 	int tag; /* 0=无标注, 1=可能, 2=最可能 */
 	bool active;
 	bool primary;
 	bool huawei;
+	bool hmd;
+	bool virtual_mode;
 };
 
 static struct display_output_choice g_out_choices[MAX_OUTPUT_CHOICES];
@@ -1722,15 +1725,263 @@ output_is_huawei_monitor(const wchar_t *monitor_id, const wchar_t *monitor_str, 
 }
 
 static void
-refresh_display_outputs(bool force)
+panel_normalize_pnp(const wchar_t *src, wchar_t *dst, int cap)
 {
-	ULONGLONG now = GetTickCount64();
-	if (!force && g_out_choice_tick != 0 && now - g_out_choice_tick < 1500) {
+	if (cap <= 0) {
 		return;
 	}
-	g_out_choice_tick = now;
-	g_out_choice_n = 0;
+	dst[0] = 0;
+	if (src == NULL) {
+		return;
+	}
+	while (*src == L'\\' || *src == L'?' || *src == L'/') {
+		src++;
+	}
+	int o = 0;
+	for (; *src != 0 && o + 1 < cap; src++) {
+		wchar_t c = *src;
+		if (c == L'#' || c == L'/') {
+			c = L'\\';
+		}
+		if (c >= L'A' && c <= L'Z') {
+			c = (wchar_t)(c - L'A' + L'a');
+		}
+		dst[o++] = c;
+	}
+	dst[o] = 0;
+}
 
+static void
+panel_monitor_hwid(const wchar_t *path, wchar_t *out, int cap)
+{
+	if (cap <= 0) {
+		return;
+	}
+	out[0] = 0;
+	if (path == NULL) {
+		return;
+	}
+	wchar_t norm[512] = {0};
+	panel_normalize_pnp(path, norm, 512);
+	const wchar_t *p = norm;
+	if (_wcsnicmp(p, L"monitor\\", 8) == 0) {
+		p += 8;
+	} else if (_wcsnicmp(p, L"display\\", 8) == 0) {
+		p += 8;
+	}
+	const wchar_t *e = wcschr(p, L'\\');
+	int len = e != NULL ? (int)(e - p) : (int)wcslen(p);
+	if (len >= cap) {
+		len = cap - 1;
+	}
+	wcsncpy_s(out, (size_t)cap, p, (size_t)len);
+}
+
+static bool
+panel_find_enum_adapter_for_view(const wchar_t *view, DISPLAY_DEVICEW *out_dd)
+{
+	DISPLAY_DEVICEW dd;
+	memset(&dd, 0, sizeof(dd));
+	dd.cb = sizeof(dd);
+	for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++) {
+		if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0) {
+			continue;
+		}
+		if (view != NULL && view[0] != 0 && _wcsicmp(dd.DeviceName, view) == 0) {
+			*out_dd = dd;
+			return true;
+		}
+	}
+	/* 设备名变化时按 QDC 适配器 PnP 路径匹配 EnumDisplayDevices 的 DeviceID。 */
+	if (view != NULL && view[0] != 0) {
+		wchar_t vnorm[512] = {0};
+		panel_normalize_pnp(view, vnorm, 512);
+		for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++) {
+			if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0) {
+				continue;
+			}
+			wchar_t dnorm[512] = {0};
+			panel_normalize_pnp(dd.DeviceID, dnorm, 512);
+			if (dnorm[0] != 0 && (wcsstr(vnorm, dnorm) != NULL || wcsstr(dnorm, vnorm) != NULL)) {
+				*out_dd = dd;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static void
+panel_format_luid(const LUID *luid, char *out, int cap)
+{
+	if (cap > 0) {
+		snprintf(out, (size_t)cap, "%08X:%08X", (unsigned)luid->HighPart, (unsigned)luid->LowPart);
+	}
+}
+
+/*
+ * QueryDisplayConfig 活动路径枚举（含 HMD / 虚拟模式），比 EnumDisplayDevices
+ * 多了源适配器 LUID、目标显示器 PnP 路径与 HMD 标记，用于保存稳定身份和启动校验。
+ */
+static bool
+refresh_display_outputs_qdc(void)
+{
+	const UINT32 flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE | QDC_INCLUDE_HMD;
+	UINT32 path_count = 0;
+	UINT32 mode_count = 0;
+	LONG qr = GetDisplayConfigBufferSizes(flags, &path_count, &mode_count);
+	if (qr != ERROR_SUCCESS || path_count == 0 || path_count > 256) {
+		return false;
+	}
+	DISPLAYCONFIG_PATH_INFO *paths = (DISPLAYCONFIG_PATH_INFO *)calloc(path_count, sizeof(*paths));
+	DISPLAYCONFIG_MODE_INFO *modes = (DISPLAYCONFIG_MODE_INFO *)calloc(mode_count ? mode_count : 1, sizeof(*modes));
+	if (paths == NULL || modes == NULL) {
+		free(paths);
+		free(modes);
+		return false;
+	}
+	qr = QueryDisplayConfig(flags, &path_count, paths, &mode_count, modes, NULL);
+	if (qr != ERROR_SUCCESS) {
+		free(paths);
+		free(modes);
+		return false;
+	}
+
+	for (UINT32 i = 0; i < path_count && g_out_choice_n < MAX_OUTPUT_CHOICES; i++) {
+		const DISPLAYCONFIG_PATH_INFO *p = &paths[i];
+		if (p->sourceInfo.id == 0xffffffffu || p->targetInfo.id == 0xffffffffu) {
+			continue;
+		}
+		DISPLAYCONFIG_SOURCE_DEVICE_NAME src;
+		memset(&src, 0, sizeof(src));
+		src.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+		src.header.size = sizeof(src);
+		src.header.adapterId = p->sourceInfo.adapterId;
+		src.header.id = p->sourceInfo.id;
+		if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || src.viewGdiDeviceName[0] == 0) {
+			continue;
+		}
+		DISPLAYCONFIG_TARGET_DEVICE_NAME tgt;
+		memset(&tgt, 0, sizeof(tgt));
+		tgt.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+		tgt.header.size = sizeof(tgt);
+		tgt.header.adapterId = p->targetInfo.adapterId;
+		tgt.header.id = p->targetInfo.id;
+		if (DisplayConfigGetDeviceInfo(&tgt.header) != ERROR_SUCCESS) {
+			continue;
+		}
+
+		DISPLAY_DEVICEW dd;
+		memset(&dd, 0, sizeof(dd));
+		dd.cb = sizeof(dd);
+		bool have_adapter = panel_find_enum_adapter_for_view(src.viewGdiDeviceName, &dd);
+		if (!have_adapter) {
+			continue;
+		}
+		/* 从 QDC 目标路径取硬件 ID（如 HWV0003 / IVO061F），用于匹配枚举子显示器。 */
+		wchar_t hwid[128] = {0};
+		panel_monitor_hwid(tgt.monitorDevicePath, hwid, 128);
+		DISPLAY_DEVICEW mon;
+		memset(&mon, 0, sizeof(mon));
+		mon.cb = sizeof(mon);
+		bool have_mon = false;
+		wchar_t mon_model[128] = L"";
+		for (DWORD j = 0; EnumDisplayDevicesW(dd.DeviceName, j, &mon, 0); j++) {
+			wchar_t mhw[128] = {0};
+			panel_monitor_hwid(mon.DeviceID, mhw, 128);
+			if (hwid[0] != 0 && _wcsicmp(mhw, hwid) == 0) {
+				have_mon = true;
+				break;
+			}
+		}
+		wchar_t monitor_token_w[256] = {0};
+		if (have_mon) {
+			wcsncpy_s(monitor_token_w, _countof(monitor_token_w), mon.DeviceID, _TRUNCATE);
+			output_monitor_model(mon.DeviceID, mon.DeviceString, mon_model, 128);
+		} else {
+			/* HMD 直连/虚拟模式可能没有 MONITOR 子节点，直接用目标路径硬件 ID。 */
+			swprintf_s(monitor_token_w, _countof(monitor_token_w), L"MONITOR\\%ls\\QDC", hwid);
+			swprintf_s(mon_model, _countof(mon_model), L"%ls", hwid);
+		}
+		if (monitor_token_w[0] == 0) {
+			continue;
+		}
+
+		DWORD cur_w = 0, cur_h = 0;
+		DEVMODEW cur_dm;
+		memset(&cur_dm, 0, sizeof(cur_dm));
+		cur_dm.dmSize = sizeof(cur_dm);
+		DEVMODEW reg_dm;
+		memset(&reg_dm, 0, sizeof(reg_dm));
+		reg_dm.dmSize = sizeof(reg_dm);
+		bool mode_ok = EnumDisplaySettingsW(src.viewGdiDeviceName, ENUM_CURRENT_SETTINGS, &cur_dm) != 0 ||
+		               EnumDisplaySettingsW(src.viewGdiDeviceName, ENUM_REGISTRY_SETTINGS, &reg_dm) != 0;
+		if (mode_ok) {
+			cur_w = cur_dm.dmSize != 0 ? cur_dm.dmPelsWidth : reg_dm.dmPelsWidth;
+			cur_h = cur_dm.dmSize != 0 ? cur_dm.dmPelsHeight : reg_dm.dmPelsHeight;
+		}
+
+		char adapter_utf8[200] = "";
+		char monitor_utf8[200] = "";
+		char device_utf8[80] = "";
+		output_token_field(dd.DeviceID, adapter_utf8, (int)sizeof(adapter_utf8));
+		output_token_field(monitor_token_w, monitor_utf8, (int)sizeof(monitor_utf8));
+		output_token_field(src.viewGdiDeviceName, device_utf8, (int)sizeof(device_utf8));
+		if (adapter_utf8[0] == 0 || monitor_utf8[0] == 0 || device_utf8[0] == 0) {
+			continue;
+		}
+		char token[OUTPUT_TOKEN_MAX];
+		snprintf(token, sizeof(token), "HWRX_OUTPUT|1|%s|%s|%s", adapter_utf8, monitor_utf8, device_utf8);
+		bool dup = false;
+		for (int k = 0; k < g_out_choice_n; k++) {
+			if (strcmp(g_out_choices[k].token, token) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup) {
+			continue;
+		}
+
+		struct display_output_choice *c = &g_out_choices[g_out_choice_n];
+		memset(c, 0, sizeof(*c));
+		snprintf(c->token, sizeof(c->token), "%s", token);
+		snprintf(c->adapter_key, sizeof(c->adapter_key), "%s", adapter_utf8);
+		panel_format_luid(&p->sourceInfo.adapterId, c->adapter_luid, (int)sizeof(c->adapter_luid));
+		bool primary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
+		bool active = (p->flags & DISPLAYCONFIG_PATH_ACTIVE) != 0;
+		c->active = active;
+		c->primary = primary;
+		c->hmd = (p->targetInfo.statusFlags & DISPLAYCONFIG_TARGET_IS_HMD) != 0;
+		c->virtual_mode = (p->flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) != 0;
+		const wchar_t *friendly = tgt.monitorFriendlyDeviceName[0] != 0 ? tgt.monitorFriendlyDeviceName
+		                                                               : (have_mon ? mon.DeviceString : hwid);
+		c->huawei = output_is_huawei_monitor(have_mon ? mon.DeviceID : tgt.monitorDevicePath, friendly,
+		                                     cur_w, cur_h);
+		swprintf_s(c->label, _countof(c->label), L"%ls → %ls  %ls%ls%ls%ls%ls", dd.DeviceString,
+		           mon_model[0] ? mon_model : friendly, src.viewGdiDeviceName,
+		           primary ? L"（主显示器）" : L"", active ? L"" : L"（未激活）",
+		           c->hmd ? L"（HMD）" : L"", c->virtual_mode && c->hmd ? L"（虚拟模式）" : L"");
+		if (c->huawei) {
+			c->score = active ? 100 : 90;
+		} else if (active && !primary) {
+			c->score = 40;
+		} else if (active) {
+			c->score = 20;
+		} else {
+			c->score = 5;
+		}
+		g_out_choice_n++;
+	}
+
+	free(paths);
+	free(modes);
+	return g_out_choice_n > 0;
+}
+
+static void
+refresh_display_outputs_legacy(void)
+{
 	DISPLAY_DEVICEW dd;
 	memset(&dd, 0, sizeof(dd));
 	dd.cb = sizeof(dd);
@@ -1859,6 +2110,70 @@ refresh_display_outputs(bool force)
 	}
 }
 
+static void
+refresh_display_outputs(bool force)
+{
+	ULONGLONG now = GetTickCount64();
+	if (!force && g_out_choice_tick != 0 && now - g_out_choice_tick < 1500) {
+		return;
+	}
+	g_out_choice_tick = now;
+	g_out_choice_n = 0;
+	if (refresh_display_outputs_qdc()) {
+		/* 与旧枚举保持一致的排序/标注逻辑。 */
+	} else {
+		refresh_display_outputs_legacy();
+	}
+
+	bool have_huawei = false;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		if (g_out_choices[i].huawei) {
+			have_huawei = true;
+			break;
+		}
+	}
+	if (have_huawei) {
+		for (int i = 0; i < g_out_choice_n; i++) {
+			if (g_out_choices[i].huawei) {
+				continue;
+			}
+			for (int j = 0; j < g_out_choice_n; j++) {
+				if (g_out_choices[j].huawei &&
+				    strcmp(g_out_choices[i].adapter_key, g_out_choices[j].adapter_key) == 0) {
+					if (g_out_choices[i].score < 60) {
+						g_out_choices[i].score = 60;
+					}
+					break;
+				}
+			}
+		}
+	}
+	/* 最可能的排在前面；同分保持枚举顺序，避免每次刷新乱跳。 */
+	for (int i = 1; i < g_out_choice_n; i++) {
+		struct display_output_choice key = g_out_choices[i];
+		int j = i - 1;
+		while (j >= 0 && (g_out_choices[j].score < key.score ||
+		                  (g_out_choices[j].score == key.score && !g_out_choices[j].active && key.active))) {
+			g_out_choices[j + 1] = g_out_choices[j];
+			j--;
+		}
+		g_out_choices[j + 1] = key;
+	}
+	int possible_left = 2;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		struct display_output_choice *c = &g_out_choices[i];
+		c->tag = 0;
+		if (c->score >= 100) {
+			c->tag = 2;
+		} else if (c->score >= 60) {
+			c->tag = 1;
+		} else if (c->score >= 40 && possible_left > 0) {
+			c->tag = 1;
+			possible_left--;
+		}
+	}
+}
+
 static const wchar_t *
 display_output_status_text(enum display_output_status st)
 {
@@ -1884,6 +2199,69 @@ display_output_current(char *out, int cap)
 	val_unquote(idx, out, cap);
 }
 
+/* 比较两个显示输出标识是否指向同一块屏。token 的末段 `//./DISPLAYn` 是
+ * Windows 临时 GDI 设备名，系统重启/重插后可能改号（如 DISPLAY42 → DISPLAY4）；
+ * 前两段 adapter PCI 路径和 MONITOR PnP 路径才是稳定身份。设备名只作为完整
+ * 标识的一部分保留，真正判定时忽略它，否则重启后会误报“已保存的显示输出
+ * 当前不可用”。 */
+static bool
+display_output_tokens_same_target(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL) {
+		return false;
+	}
+	if (strcmp(a, b) == 0) {
+		return true;
+	}
+	static const char prefix[] = "HWRX_OUTPUT|1|";
+	const size_t plen = sizeof(prefix) - 1;
+	if (strncmp(a, prefix, plen) != 0 || strncmp(b, prefix, plen) != 0) {
+		return false;
+	}
+	const char *a1 = strchr(a + plen, '|');
+	const char *b1 = strchr(b + plen, '|');
+	if (a1 == NULL || b1 == NULL) {
+		return false;
+	}
+	const char *a2 = strchr(a1 + 1, '|');
+	const char *b2 = strchr(b1 + 1, '|');
+	if (a2 == NULL || b2 == NULL) {
+		return false;
+	}
+	size_t alen = (size_t)(a1 - (a + plen));
+	size_t blen = (size_t)(b1 - (b + plen));
+	size_t mlen = (size_t)(a2 - (a1 + 1));
+	size_t nlen = (size_t)(b2 - (b1 + 1));
+	if (alen == 0 || mlen == 0 || alen != blen || mlen != nlen) {
+		return false;
+	}
+	return _strnicmp(a + plen, b + plen, alen) == 0 &&
+	       _strnicmp(a1 + 1, b1 + 1, mlen) == 0;
+}
+
+/* 在当前枚举结果中查找保存的显示输出：先精确比较；未命中时再按稳定身份
+ * （适配器 + 显示器 PnP）唯一匹配。若存在多个同稳定身份的候选（例如两块
+ * 同型号屏且都没拿到实例号），不猜测，返回 -1 让用户重新选择。 */
+static int
+display_output_find_choice(const char *saved)
+{
+	if (saved == NULL || saved[0] == '\0') {
+		return -1;
+	}
+	int fuzzy = -1;
+	int fuzzy_count = 0;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		if (strcmp(g_out_choices[i].token, saved) == 0) {
+			return i;
+		}
+		if (display_output_tokens_same_target(saved, g_out_choices[i].token)) {
+			fuzzy = i;
+			fuzzy_count++;
+		}
+	}
+	return fuzzy_count == 1 ? fuzzy : -1;
+}
+
 /* 运行前提检查：空 / 未保存 / 已保存但当前不在可选列表中。 */
 static enum display_output_status
 display_output_status(bool force_refresh)
@@ -1898,10 +2276,8 @@ display_output_status(bool force_refresh)
 		return DISPLAY_OUTPUT_UNSAVED;
 	}
 	refresh_display_outputs(force_refresh);
-	for (int i = 0; i < g_out_choice_n; i++) {
-		if (strcmp(g_out_choices[i].token, cur) == 0) {
-			return DISPLAY_OUTPUT_OK;
-		}
+	if (display_output_find_choice(cur) >= 0) {
+		return DISPLAY_OUTPUT_OK;
 	}
 	return DISPLAY_OUTPUT_MISSING;
 }
@@ -1923,6 +2299,44 @@ struct device_info
 
 static struct device_info g_dev;
 static char g_profile_note[128];
+
+/* 把旧配置里过期的 GDI 设备名刷新为当前枚举到的规范 token，并同步写回当前
+ * 眼镜档案。只在适配器 + 显示器 PnP 稳定身份唯一命中时执行。 */
+static bool
+display_output_migrate_saved_token(void)
+{
+	int idx = display_output_setting_index();
+	if (idx < 0 || g_val[idx][0] == '\0' || is_null(g_val[idx])) {
+		return false;
+	}
+	char cur[512];
+	val_unquote(idx, cur, (int)sizeof(cur));
+	if (cur[0] == '\0') {
+		return false;
+	}
+	refresh_display_outputs(true);
+	int found = display_output_find_choice(cur);
+	if (found < 0) {
+		return false;
+	}
+	const char *canonical = g_out_choices[found].token;
+	if (strcmp(canonical, cur) == 0) {
+		return false; /* 已经是当前设备名，无需刷写 */
+	}
+	char quoted[OUTPUT_TOKEN_MAX + 4];
+	snprintf(quoted, sizeof(quoted), "\"%s\"", canonical);
+	snprintf(g_val[idx], sizeof(g_val[idx]), "%s", quoted);
+	snprintf(g_orig[idx], sizeof(g_orig[idx]), "%s", quoted);
+	bool ok = config_save();
+	if (ok && g_dev.present && g_dev.serial[0] != '\0') {
+		char dir[256];
+		snprintf(dir, sizeof(dir), "%s\\%s", PROFILE_ROOT, g_dev.serial);
+		char dst[320];
+		snprintf(dst, sizeof(dst), "%s\\hwrx.config.json", dir);
+		CopyFileA(CONFIG_PATH, dst, FALSE);
+	}
+	return ok;
+}
 
 static void
 probe_devices(void)
@@ -2212,6 +2626,13 @@ static volatile LONG g_close_open_assistant = 0;
  * alive: stop/fix anything that would hand the glasses or the OpenXR loader
  * to another runtime, and restart monado-service if it dies on its own. */
 static volatile LONG g_keep_runtime = 1;
+/* 管理员权限启动保护：提升权限后 Windows 的 Vulkan loader 会忽略
+ * VK_DRIVER_FILES/VK_ICD_FILENAMES，只读系统注册的驱动；本机系统项为空，
+ * 于是运行时枚举不到显卡并反复重启。控制中心检测到自身被提权时只提醒，
+ * 不自动或手动拉起运行时，也不进入看护重试。 */
+static int g_elevated = 0;
+#define HWRX_ELEVATED_STATUS L"当前为管理员权限：请关闭本窗口，改用普通权限重新打开控制中心"
+#define HWRX_ELEVATED_DETAIL L"当前以管理员权限运行控制中心。\n\nVulkan 加载器在管理员权限下会忽略显卡驱动配置，运行时将无法枚举到显卡并反复重启。\n\n请关闭本窗口，然后以普通权限重新打开控制中心。"
 static volatile LONG g_runtime_worker_busy = 0;
 static volatile LONG g_light_busy = 0;
 static volatile LONG g_conflict_busy = 0;
@@ -2223,6 +2644,21 @@ static ULONGLONG g_last_openxr_check = 0;
 static wchar_t g_phase_text[200];
 
 static void say(const wchar_t *msg);
+
+static int
+panel_process_is_elevated(void)
+{
+	HANDLE tok = NULL;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+	TOKEN_ELEVATION te;
+	DWORD got = 0;
+	int elevated = 0;
+	if (GetTokenInformation(tok, TokenElevation, &te, sizeof(te), &got) && te.TokenIsElevated) {
+		elevated = 1;
+	}
+	CloseHandle(tok);
+	return elevated;
+}
 
 static void
 set_phase_text(const wchar_t *text)
@@ -2740,6 +3176,12 @@ done:
 static void
 start_boot_flow(void)
 {
+	if (g_elevated) {
+		InterlockedExchange(&g_keep_runtime, 0);
+		set_phase_text(HWRX_ELEVATED_STATUS);
+		boot_log(L"boot blocked: elevated process; please reopen control centre without administrator privileges");
+		return;
+	}
 	enum display_output_status dst = display_output_status(false);
 	if (dst != DISPLAY_OUTPUT_OK) {
 		const wchar_t *m = display_output_status_text(dst);
@@ -2971,6 +3413,11 @@ static void
 panel_light(void)
 {
 	if (g_closing) return;
+	if (g_elevated) {
+		set_phase_text(HWRX_ELEVATED_STATUS);
+		say(HWRX_ELEVATED_STATUS);
+		return;
+	}
 	enum display_output_status dst = display_output_status(false);
 	if (dst != DISPLAY_OUTPUT_OK) {
 		const wchar_t *m = display_output_status_text(dst);
@@ -3147,6 +3594,10 @@ static DWORD WINAPI
 keeper_restart_worker(void *unused)
 {
 	(void)unused;
+	if (g_elevated || g_closing || g_abort_boot) {
+		InterlockedExchange(&g_runtime_worker_busy, 0);
+		return 0;
+	}
 	boot_log(L"keeper: runtime is down while control centre is open, restarting");
 	if (g_boot_mode) set_phase_text(L"正在启动运行时…");
 	if (!g_abort_boot && !g_closing) {
@@ -3183,6 +3634,7 @@ static void
 runtime_keeper_tick(void)
 {
 	if (!g_keep_runtime || g_closing || g_close_requested) return;
+	if (g_elevated) return;
 	if (g_light_busy || g_runtime_worker_busy) return;
 	ULONGLONG now = GetTickCount64();
 
@@ -3252,6 +3704,13 @@ static void
 kick_runtime_restart(const wchar_t *msg)
 {
 	if (g_closing) return;
+	if (g_elevated) {
+		InterlockedExchange(&g_keep_runtime, 0);
+		set_phase_text(HWRX_ELEVATED_STATUS);
+		say(HWRX_ELEVATED_STATUS);
+		boot_log(L"runtime start blocked: elevated process");
+		return;
+	}
 	enum display_output_status dst = display_output_status(false);
 	if (dst != DISPLAY_OUTPUT_OK) {
 		const wchar_t *m = display_output_status_text(dst);
@@ -6430,7 +6889,7 @@ paint(HWND hwnd)
 	/* status bar: last draw so the toast text is never buried under cards */
 	fill(SIDE_W, g_win_h - 34, g_win_w, g_win_h, D2D1::ColorF(0.075f, 0.082f, 0.100f, 0.98f));
 	text(st, SIDE_W + 16, g_win_h - 34, g_win_w - SIDE_W - 460, 34, g_f_small,
-	     g_status[0] != 0 ? C_TEXT : C_DIM);
+	     g_elevated ? C_WARN : (g_status[0] != 0 ? C_TEXT : C_DIM));
 	if (g_dirty) {
 		text(L"\x25CF  有未保存的修改", g_win_w - 420, g_win_h - 34, 220, 34, g_f_small, C_WARN);
 	}
@@ -6842,6 +7301,13 @@ apply_action(int act, int idx)
 			say(L"正在切到我们的运行时：先关掉官方助手，再启动运行时…");
 		} else {
 			say(L"正在启动我们的运行时…");
+		}
+		if (g_elevated) {
+			set_phase_text(HWRX_ELEVATED_STATUS);
+			say(HWRX_ELEVATED_STATUS);
+			g_page = P_DISPLAY;
+			g_scroll = 0;
+			break;
 		}
 		switch_mode();
 		break;
@@ -7423,10 +7889,57 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static int
+panel_cli_output_check(void)
+{
+	int argc = 0;
+	LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argv == NULL) {
+		return 7;
+	}
+	const wchar_t *tokenw = NULL;
+	bool list_only = false;
+	for (int i = 1; i < argc; i++) {
+		if (wcscmp(argv[i], L"--check-output") == 0 && i + 1 < argc) {
+			tokenw = argv[i + 1];
+			i++;
+		} else if (wcscmp(argv[i], L"--list-outputs") == 0) {
+			list_only = true;
+		}
+	}
+	refresh_display_outputs(true);
+	if (list_only) {
+		for (int i = 0; i < g_out_choice_n; i++) {
+			printf("CHOICE|%d|%s|%s|%d|%d\n", i, g_out_choices[i].adapter_luid,
+			       g_out_choices[i].token, g_out_choices[i].huawei ? 1 : 0, g_out_choices[i].active ? 1 : 0);
+		}
+		fflush(stdout);
+		LocalFree(argv);
+		return g_out_choice_n > 0 ? 0 : 7;
+	}
+	char token[OUTPUT_TOKEN_MAX * 2] = "";
+	if (tokenw != NULL) {
+		WideCharToMultiByte(CP_UTF8, 0, tokenw, -1, token, (int)sizeof(token), NULL, NULL);
+	}
+	int found = display_output_find_choice(token);
+	if (found >= 0) {
+		printf("OK|%s|%s\n", g_out_choices[found].adapter_luid, g_out_choices[found].token);
+	} else {
+		printf("MISSING|choices=%d|%s\n", g_out_choice_n, token);
+	}
+	fflush(stdout);
+	LocalFree(argv);
+	return found >= 0 ? 0 : 7;
+}
+
 int WINAPI
 wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
 	(void)prev;
+	if (cmd != NULL &&
+	    (wcsstr(cmd, L"--check-output") != NULL || wcsstr(cmd, L"--list-outputs") != NULL)) {
+		return panel_cli_output_check();
+	}
 	/* Be DPI aware before creating any window: on 125%/150%/200% Windows
 	 * display scaling, a DPI-unaware window is bitmap-stretched by DWM and all
 	 * text looks blurry.  Per-monitor v2 lets us render at native pixels. */
@@ -7445,6 +7958,12 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	resolve_layout();
+	g_elevated = panel_process_is_elevated();
+	if (g_elevated) {
+		InterlockedExchange(&g_keep_runtime, 0);
+		set_phase_text(HWRX_ELEVATED_STATUS);
+		boot_log(L"elevated process detected: runtime start and keeper disabled");
+	}
 	block_load();
 	create_resources();
 	ensure_desktop_section();
@@ -7466,6 +7985,9 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	calib_load();
 	probe_devices();
 	profile_apply_if_new();
+	if (display_output_migrate_saved_token()) {
+		boot_log(L"display output saved token refreshed to current device name");
+	}
 	follow_center_autoclear();
 	desktop_state_write();
 	runtime_refresh();
@@ -7529,6 +8051,10 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	ui_sync_metrics(hwnd);
 	ShowWindow(hwnd, show);
 
+	if (g_elevated) {
+		MessageBoxW(hwnd, HWRX_ELEVATED_DETAIL, L"请用普通权限启动控制中心", MB_OK | MB_ICONWARNING);
+	}
+
 	if (g_boot_mode) {
 		start_boot_flow();
 	}
@@ -7546,3 +8072,5 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	CoUninitialize();
 	return 0;
 }
+
+

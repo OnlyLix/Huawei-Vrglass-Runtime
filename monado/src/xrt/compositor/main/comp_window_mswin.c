@@ -425,6 +425,302 @@ mswin_find_display_device_for_choice(const wchar_t *adapter_id,
 }
 
 /*!
+ * 归一化 PnP 路径用于跨 API 比较：去掉 \\?\ 前缀，'#' 统一成 '\'，转小写。
+ */
+static void
+mswin_normalize_pnp_path(const wchar_t *src, wchar_t *dst, size_t cap)
+{
+	if (dst == NULL || cap == 0) {
+		return;
+	}
+	dst[0] = 0;
+	if (src == NULL) {
+		return;
+	}
+	while (*src == L'\\' || *src == L'?' || *src == L'/') {
+		src++;
+	}
+	size_t o = 0;
+	for (; *src != 0 && o + 1 < cap; src++) {
+		wchar_t c = *src;
+		if (c == L'#') {
+			c = L'\\';
+		} else if (c == L'/') {
+			c = L'\\';
+		}
+		if (c >= L'A' && c <= L'Z') {
+			c = (wchar_t)(c - L'A' + L'a');
+		}
+		dst[o++] = c;
+	}
+	dst[o] = 0;
+}
+
+/*!
+ * 从 MONITOR\HWV0003\{class}\0006 这种 PnP 标识里取出硬件 ID 段（HWV0003）。
+ */
+static void
+mswin_monitor_hwid(const wchar_t *monitor_id, wchar_t *out, size_t cap)
+{
+	if (out == NULL || cap == 0) {
+		return;
+	}
+	out[0] = 0;
+	if (monitor_id == NULL) {
+		return;
+	}
+	const wchar_t *p = monitor_id;
+	if (_wcsnicmp(p, L"MONITOR\\", 8) == 0) {
+		p += 8;
+	}
+	const wchar_t *e = wcschr(p, L'\\');
+	size_t len = e != NULL ? (size_t)(e - p) : wcslen(p);
+	if (len >= cap) {
+		len = cap - 1;
+	}
+	wcsncpy_s(out, cap, p, len);
+	/* 归一化后的 QDC 目标路径全为小写，这里也转小写再做包含匹配。 */
+	for (size_t i = 0; i < len; i++) {
+		if (out[i] >= L'A' && out[i] <= L'Z') {
+			out[i] = (wchar_t)(out[i] - L'A' + L'a');
+		}
+	}
+}
+
+/*!
+ * 查询当前活动路径（含 HMD / 虚拟模式输出），按保存的适配器 PnP、显示器 PnP
+ * 和 GDI 设备名匹配，并返回该路径的源适配器 LUID 与目标设备路径。
+ * 匹配失败时不回退到其他路径。
+ */
+static bool
+mswin_query_selected_output_path(const wchar_t *adapter_id,
+                                 const wchar_t *monitor_id,
+                                 const wchar_t *device_name,
+                                 LUID *out_luid,
+                                 wchar_t *out_view,
+                                 size_t view_cap,
+                                 wchar_t *out_monitor_path,
+                                 size_t monitor_path_cap,
+                                 wchar_t *out_adapter_path,
+                                 size_t adapter_path_cap)
+{
+	const UINT32 flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE | QDC_INCLUDE_HMD;
+	UINT32 path_count = 0;
+	UINT32 mode_count = 0;
+	LONG qr = GetDisplayConfigBufferSizes(flags, &path_count, &mode_count);
+	if (qr != ERROR_SUCCESS) {
+		return false;
+	}
+	if (path_count == 0 || path_count > 256) {
+		return false;
+	}
+	DISPLAYCONFIG_PATH_INFO *paths = calloc(path_count, sizeof(*paths));
+	DISPLAYCONFIG_MODE_INFO *modes = calloc(mode_count ? mode_count : 1, sizeof(*modes));
+	if (paths == NULL || modes == NULL) {
+		free(paths);
+		free(modes);
+		return false;
+	}
+	qr = QueryDisplayConfig(flags, &path_count, paths, &mode_count, modes, NULL);
+	if (qr != ERROR_SUCCESS) {
+		free(paths);
+		free(modes);
+		return false;
+	}
+
+	wchar_t adapter_norm[512] = {0};
+	wchar_t hwid[128] = {0};
+	mswin_normalize_pnp_path(adapter_id, adapter_norm, ARRAY_SIZE(adapter_norm));
+	mswin_monitor_hwid(monitor_id, hwid, ARRAY_SIZE(hwid));
+
+	bool found = false;
+	for (UINT32 i = 0; i < path_count; i++) {
+		DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {0};
+		src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+		src.header.size = sizeof(src);
+		src.header.adapterId = paths[i].sourceInfo.adapterId;
+		src.header.id = paths[i].sourceInfo.id;
+		if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS) {
+			continue;
+		}
+		DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = {0};
+		tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+		tgt.header.size = sizeof(tgt);
+		tgt.header.adapterId = paths[i].targetInfo.adapterId;
+		tgt.header.id = paths[i].targetInfo.id;
+		if (DisplayConfigGetDeviceInfo(&tgt.header) != ERROR_SUCCESS) {
+			continue;
+		}
+		DISPLAYCONFIG_ADAPTER_NAME adap = {0};
+		adap.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+		adap.header.size = sizeof(adap);
+		adap.header.adapterId = paths[i].sourceInfo.adapterId;
+		LONG ar = DisplayConfigGetDeviceInfo(&adap.header);
+
+		wchar_t qdc_adapter_norm[512] = {0};
+		wchar_t qdc_mon_norm[512] = {0};
+		if (ar == ERROR_SUCCESS) {
+			mswin_normalize_pnp_path(adap.adapterDevicePath, qdc_adapter_norm,
+			                         ARRAY_SIZE(qdc_adapter_norm));
+		}
+		mswin_normalize_pnp_path(tgt.monitorDevicePath, qdc_mon_norm, ARRAY_SIZE(qdc_mon_norm));
+
+		bool adapter_ok = false;
+		if (adapter_norm[0] != 0) {
+			if (qdc_adapter_norm[0] != 0 && wcsstr(qdc_adapter_norm, adapter_norm) != NULL) {
+				adapter_ok = true;
+			} else {
+				/* 有些系统 GET_ADAPTER_NAME 失败，退回用 GDI 设备名 + EnumDisplayDevices 校验。 */
+				DISPLAY_DEVICEW dd;
+				U_ZERO(&dd);
+				dd.cb = sizeof(dd);
+				wchar_t dev_norm[128] = {0};
+				mswin_normalize_pnp_path(device_name, dev_norm, ARRAY_SIZE(dev_norm));
+				for (DWORD k = 0; EnumDisplayDevicesW(NULL, k, &dd, 0); k++) {
+					wchar_t dd_norm[512] = {0};
+					wchar_t ddn[128] = {0};
+					mswin_normalize_pnp_path(dd.DeviceID, dd_norm, ARRAY_SIZE(dd_norm));
+					mswin_normalize_pnp_path(dd.DeviceName, ddn, ARRAY_SIZE(ddn));
+					if (wcsstr(adapter_norm, dd_norm) != NULL &&
+					    _wcsicmp(ddn, src.viewGdiDeviceName) == 0) {
+						adapter_ok = true;
+						break;
+					}
+				}
+				(void)dev_norm;
+			}
+		} else {
+			adapter_ok = true;
+		}
+		if (!adapter_ok) {
+			continue;
+		}
+
+		bool monitor_ok = false;
+		if (monitor_id[0] == 0) {
+			monitor_ok = true;
+		} else if (hwid[0] != 0 && wcsstr(qdc_mon_norm, hwid) != NULL) {
+			monitor_ok = true;
+		} else {
+			wchar_t friendly_norm[128] = {0};
+			mswin_normalize_pnp_path(tgt.monitorFriendlyDeviceName, friendly_norm, ARRAY_SIZE(friendly_norm));
+			wchar_t mon_norm[512] = {0};
+			mswin_normalize_pnp_path(monitor_id, mon_norm, ARRAY_SIZE(mon_norm));
+			if (friendly_norm[0] != 0 && (wcsstr(mon_norm, friendly_norm) != NULL ||
+			                              wcsstr(qdc_mon_norm, friendly_norm) != NULL)) {
+				monitor_ok = true;
+			}
+		}
+		if (!monitor_ok) {
+			continue;
+		}
+
+		bool device_ok = (device_name[0] == 0 || _wcsicmp(device_name, src.viewGdiDeviceName) == 0);
+		/* 设备名可能在重连后从 DISPLAY42 变成其他编号；如果适配器/显示器硬件 ID
+		 * 唯一匹配，允许接受新设备名。存在多个同型号显示器时设备名用于区分。 */
+		if (!device_ok) {
+			int same_hw = 0;
+			for (UINT32 j = 0; j < path_count; j++) {
+				if (j == i) {
+					continue;
+				}
+				DISPLAYCONFIG_SOURCE_DEVICE_NAME s2 = {0};
+				s2.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+				s2.header.size = sizeof(s2);
+				s2.header.adapterId = paths[j].sourceInfo.adapterId;
+				s2.header.id = paths[j].sourceInfo.id;
+				DISPLAYCONFIG_TARGET_DEVICE_NAME t2 = {0};
+				t2.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+				t2.header.size = sizeof(t2);
+				t2.header.adapterId = paths[j].targetInfo.adapterId;
+				t2.header.id = paths[j].targetInfo.id;
+				if (DisplayConfigGetDeviceInfo(&s2.header) == ERROR_SUCCESS &&
+				    DisplayConfigGetDeviceInfo(&t2.header) == ERROR_SUCCESS) {
+					wchar_t n2[512] = {0};
+					mswin_normalize_pnp_path(t2.monitorDevicePath, n2, ARRAY_SIZE(n2));
+					if (hwid[0] != 0 && wcsstr(n2, hwid) != NULL &&
+					    _wcsicmp(s2.viewGdiDeviceName, device_name) == 0) {
+						same_hw++;
+					}
+				}
+			}
+			if (same_hw > 0) {
+				continue;
+			}
+		}
+
+		if (out_luid != NULL) {
+			*out_luid = paths[i].sourceInfo.adapterId;
+		}
+		if (out_view != NULL && view_cap > 0) {
+			wcsncpy_s(out_view, view_cap, src.viewGdiDeviceName, _TRUNCATE);
+		}
+		if (out_monitor_path != NULL && monitor_path_cap > 0) {
+			wcsncpy_s(out_monitor_path, monitor_path_cap, tgt.monitorDevicePath, _TRUNCATE);
+		}
+		if (out_adapter_path != NULL && adapter_path_cap > 0) {
+			if (ar == ERROR_SUCCESS) {
+				wcsncpy_s(out_adapter_path, adapter_path_cap, adap.adapterDevicePath, _TRUNCATE);
+			} else {
+				out_adapter_path[0] = 0;
+			}
+		}
+		found = true;
+		break;
+	}
+
+	free(paths);
+	free(modes);
+	return found;
+}
+
+/*!
+ * 运行时 Vulkan 初始化前调用：从 XRT_COMPOSITOR_MONITOR 解析所选显示输出的
+ * 当前 DXGI adapter LUID，并校验源适配器和目标显示器路径。
+ */
+bool
+comp_window_mswin_resolve_selected_adapter_luid(xrt_luid_t *out_luid,
+                                                wchar_t *out_device_name,
+                                                size_t out_device_cap)
+{
+	const char *mon_env = getenv("XRT_COMPOSITOR_MONITOR");
+	if (mon_env == NULL || mon_env[0] == '\0') {
+		return false;
+	}
+	if (strncmp(mon_env, "HWRX_OUTPUT|", 12) != 0) {
+		/* 测试脚本的序号/名称模式不参与 LUID 强制匹配。 */
+		return false;
+	}
+	wchar_t adapter_id[256] = {0};
+	wchar_t monitor_id[256] = {0};
+	wchar_t device_name[64] = {0};
+	if (!mswin_parse_output_choice(mon_env, adapter_id, ARRAY_SIZE(adapter_id), monitor_id,
+	                               ARRAY_SIZE(monitor_id), device_name, ARRAY_SIZE(device_name))) {
+		return false;
+	}
+	wchar_t chosen_device[64] = {0};
+	if (!mswin_find_display_device_for_choice(adapter_id, monitor_id, device_name, chosen_device,
+	                                          ARRAY_SIZE(chosen_device))) {
+		/* 设备名变化时仍让 QueryDisplayConfig 按适配器 + 显示器硬件 ID 尝试匹配。 */
+		chosen_device[0] = 0;
+	}
+	wchar_t qdc_view[64] = {0};
+	LUID luid = {0};
+	if (!mswin_query_selected_output_path(adapter_id, monitor_id,
+	                                      chosen_device[0] ? chosen_device : device_name, &luid,
+	                                      qdc_view, ARRAY_SIZE(qdc_view), NULL, 0, NULL, 0)) {
+		return false;
+	}
+	if (out_luid != NULL) {
+		memcpy(out_luid->data, &luid, sizeof(luid));
+	}
+	if (out_device_name != NULL && out_device_cap > 0) {
+		wcsncpy_s(out_device_name, out_device_cap, qdc_view, _TRUNCATE);
+	}
+	return true;
+}
+
+/*!
  * 读取用户配置的显示器刷新率（HWRX_REFRESH_HZ）。
  * 返回 0 表示自动，跟随 Windows 当前显示器刷新率；其他返回 30..144 的整数 Hz。
  */
@@ -542,11 +838,26 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
 		U_ZERO(monitor_id);
 		U_ZERO(device_name);
 		if (mswin_parse_output_choice(mon_env, adapter_id, ARRAY_SIZE(adapter_id), monitor_id,
-		                              ARRAY_SIZE(monitor_id), device_name, ARRAY_SIZE(device_name)) &&
-		    mswin_find_display_device_for_choice(adapter_id, monitor_id, device_name, chosen_device,
-		                                         ARRAY_SIZE(chosen_device))) {
-			pick.requested_device = chosen_device;
-			status = MSWIN_PICK_OK;
+		                              ARRAY_SIZE(monitor_id), device_name, ARRAY_SIZE(device_name))) {
+			LUID luid = {0};
+			wchar_t qdc_view[64] = {0};
+			wchar_t qdc_monitor[256] = {0};
+			wchar_t qdc_adapter[256] = {0};
+			if (mswin_query_selected_output_path(adapter_id, monitor_id, device_name, &luid,
+			                                     qdc_view, ARRAY_SIZE(qdc_view), qdc_monitor,
+			                                     ARRAY_SIZE(qdc_monitor), qdc_adapter,
+			                                     ARRAY_SIZE(qdc_adapter))) {
+				wcsncpy_s(chosen_device, ARRAY_SIZE(chosen_device), qdc_view, _TRUNCATE);
+				pick.requested_device = chosen_device;
+				status = MSWIN_PICK_OK;
+				if (log_result) {
+					COMP_INFO(w->base.base.c,
+					          "display output validated by QueryDisplayConfig: source adapter LUID=0x%08lX:%08lX "
+					          "view=%ls target=%ls adapter=%ls",
+					          (unsigned long)luid.HighPart, (unsigned long)luid.LowPart, qdc_view,
+					          qdc_monitor, qdc_adapter);
+				}
+			}
 		}
 	} else {
 		char *end = NULL;

@@ -39,6 +39,7 @@
 
 #include "hwrx_ahrs.h"
 #include "util/hwrx_pose3d.h"
+#include "hwrx_hmd_hid_fix.h"
 
 #define HMD_DIR_DEFAULT "D:\\steam\\steamapps\\common\\HUAWEI VR Glass 6DoF Driver\\bin\\win64"
 #define LOG_PATH "D:\\huawei\\monado\\hwrx-3dof.log"
@@ -82,14 +83,15 @@ qpc_ns(void)
 struct hmd_api
 {
 	HMODULE dll;
-	void (*create)(void);
-	void (*release)(void);
+	void *(*create)(void);
+	void (*release)(void *);
 	void (*set_pc_mode)(void);
 	bool (*enable_imu)(void);
 	bool (*disable_imu)(void);
 	uint64_t (*get_raw_pose)(void *);
 	bool (*get_hwvr_pose)(void *);
 	bool (*get_hwvr_6dof_pose)(void *);
+	void *obj;
 };
 
 /* Installed copy fallback: the installer writes env_paths.txt / assistant_dir.txt
@@ -186,20 +188,21 @@ hmd_load(struct hmd_api *h, const char *dir_override)
 		}
 		return false;
 	}
-	h->create = (void (*)(void))GetProcAddress(h->dll, "createHmdDriver");
-	h->release = (void (*)(void))GetProcAddress(h->dll, "releaseHmdDriver");
+	h->create = (void *(*)(void))GetProcAddress(h->dll, "createHmdDriver");
+	h->release = (void (*)(void *))GetProcAddress(h->dll, "releaseHmdDriver");
 	h->set_pc_mode = (void (*)(void))GetProcAddress(h->dll, "?setPCMode@@YAXXZ");
 	h->enable_imu = (bool (*)(void))GetProcAddress(h->dll, "enableHmdImu");
 	h->disable_imu = (bool (*)(void))GetProcAddress(h->dll, "disableHmdImu");
 	h->get_raw_pose = (uint64_t (*)(void *))GetProcAddress(h->dll, "getRawPose");
 	h->get_hwvr_pose = (bool (*)(void *))GetProcAddress(h->dll, "getHWVRPose");
 	h->get_hwvr_6dof_pose = (bool (*)(void *))GetProcAddress(h->dll, "getHWVR6DofPose");
+	int hidfix = hwrx_hmd_patch_createfilea(h->dll);
 	if (oldn > 0) {
 		SetCurrentDirectoryA(oldcwd);
 	}
-	logf_("Hmd.dll=%s create=%p release=%p setPCMode=%p enableImu=%p rawPose=%p hwvrPose=%p pose6dof=%p\n",
+	logf_("Hmd.dll=%s create=%p release=%p setPCMode=%p enableImu=%p rawPose=%p hwvrPose=%p pose6dof=%p hidfix=%d\n",
 	      path, (void *)h->create, (void *)h->release, (void *)h->set_pc_mode, (void *)h->enable_imu,
-	      (void *)h->get_raw_pose, (void *)h->get_hwvr_pose, (void *)h->get_hwvr_6dof_pose);
+	      (void *)h->get_raw_pose, (void *)h->get_hwvr_pose, (void *)h->get_hwvr_6dof_pose, hidfix);
 	return h->create != NULL && h->get_raw_pose != NULL;
 }
 
@@ -210,14 +213,15 @@ hmd_start(struct hmd_api *h)
 		return false;
 	}
 	logf_("createHmdDriver ...\n");
-	h->create();
+	h->obj = h->create ? h->create() : NULL;
+	logf_("createHmdDriver -> %p\n", h->obj);
 	if (h->set_pc_mode != NULL) {
 		h->set_pc_mode();
 	}
 	Sleep(3000);
 	logf_("enableHmdImu ...\n");
 	bool imu = (h->enable_imu != NULL) ? h->enable_imu() : false;
-	logf_("enableHmdImu = %d\n", (int)imu);
+	logf_("enableHmdImu = %d (hid_skipped=%d)\n", (int)imu, g_hwrx_hmd_hid_skipped);
 	return imu;
 }
 
@@ -227,13 +231,18 @@ hmd_stop(struct hmd_api *h)
 	if (h->dll == NULL) {
 		return;
 	}
+	logf_("hmd_stop: disable...\n");
 	if (h->disable_imu != NULL) {
 		h->disable_imu();
 	}
-	if (h->release != NULL) {
-		h->release();
+	logf_("hmd_stop: release obj=%p...\n", h->obj);
+	if (h->release != NULL && h->obj != NULL) {
+		h->release(h->obj);
+		h->obj = NULL;
 	}
+	logf_("hmd_stop: FreeLibrary...\n");
 	FreeLibrary(h->dll);
+	logf_("hmd_stop: done\n");
 	h->dll = NULL;
 }
 
