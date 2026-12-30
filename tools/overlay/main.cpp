@@ -17,13 +17,44 @@
  * from Local\HuaweiXR_Input.
  */
 #include "ov_roles.h"
+#include "../common/hwrx_launcher.h"
 
 #include <string.h>
+#include <stdio.h>
 
 int
 wmain(int argc, wchar_t **argv)
 {
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+	/* Launcher helpers: separate short-lived processes so the file picker does
+	 * not block the VR menu frame loop, and so tests can exercise the same
+	 * production add/launch paths without clicking the UI. */
+	if (argc >= 3 && wcscmp(argv[1], L"pick") == 0) {
+		wchar_t err[256];
+		bool ok = hwrx_launcher_pick_and_add_w(argv[2], err, _countof(err));
+		if (!ok && err[0]) {
+			fwprintf(stderr, L"pick: %ls\n", err);
+		}
+		return ok ? 0 : 1;
+	}
+	if (argc >= 4 && wcscmp(argv[1], L"add") == 0) {
+		wchar_t err[256];
+		bool ok = hwrx_launcher_add_path_w(argv[2], argv[3], err, _countof(err));
+		if (!ok && err[0]) {
+			fwprintf(stderr, L"add: %ls\n", err);
+		}
+		return ok ? 0 : 1;
+	}
+	if (argc >= 4 && wcscmp(argv[1], L"launch") == 0) {
+		wchar_t err[256];
+		int idx = _wtoi(argv[3]);
+		bool ok = hwrx_launcher_launch_index_w(argv[2], idx, err, _countof(err));
+		if (!ok && err[0]) {
+			fwprintf(stderr, L"launch: %ls\n", err);
+		}
+		return ok ? 0 : 1;
+	}
 
 	const char *role = NULL;
 	uint32_t z_order = 0;

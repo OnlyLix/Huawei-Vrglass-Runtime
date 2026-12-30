@@ -1,5 +1,36 @@
 # 更新记录
 
+## V1.1.4-RC — 2026-12-31
+
+**V1.1.4-RC 候选发布版：在 V1.1.4-beta 的基础上，补齐“标准 OpenXR 应用按所选显卡自动绑定 Vulkan ICD”的最后一环，并新增控制中心 / VR 主菜单启动器与安装目录反馈信息采集工具，方便混合显卡与不同独显用户直接使用和反馈问题。本版继承 V1.1.4-beta 的显示输出手动选择、桌面安全、热插拔继续运行、管理员权限保护、3DoF HID 修复与五步安装向导全部改动。当前测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显均未验证，不宣称适配所有独立显卡。**
+
+### 标准 OpenXR 应用自动选卡与进程内 Vulkan ICD 绑定
+- `run_runtime.ps1` 根据控制中心所选显示输出解析对应显卡的 64 位 / 32 位 Vulkan ICD，写入安装根目录 `hwrx.active_gpu.txt`（`icd=`、`icd32=`、`display=`，UTF-8 无 BOM）；无有效 ICD 时删除旧文件，不写入系统环境变量与注册表。
+- `openxr_monado.dll` 在 `xrCreateInstance` 最早入口读取 `hwrx.active_gpu.txt`：仅对当前进程设置 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES`，并清除可能冲突的 `VK_LOADER_DRIVERS_SELECT` / `VK_ADD_DRIVER_FILES`；64 位进程使用 `icd`，32 位进程优先使用 `icd32`。因此标准 OpenXR 应用（包括不继承运行时进程树环境的 Quest 助手模拟器等程序）也能按运行时所选显卡加载 Vulkan ICD，而不会污染其它 Vulkan 程序。
+- Vulkan 物理设备枚举增加 `VK_INCOMPLETE` 扩容重试；设备 UUID 不匹配时不再回退 GPU 0，而是返回 `XR_ERROR_GRAPHICS_DEVICE_INVALID`；D3D11 / D3D12 图形绑定缺少有效设备 LUID 时明确报错，不回退 DXGI 适配器 0。
+- 无全局 `VK_LOADER_DRIVERS_SELECT` 固定环境变量；取消用户端临时环境变量后，Quest 助手模拟器已可正常启动。
+
+### 启动器（控制中心 + VR 主菜单）
+- 新增共享启动器模块 `tools/common/hwrx_launcher.h`，状态保存为安装根 `hwrx.desktop.state.launcher`（安装器按 `hwrx.desktop.state*` 前缀保留）；支持 `.exe` 与 `.lnk` 快捷方式解析，按目标 PE 的 32 / 64 位选择对应 ICD，仅在子进程环境块中设置变量，不改变父进程与系统环境。
+- 控制中心新增「启动器」页：支持拖入程序、添加程序、启动、移除、双击启动。
+- VR 主菜单新增「启动器」入口与页面：显示已添加程序（最多显示 10 项），双击（间隔不超过 700 ms）启动，右侧可移除；「添加程序」通过 `hwrx-overlay pick` 打开桌面文件选择器；支持返回，列表每秒轮询刷新。
+- 目标程序需要管理员权限时明确拒绝并提示，不静默失败。
+- 真机验证：VR 主菜单「启动器」页进入、添加、双击启动、移除、返回全部成功；通过启动器启动真实程序 / 游戏成功。
+
+### 安装目录反馈信息采集工具「反馈信息详情」
+- 安装根目录新增 `反馈信息详情.cmd`（双击运行，结束后暂停），调用 `tools/hwrx-feedback.ps1`，在安装根目录生成 / 覆盖 `反馈信息详情.txt`（UTF-8 BOM）。
+- 报告包含：系统 / CPU / 内存 / 整机型号；显示适配器与 PnP 显示设备；显示适配器类注册表 `VulkanDriverName` / `VulkanDriverNameWoW` 及文件存在性；64 / 32 位 Khronos Vulkan Drivers 注册表；HKCU / HKLM（WOW6432Node）OpenXR `ActiveRuntime`；QueryDisplayConfig 活动显示输出；用户 / 系统 `VK_*` 与 `HWRX*` 环境变量；`hwrx.config.json` 关键字段；根目录与 `runtime` 下 `hwrx.active_gpu.txt`；启动器列表；运行时相关进程 PID / CPU / 内存 / 路径；关键日志摘要；生效 ICD 存在性自检。
+- 不采集用户名、主机名、设备序列号、密码等个人敏感信息；兼容 Windows PowerShell 5.1，不需要管理员权限，便于不同独显用户直接反馈环境信息。
+
+### 验证记录（2026-12-30 至 2026-12-31）
+- 构建结果：x64 `openxr_monado.dll` 1,431,552 字节、x86 `openxr_monado.dll` 1,229,312 字节、`hwrx-overlay.exe` 484,864 字节、`hwrx-panel.exe` 482,304 字节、`run_runtime.ps1` 47,672 字节；PowerShell 5.1 / 7 语法校验通过。
+- 进程内选卡探针：x64 / x86 进程在父进程存在冲突环境变量时仍成功启动，分别绑定对应显卡的 64 位 / 32 位 Vulkan ICD；GPU 探针返回 NVIDIA GeForce GTX 1650；D3D11 / D3D12 探针设备 LUID 匹配；启动器逻辑测试 26 项全部通过；32 位启动探针通过真实启动器状态文件与子进程环境块注入对应 32 位 ICD。
+- 真实 D3D11 / D3D12 OpenXR 应用：Khronos 官方 `hello_xr.exe -g D3D11` 与 `-g D3D12` 均正常初始化并持续输出（NVIDIA 环境约 90 fps；切换显示输出后也能正常合成），无错误日志。
+- 真实 32 位应用：新建 32 位小客户端 `xr32_mini.exe`，通过真实启动器状态文件由 `hwrx-overlay.exe add/launch` 启动，NVIDIA 与切换显示输出后均绑定对应 32 位 ICD，`negotiate / createInstance / getSystem` 全部成功，父进程环境保持不变。
+- 显示输出切换回归：临时切换显示输出后启动成功，`hwrx.active_gpu.txt` 同步为所选显卡的 64 位 / 32 位 ICD，合成器按所选输出运行，GPU / D3D 探针通过；再停止并恢复原配置后，恢复 NVIDIA HWV0003 输出与原 ICD，配置哈希与备份一致，启动器状态恢复。
+- 用户真机确认：取消全局 Vulkan 环境变量后 Quest 助手模拟器可正常启动；VR 主菜单启动器页眼镜内操作全部成功；通过启动器启动真实程序 / 游戏成功。
+- 硬件条件边界：上述显示输出切换验证仅用于验证显示输出选择、单显卡 ICD 绑定与普通窗口安全逻辑，不作为其它类型独显或眼镜面板支持路径的依据。当前测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显（含 AMD / Intel 独显直连眼镜面板）均未验证；不宣称适配所有独立显卡。Intel 显卡理论路径相同，但依赖驱动提供 Vulkan ICD 与 `VulkanDriverName` / `VulkanDriverNameWoW` 信息，需在对应硬件上验证。
+
 ## V1.1.4-beta — 2026-12-30
 
 **V1.1.4-beta 测试版：本版目标是解除运行时对华为官方助手显卡检测的依赖，改由用户在控制中心手动选择实际连接眼镜的“显卡 + 显示器输出”，并按所选输出绑定对应的单张显卡 Vulkan ICD，让非官方支持显卡 / 混合显卡环境也能通过明确选择走通显示输出；同时保证选错输出或眼镜拔出时不覆盖桌面、不中断正在运行的游戏。本版为测试版，不宣称适配所有独立显卡：测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显未经验证，仍需在对应硬件上完成真机兼容性验证。**

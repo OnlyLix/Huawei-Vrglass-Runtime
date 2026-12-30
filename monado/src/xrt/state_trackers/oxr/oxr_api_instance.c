@@ -34,6 +34,155 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wchar.h>
+
+/*
+ * Bind the application process to the same Vulkan ICD as the running runtime.
+ *
+ * run_runtime.ps1 writes hwrx.active_gpu.txt next to openxr_monado.dll (and in
+ * the runtime root) with the single ICD resolved for the selected display
+ * output.  A normal OpenXR application reaches xrCreateInstance before it
+ * touches the Vulkan loader, so setting the process environment here makes the
+ * app enumerate and use the selected GPU without any global environment
+ * variable or Windows "high performance" preference.  Only this process is
+ * affected; the user/system environment is never written.
+ */
+static void
+hwrx_bind_active_gpu_env(void)
+{
+	wchar_t dll[MAX_PATH * 4];
+	DWORD n = GetModuleFileNameW(NULL, dll, (DWORD)(sizeof(dll) / sizeof(dll[0])));
+	if (n == 0 || n >= (DWORD)(sizeof(dll) / sizeof(dll[0]))) {
+		return;
+	}
+	wchar_t *slash = wcsrchr(dll, L'\\');
+	if (slash == NULL) {
+		return;
+	}
+	*slash = 0;
+	HMODULE self = NULL;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+	                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       (LPCWSTR)(const void *)&hwrx_bind_active_gpu_env, &self)) {
+		wchar_t mod[MAX_PATH * 4];
+		DWORD mn = GetModuleFileNameW(self, mod, (DWORD)(sizeof(mod) / sizeof(mod[0])));
+		if (mn > 0 && mn < (DWORD)(sizeof(mod) / sizeof(mod[0]))) {
+			wchar_t *ms = wcsrchr(mod, L'\\');
+			if (ms != NULL) {
+				*ms = 0;
+				wcscpy_s(dll, sizeof(dll) / sizeof(dll[0]), mod);
+				slash = dll + wcslen(dll);
+			}
+		}
+	}
+
+	wchar_t candidates[2][MAX_PATH * 4];
+	int ncand = 0;
+	const wchar_t *leaf = L"\\hwrx.active_gpu.txt";
+	if (wcslen(dll) + wcslen(leaf) < (sizeof(candidates[0]) / sizeof(wchar_t))) {
+		wcscpy_s(candidates[ncand], sizeof(candidates[ncand]) / sizeof(wchar_t), dll);
+		wcscat_s(candidates[ncand], sizeof(candidates[ncand]) / sizeof(wchar_t), leaf);
+		ncand++;
+	}
+	/* Parent directory: portable layout has the state/active file at <root>
+	 * while openxr_monado.dll sits in <root>\runtime. */
+	wchar_t parent[MAX_PATH * 4];
+	wcscpy_s(parent, sizeof(parent) / sizeof(parent[0]), dll);
+	wchar_t *ps = wcsrchr(parent, L'\\');
+	if (ps != NULL && ps > parent) {
+		*ps = 0;
+		if (wcslen(parent) + wcslen(leaf) < (sizeof(candidates[0]) / sizeof(wchar_t))) {
+			wcscpy_s(candidates[ncand], sizeof(candidates[ncand]) / sizeof(wchar_t), parent);
+			wcscat_s(candidates[ncand], sizeof(candidates[ncand]) / sizeof(wchar_t), leaf);
+			ncand++;
+		}
+	}
+
+	wchar_t icd[MAX_PATH * 4];
+	wchar_t icd32[MAX_PATH * 4];
+	icd[0] = 0;
+	icd32[0] = 0;
+	for (int i = 0; i < ncand && (icd[0] == 0 || icd32[0] == 0); i++) {
+		HANDLE h = CreateFileW(candidates[i], GENERIC_READ,
+		                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		                       FILE_ATTRIBUTE_NORMAL, NULL);
+		if (h == INVALID_HANDLE_VALUE) {
+			continue;
+		}
+		char buf[64 * 1024];
+		DWORD got = 0;
+		if (ReadFile(h, buf, sizeof(buf) - 1, &got, NULL) && got > 0) {
+			buf[got] = 0;
+			char *p = buf;
+			if (got >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
+			    (unsigned char)p[2] == 0xBF) {
+				p += 3;
+			}
+			while (*p != 0) {
+				char *eol = strchr(p, '\n');
+				if (eol != NULL) {
+					*eol = 0;
+				}
+				size_t len = strlen(p);
+				while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) {
+					p[--len] = 0;
+				}
+				bool is64 = strncmp(p, "icd=", 4) == 0;
+				bool is32 = strncmp(p, "icd32=", 6) == 0;
+				if (is64 || is32) {
+					wchar_t wpath[MAX_PATH * 4];
+					int wn = MultiByteToWideChar(CP_UTF8, 0, p + (is64 ? 4 : 6), -1, wpath,
+					                              (int)(sizeof(wpath) / sizeof(wpath[0])));
+					if (wn > 0) {
+						wchar_t *q = wpath;
+						while (*q == L' ' || *q == L'\t') {
+							q++;
+						}
+						DWORD attr = q[0] ? GetFileAttributesW(q) : INVALID_FILE_ATTRIBUTES;
+						if (attr != INVALID_FILE_ATTRIBUTES &&
+						    (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+							wchar_t *dst = is64 ? icd : icd32;
+							wcscpy_s(dst, MAX_PATH * 4, q);
+						}
+					}
+				}
+				if (eol == NULL) {
+					break;
+				}
+				p = eol + 1;
+			}
+		}
+		CloseHandle(h);
+		if (icd[0] != 0 && icd32[0] != 0) {
+			break;
+		}
+	}
+#ifdef _WIN64
+	wchar_t *chosen = icd[0] ? icd : icd32;
+#else
+	wchar_t *chosen = icd32[0] ? icd32 : icd;
+#endif
+	if (chosen[0] == 0) {
+		return;
+	}
+	SetEnvironmentVariableW(L"VK_DRIVER_FILES", chosen);
+	SetEnvironmentVariableW(L"VK_ICD_FILENAMES", chosen);
+	SetEnvironmentVariableW(L"VK_LOADER_DRIVERS_SELECT", NULL);
+	SetEnvironmentVariableW(L"VK_ADD_DRIVER_FILES", NULL);
+	fprintf(stderr, "[hwrx] openxr_monado: bound Vulkan ICD for this process: %ls\n", chosen);
+}
+#else
+static void
+hwrx_bind_active_gpu_env(void)
+{
+}
+#endif
+
 DEBUG_GET_ONCE_BOOL_OPTION(ignore_openxr_version, "OXR_IGNORE_OPENXR_VERSION", false)
 
 #define MAKE_EXTENSION_PROPERTIES(mixed_case, all_caps)                                                                \
@@ -133,6 +282,8 @@ oxr_check_android_extensions(struct oxr_logger *log,
 XRAPI_ATTR XrResult XRAPI_CALL
 oxr_xrCreateInstance(const XrInstanceCreateInfo *createInfo, XrInstance *out_instance)
 {
+	hwrx_bind_active_gpu_env();
+
 	OXR_TRACE_MARKER();
 
 	XrResult ret;

@@ -12,6 +12,6 @@ cl /nologo /O2 /W3 /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /Fe:hwrx-overlay
   main.cpp ov_common.cpp ov_xr.cpp ov_desktop.cpp ov_menu.cpp ov_perf.cpp ov_gun.cpp ov_calib.cpp ov_hud.cpp ^
   ..\..\monado\src\xrt\compositor\main\hwrx_settings.c ^
   obj\openxr_loader.lib ^
-  d3d11.lib dxgi.lib d2d1.lib dwrite.lib d3dcompiler.lib winmm.lib user32.lib gdi32.lib ole32.lib pdh.lib
+  d3d11.lib dxgi.lib d2d1.lib dwrite.lib d3dcompiler.lib winmm.lib user32.lib gdi32.lib ole32.lib pdh.lib shell32.lib comdlg32.lib uuid.lib
 if errorlevel 1 exit /b 1
 echo build ok: hwrx-overlay.exe

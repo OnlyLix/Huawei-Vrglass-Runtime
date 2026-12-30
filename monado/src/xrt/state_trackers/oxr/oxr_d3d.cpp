@@ -67,22 +67,11 @@ oxr_d3d_get_requirements(struct oxr_logger *log,
 			        (unsigned long)sys->suggested_d3d_luid.LowPart, desc.Description,
 			        (unsigned)desc.VendorId, (unsigned)desc.DeviceId);
 		} else {
-			oxr_warn(log,
-			         "D3D graphics requirements: client_d3d_deviceLUID_valid=0; falling back to "
-			         "DXGI adapter index 0 (this may pick the wrong GPU on multi-GPU systems)");
-			auto adapter = getAdapterByIndex(0, U_LOGGING_INFO);
-			if (adapter == nullptr) {
-				return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, " failure enumerating adapter LUIDs.");
-			}
-			DXGI_ADAPTER_DESC desc{};
-			THROW_IF_FAILED(adapter->GetDesc(&desc));
-			sys->suggested_d3d_luid = desc.AdapterLuid;
-			oxr_log(log,
-			        "D3D graphics requirements: fallback DXGI adapter[0]=\"%ls\" LUID=%08lX:%08lX "
-			        "(VendorId=0x%04X DeviceId=0x%04X)",
-			        desc.Description, (unsigned long)desc.AdapterLuid.HighPart,
-			        (unsigned long)desc.AdapterLuid.LowPart, (unsigned)desc.VendorId,
-			        (unsigned)desc.DeviceId);
+			/* Never silently pick DXGI adapter 0 on a multi-GPU machine: that
+			 * would present a different GPU than the selected display output. */
+			return oxr_error(log, XR_ERROR_GRAPHICS_DEVICE_INVALID,
+			                 "D3D graphics requirements: the runtime selected GPU has no valid D3D adapter "
+			                 "LUID; refusing to fall back to DXGI adapter 0");
 		}
 		sys->suggested_d3d_luid_valid = true;
 		*adapter_luid = sys->suggested_d3d_luid;

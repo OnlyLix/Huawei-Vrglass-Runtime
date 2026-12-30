@@ -37,6 +37,7 @@
 #include "../../monado/src/xrt/auxiliary/util/hwrx_ctrl_shm.h"
 #include "../../monado/src/xrt/auxiliary/util/hwrx_ext_shm.h"
 #include "../layer/hwrx_layer.h"
+#include "../common/hwrx_launcher.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -218,6 +219,7 @@ struct setting
 enum page
 {
 	P_HOME = 0,
+	P_LAUNCHER,
 	P_DISPLAY,
 	P_TRACKING,
 	P_INPUT,
@@ -239,6 +241,7 @@ enum page
 
 static const wchar_t *PAGE_NAMES[P_COUNT] = {
         L"\x9996\x9875",                 /* home */
+        L"启动器",                       /* launcher */
         L"\x663E\x793A",                 /* display */
         L"\x8DDF\x8E2A",                 /* tracking */
         L"\x8F93\x5165",                 /* input */
@@ -3954,6 +3957,10 @@ enum act
 	A_LAYER_RULES_CLEAR, /* clear per-app rules only */
 	A_BLOCK_REMOVE,      /* arg: entry index in blocked-runtimes.txt */
 	A_OUTPUT_PICK,       /* arg: index in g_out_choices; 手动选择显示输出 */
+	A_LAUNCH_ADD,        /* pick exe/lnk and add to launcher */
+	A_LAUNCH_ROW,        /* arg: launcher item index; single-click select */
+	A_LAUNCH_RUN,        /* arg: launcher item index; launch with active GPU env */
+	A_LAUNCH_REMOVE,     /* arg: launcher item index */
 };
 
 struct hit
@@ -3974,6 +3981,13 @@ static wchar_t g_status[160] = L"就绪";
 static DWORD g_status_until;
 static ULONGLONG g_last_dev_probe;
 static bool g_dirty;
+
+/* Launcher page state: entries are loaded from hwrx.desktop.state.launcher on
+ * page entry and after add/remove/drop.  Launching only affects the child's
+ * environment (hwrx_launcher_launch_index). */
+static struct hwrx_launcher_entry g_launch_items[HWRX_LAUNCHER_MAX];
+static int g_launch_n;
+static int g_launch_sel = -1;
 /* True when at least one unsaved edit belongs to a setting that only takes
  * effect after the runtime restarts; the header then offers only
  * "保存并重启运行时" instead of "保存". */
@@ -4048,6 +4062,65 @@ say(const wchar_t *msg)
 {
 	wcsncpy_s(g_status, 160, msg, _TRUNCATE);
 	g_status_until = GetTickCount() + 4000;
+}
+
+static void
+launcher_reload(void)
+{
+	wchar_t state_w[1200];
+	wchar_t file[1200];
+	g_launch_n = 0;
+	if (!hwrx_launcher_state_w(g_state_path, state_w, _countof(state_w)) ||
+	    !hwrx_launcher_state_to_launcher_file(state_w, file, _countof(file))) {
+		return;
+	}
+	g_launch_n = hwrx_launcher_load(file, g_launch_items, HWRX_LAUNCHER_MAX);
+	if (g_launch_sel >= g_launch_n) {
+		g_launch_sel = -1;
+	}
+}
+
+static bool
+launcher_add_one(const wchar_t *path)
+{
+	wchar_t err[256];
+	if (!hwrx_launcher_add_path(g_state_path, path, err, _countof(err))) {
+		say(err[0] ? err : L"添加启动器条目失败");
+		return false;
+	}
+	launcher_reload();
+	wchar_t msg[256];
+	swprintf_s(msg, _countof(msg), L"已添加到启动器：%ls", path);
+	say(msg);
+	return true;
+}
+
+static void
+launcher_launch(int idx)
+{
+	wchar_t err[256];
+	if (idx < 0 || idx >= g_launch_n) {
+		return;
+	}
+	if (hwrx_launcher_launch_index(g_state_path, idx, err, _countof(err))) {
+		wchar_t msg[256];
+		swprintf_s(msg, _countof(msg), L"已启动（仅该程序使用当前显卡）：%ls", g_launch_items[idx].name);
+		say(msg);
+	} else {
+		say(err[0] ? err : L"启动失败");
+	}
+}
+
+static void
+launcher_remove(int idx)
+{
+	wchar_t err[256];
+	if (hwrx_launcher_remove_index(g_state_path, idx, err, _countof(err))) {
+		launcher_reload();
+		say(L"已移除启动器条目");
+	} else {
+		say(err[0] ? err : L"移除失败");
+	}
 }
 
 /* The desktop mode process is not part of the runtime: it polls one small text
@@ -6157,6 +6230,66 @@ draw_calib(float x, float y, float w)
 }
 
 static void
+draw_launcher(float x, float y, float w)
+{
+	wchar_t buf[1000];
+	launcher_reload();
+
+	float hh = 116.0f;
+	card(x, y, x + w, y + hh);
+	text(L"启动器（仅对启动的进程绑定当前显卡，不修改系统/用户环境）", x + 20, y + 8, w - 40, 24, g_f_h2, C_TEXT);
+	text(L"把 .exe 或 .lnk 从资源管理器拖到本页面即可添加；双击条目启动（也可点右侧“启动”）。",
+	     x + 20, y + 34, w - 40, 22, g_f_small, C_DIM);
+	text(L"启动时读取控制中心当前选中显示输出对应的显卡 ICD，只为该程序进程树设置 Vulkan 环境；"
+	     L"控制中心切换显卡并重启运行时后自动跟随。",
+	     x + 20, y + 56, w - 40, 36, g_f_small, C_DIM);
+
+	float bw = 132.0f, bh = 34.0f;
+	float bx = x + w - 20.0f - bw, by = y + 76.0f;
+	card(bx, by, bx + bw, by + bh);
+	text_center(L"添加程序…", bx, by + 3, bw, bh - 3, g_f_body, C_ACCENT);
+	add_hit(bx, by, bx + bw, by + bh, A_LAUNCH_ADD, 0);
+	y += hh + 12.0f;
+
+	if (g_launch_n == 0) {
+		card(x, y, x + w, y + 82.0f);
+		text(L"还没有启动器快捷方式", x + 20, y + 10, w - 40, 24, g_f_body, C_TEXT);
+		text(L"可以从桌面把程序或快捷方式拖进来，或点击上方“添加程序…”。", x + 20, y + 40, w - 40, 22, g_f_small,
+		     C_DIM);
+		g_content_h = y + 104.0f;
+		return;
+	}
+
+	for (int i = 0; i < g_launch_n; i++) {
+		const struct hwrx_launcher_entry *it = &g_launch_items[i];
+		float ih = 68.0f;
+		card(x, y, x + w, y + ih);
+		if (i == g_launch_sel) {
+			fill(x + 10, y + 10, x + 14, y + ih - 10, C_ACCENT);
+		}
+		add_hit(x + 16, y + 4, x + w - 178, y + ih - 4, A_LAUNCH_ROW, i);
+
+		text(it->name[0] ? it->name : it->path, x + 24, y + 6, w - 210, 26, g_f_body, C_TEXT);
+		swprintf_s(buf, _countof(buf), L"%ls", it->path);
+		text(buf, x + 24, y + 34, w - 210, 24, g_f_small, C_DIM);
+
+		float rem_w = 66.0f, run_w = 76.0f, gap = 8.0f;
+		float rem_x = x + w - 20.0f - rem_w;
+		float run_x = rem_x - gap - run_w;
+		card(run_x, y + 15.0f, run_x + run_w, y + 15.0f + 36.0f);
+		text_center(L"启动", run_x, y + 18.0f, run_w, 34.0f, g_f_body, C_ACCENT);
+		add_hit(run_x, y + 15.0f, run_x + run_w, y + 51.0f, A_LAUNCH_RUN, i);
+
+		card(rem_x, y + 15.0f, rem_x + rem_w, y + 15.0f + 36.0f);
+		text_center(L"移除", rem_x, y + 18.0f, rem_w, 34.0f, g_f_small, C_DIM);
+		add_hit(rem_x, y + 15.0f, rem_x + rem_w, y + 51.0f, A_LAUNCH_REMOVE, i);
+
+		y += ih + 10.0f;
+	}
+	g_content_h = y + 16.0f;
+}
+
+static void
 draw_blocklist(float x, float y, float w)
 {
 	wchar_t buf[1000];
@@ -6795,6 +6928,8 @@ paint(HWND hwnd)
 
 	if (g_page == P_HOME) {
 		draw_home(x, y, w);
+	} else if (g_page == P_LAUNCHER) {
+		draw_launcher(x, y, w);
 	} else if (g_page == P_DISPLAY) {
 		draw_display(x, y, w);
 	} else if (g_page == P_TRACKING) {
@@ -6942,6 +7077,7 @@ apply_action(int act, int idx)
 		g_page = idx;
 		g_scroll = 0;
 		if (idx == P_BLOCKLIST) block_load(); /* pick up guard's latest edits */
+		if (idx == P_LAUNCHER) launcher_reload();
 		break;
 
 	case A_ROW: {
@@ -7675,6 +7811,34 @@ apply_action(int act, int idx)
 		}
 		break;
 
+	case A_LAUNCH_ADD: {
+		wchar_t err[256];
+		int before = g_launch_n;
+		if (!hwrx_launcher_pick_and_add(g_state_path, err, _countof(err))) {
+			say(err[0] ? err : L"添加程序失败");
+		} else {
+			launcher_reload();
+			if (g_launch_n > before) {
+				say(L"已添加启动器程序");
+			} else {
+				say(L"已取消添加或程序已在列表中");
+			}
+		}
+		break;
+	}
+
+	case A_LAUNCH_ROW:
+		g_launch_sel = idx;
+		break;
+
+	case A_LAUNCH_RUN:
+		launcher_launch(idx);
+		break;
+
+	case A_LAUNCH_REMOVE:
+		launcher_remove(idx);
+		break;
+
 	default:
 		break;
 	}
@@ -7687,7 +7851,46 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_CREATE:
 		SetTimer(hwnd, 1, 500, NULL);
 		RegisterHotKey(hwnd, HWRX_HOTKEY_EMERGENCY, MOD_CONTROL | MOD_ALT | MOD_SHIFT, 'Q');
+		DragAcceptFiles(hwnd, TRUE);
 		return 0;
+
+	case WM_DROPFILES: {
+		HDROP hDrop = (HDROP)wp;
+		UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, NULL, 0);
+		int added = 0;
+		for (UINT i = 0; i < count; i++) {
+			wchar_t path[HWRX_LAUNCHER_PATH_MAX];
+			if (DragQueryFileW(hDrop, i, path, _countof(path)) == 0) {
+				continue;
+			}
+			if (!hwrx_launcher_supported_path(path)) {
+				continue;
+			}
+			if (launcher_add_one(path)) {
+				added++;
+			}
+		}
+		DragFinish(hDrop);
+		if (added > 0) {
+			g_page = P_LAUNCHER;
+			g_scroll = 0;
+			InvalidateRect(hwnd, NULL, FALSE);
+		}
+		return 0;
+	}
+
+	case WM_LBUTTONDBLCLK: {
+		ui_sync_metrics(hwnd);
+		float x = ui_mouse_x(lp);
+		float y = ui_mouse_y(lp);
+		int h = hit_test(x, y);
+		if (h >= 0 && g_hits[h].act == A_LAUNCH_ROW) {
+			g_page = P_LAUNCHER;
+			launcher_launch(g_hits[h].arg);
+			InvalidateRect(hwnd, NULL, FALSE);
+		}
+		return 0;
+	}
 
 	case WM_HOTKEY:
 		if ((int)wp == HWRX_HOTKEY_EMERGENCY) {
@@ -7994,7 +8197,7 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 	WNDCLASSEXW wc = {0};
 	wc.cbSize = sizeof(wc);
-	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
 	wc.lpfnWndProc = wnd_proc;
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursor(NULL, IDC_ARROW);

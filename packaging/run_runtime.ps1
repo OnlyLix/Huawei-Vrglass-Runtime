@@ -725,11 +725,48 @@ function Resolve-SelectedAdapterVulkanIcd([string]$token) {
 		if (-not $p -or -not $p.MatchingDeviceId) { continue }
 		if ($p.MatchingDeviceId -notmatch $venDev) { continue }
 		$icd = [string]$p.VulkanDriverName
-		if ($icd -and (Test-Path -LiteralPath $icd)) { return $icd }
+		if ($icd -and (Test-Path -LiteralPath $icd)) {
+			$wow = [string]$p.VulkanDriverNameWoW
+			if ($wow -and (Test-Path -LiteralPath $wow)) {
+				$script:SelectedAdapterVulkanIcd32 = $wow
+			}
+			return $icd
+		}
 	}
 	return ''
 }
 
+# 把最终生效的单显卡 Vulkan ICD 写到运行时目录与安装根（UTF-8 无 BOM）。
+# openxr_monado.dll 在标准 OpenXR 应用的 xrCreateInstance 入口读取它，为应用
+# 进程自身设置同样的 VK_DRIVER_FILES/VK_ICD_FILENAMES；启动器也在子进程环境块
+# 中使用它。这样标准 OpenXR 应用无需全局环境变量或 Windows 高性能设置，也不
+# 会被其它 Vulkan 程序/切换显示输出后的陈旧环境变量污染。
+function Write-ActiveGpuInfo([string]$icdPath, [string]$token, [string]$icd32Path) {
+	$targets = @()
+	if ($rtdir) { $targets += (Join-Path $rtdir 'hwrx.active_gpu.txt') }
+	if ($M) { $targets += (Join-Path $M 'hwrx.active_gpu.txt') }
+	if ([string]::IsNullOrWhiteSpace($icdPath)) {
+		foreach ($f in $targets) {
+			if (Test-Path -LiteralPath $f) {
+				try { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } catch { }
+			}
+		}
+		return
+	}
+	$safeToken = ([string]$token) -replace "[\r\n]", ' '
+	$lines = @("icd=$icdPath")
+	if (-not [string]::IsNullOrWhiteSpace($icd32Path)) { $lines += "icd32=$icd32Path" }
+	$lines += "display=$safeToken"
+	$text = ($lines -join "`r`n") + "`r`n"
+	$enc = New-Object System.Text.UTF8Encoding($false)
+	foreach ($f in $targets) {
+		try { [System.IO.File]::WriteAllText($f, $text, $enc) } catch {
+			Write-Guard ("vulkan: 写入 active GPU 状态失败: {0} ({1})" -f $f, $_.Exception.Message)
+		}
+	}
+}
+
+$script:SelectedAdapterVulkanIcd32 = ''
 if ([string]::IsNullOrWhiteSpace($env:VK_DRIVER_FILES) -and [string]::IsNullOrWhiteSpace($env:VK_ICD_FILENAMES)) {
 	$selIcd = Resolve-SelectedAdapterVulkanIcd ([string]$env:XRT_COMPOSITOR_MONITOR)
 	if ($selIcd) {
@@ -743,6 +780,19 @@ if ([string]::IsNullOrWhiteSpace($env:VK_DRIVER_FILES) -and [string]::IsNullOrWh
 	Write-Guard ("vulkan: 沿用外部设置的 ICD 环境变量 VK_DRIVER_FILES={0} VK_ICD_FILENAMES={1}" -f `
 		[string]$env:VK_DRIVER_FILES, [string]$env:VK_ICD_FILENAMES)
 }
+$effectiveIcd = ''
+foreach ($envVal in @([string]$env:VK_DRIVER_FILES, [string]$env:VK_ICD_FILENAMES)) {
+	if ([string]::IsNullOrWhiteSpace($envVal)) { continue }
+	foreach ($part in ($envVal -split ';')) {
+		$cand = $part.Trim()
+		if ($cand -and (Test-Path -LiteralPath $cand)) { $effectiveIcd = $cand; break }
+	}
+	if ($effectiveIcd) { break }
+}
+Write-ActiveGpuInfo $effectiveIcd ([string]$env:XRT_COMPOSITOR_MONITOR) $script:SelectedAdapterVulkanIcd32
+Write-Guard ("vulkan: active GPU state = {0} / x86={1}" -f `
+	$(if ($effectiveIcd) { Split-Path -Leaf $effectiveIcd } else { '<none>' }), `
+	$(if ($script:SelectedAdapterVulkanIcd32) { Split-Path -Leaf $script:SelectedAdapterVulkanIcd32 } else { '<none>' }))
 # P2 诊断：记录进程权限与最终环境变量。
 Write-Guard ("vulkan: elevated={0} VK_DRIVER_FILES={1} VK_ICD_FILENAMES={2}" -f `
 	$isElevated, [string]$env:VK_DRIVER_FILES, [string]$env:VK_ICD_FILENAMES)

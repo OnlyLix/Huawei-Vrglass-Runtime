@@ -589,6 +589,49 @@ oxr_vk_create_vulkan_device(struct oxr_logger *log,
 }
 
 
+/*
+ * Enumerate physical devices without the exact-capacity two-call pattern.
+ *
+ * With two Vulkan ICDs (or a Windows GPU-preference filter) the loader can
+ * return VK_INCOMPLETE from the second call even though the first call reported
+ * a count; treating that as fatal left the app with an invalid device.  Start
+ * with headroom, grow on VK_INCOMPLETE, and only fail on a real error.
+ */
+static XrResult
+hwrx_enumerate_physical_devices(struct oxr_logger *log,
+                                PFN_vkEnumeratePhysicalDevices enumerate,
+                                VkInstance vulkanInstance,
+                                VkPhysicalDevice **out_phys,
+                                uint32_t *out_count)
+{
+	uint32_t cap = 16;
+	for (int attempt = 0; attempt < 8; attempt++) {
+		VkPhysicalDevice *arr = (VkPhysicalDevice *)calloc(cap, sizeof(VkPhysicalDevice));
+		if (arr == NULL) {
+			return oxr_error(log, XR_ERROR_OUT_OF_MEMORY, "Failed to allocate physical device array");
+		}
+		uint32_t count = cap;
+		VkResult res = enumerate(vulkanInstance, &count, arr);
+		if (res == VK_SUCCESS) {
+			*out_phys = arr;
+			*out_count = count;
+			return XR_SUCCESS;
+		}
+		free(arr);
+		if (res == VK_INCOMPLETE) {
+			if (cap >= 1024) {
+				break;
+			}
+			cap *= 2;
+			continue;
+		}
+		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE,
+		                 "Call to vkEnumeratePhysicalDevices returned %d", (int)res);
+	}
+	return oxr_error(log, XR_ERROR_RUNTIME_FAILURE,
+	                 "Call to vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
+}
+
 XrResult
 oxr_vk_get_physical_device(struct oxr_logger *log,
                            struct oxr_instance *inst,
@@ -600,29 +643,20 @@ oxr_vk_get_physical_device(struct oxr_logger *log,
 	GET_PROC(vulkanInstance, EnumeratePhysicalDevices);
 	GET_PROC(vulkanInstance, GetPhysicalDeviceProperties2KHR);
 
-	VkResult vk_ret;
-	uint32_t count;
-
 	if (sys->xsysc == NULL) {
 		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, " sys->xsysc == NULL");
 	}
-
-	vk_ret = loaded_EnumeratePhysicalDevices(vulkanInstance, &count, NULL);
-	if (vk_ret != VK_SUCCESS) {
-		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, "Call to vkEnumeratePhysicalDevices returned %u",
-		                 vk_ret);
-	}
-	if (count == 0) {
+	if (loaded_EnumeratePhysicalDevices == NULL || loaded_GetPhysicalDeviceProperties2KHR == NULL) {
 		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE,
-		                 "Call to vkEnumeratePhysicalDevices returned zero VkPhysicalDevices");
+		                 "Required Vulkan device enumeration functions are unavailable");
 	}
 
-	VkPhysicalDevice *phys = U_TYPED_ARRAY_CALLOC(VkPhysicalDevice, count);
-	vk_ret = loaded_EnumeratePhysicalDevices(vulkanInstance, &count, phys);
-	if (vk_ret != VK_SUCCESS) {
-		free(phys);
-		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, "Call to vkEnumeratePhysicalDevices returned %u",
-		                 vk_ret);
+	VkPhysicalDevice *phys = NULL;
+	uint32_t count = 0;
+	XrResult enum_res =
+	    hwrx_enumerate_physical_devices(log, loaded_EnumeratePhysicalDevices, vulkanInstance, &phys, &count);
+	if (enum_res != XR_SUCCESS) {
+		return enum_res;
 	}
 	if (count == 0) {
 		free(phys);
@@ -633,6 +667,7 @@ oxr_vk_get_physical_device(struct oxr_logger *log,
 	char suggested_uuid_str[UUID_STR_SIZE] = {0};
 	snprint_uuid(suggested_uuid_str, ARRAY_SIZE(suggested_uuid_str), &sys->xsysc->info.client_vk_deviceUUID);
 
+	char seen[1024] = {0};
 	enum u_logging_level log_level = debug_get_log_option_compositor_log();
 	int gpu_index = -1;
 	for (uint32_t i = 0; i < count; i++) {
@@ -652,9 +687,13 @@ oxr_vk_get_physical_device(struct oxr_logger *log,
 		static_assert(ARRAY_SIZE(pdidp.deviceUUID) == XRT_UUID_SIZE, "array size mismatch");
 
 		char buffer[UUID_STR_SIZE] = {0};
+		snprint_uuid(buffer, ARRAY_SIZE(buffer), (xrt_uuid_t *)pdidp.deviceUUID);
+		if (seen[0] != '\0') {
+			strncat(seen, "; ", sizeof(seen) - strlen(seen) - 1);
+		}
+		strncat(seen, buffer, sizeof(seen) - strlen(seen) - 1);
 		if (log_level <= U_LOGGING_DEBUG) {
-			snprint_uuid(buffer, ARRAY_SIZE(buffer), (xrt_uuid_t *)pdidp.deviceUUID);
-			oxr_log(log, "GPU: #%d, uuid: %s", i, buffer);
+			oxr_log(log, "GPU: #%u, uuid: %s", i, buffer);
 			if (pdidp.deviceLUIDValid == VK_TRUE) {
 				snprint_luid(buffer, ARRAY_SIZE(buffer), (xrt_luid_t *)pdidp.deviceLUID);
 				oxr_log(log, "  LUID: %s", buffer);
@@ -662,7 +701,7 @@ oxr_vk_get_physical_device(struct oxr_logger *log,
 		}
 
 		if (memcmp(pdidp.deviceUUID, sys->xsysc->info.client_vk_deviceUUID.data, XRT_UUID_SIZE) == 0) {
-			gpu_index = i;
+			gpu_index = (int)i;
 			if (log_level <= U_LOGGING_DEBUG) {
 				oxr_log(log, "Using GPU #%d with uuid %s suggested by runtime", gpu_index, buffer);
 			}
@@ -670,9 +709,12 @@ oxr_vk_get_physical_device(struct oxr_logger *log,
 		}
 	}
 
-	if (gpu_index == -1) {
-		oxr_warn(log, "Did not find runtime suggested GPU, fall back to GPU 0\n\tuuid: %s", suggested_uuid_str);
-		gpu_index = 0;
+	if (gpu_index < 0) {
+		free(phys);
+		return oxr_error(log, XR_ERROR_GRAPHICS_DEVICE_INVALID,
+		                 "Runtime suggested GPU uuid %s was not enumerated by the application's Vulkan "
+		                 "loader (enumerated: %s); refusing to fall back to GPU 0",
+		                 suggested_uuid_str, seen[0] ? seen : "(none)");
 	}
 
 	*vkPhysicalDevice = phys[gpu_index];
