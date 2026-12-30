@@ -2,13 +2,13 @@
 
 ## V1.1.4-beta — 2026-12-30
 
-**V1.1.4-beta 测试版：本版目标是解除运行时对华为官方助手显卡检测的依赖，改由用户在控制中心手动选择实际连接眼镜的“显卡 + 显示器输出”，并按所选输出绑定对应的单张显卡 Vulkan ICD，让非官方支持显卡 / 混合显卡环境也能通过明确选择走通显示输出；同时保证选错输出或眼镜拔出时不覆盖桌面、不中断正在运行的游戏。本版为测试版，不宣称适配所有独立显卡：测试机仅有 NVIDIA GeForce GTX 1650 独显 + AMD 核显，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显未经验证，仍需在对应硬件上完成真机兼容性验证。**
+**V1.1.4-beta 测试版：本版目标是解除运行时对华为官方助手显卡检测的依赖，改由用户在控制中心手动选择实际连接眼镜的“显卡 + 显示器输出”，并按所选输出绑定对应的单张显卡 Vulkan ICD，让非官方支持显卡 / 混合显卡环境也能通过明确选择走通显示输出；同时保证选错输出或眼镜拔出时不覆盖桌面、不中断正在运行的游戏。本版为测试版，不宣称适配所有独立显卡：测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显未经验证，仍需在对应硬件上完成真机兼容性验证。**
 
 ### 显示输出手动选择与多显卡 / 非官方显卡适配
 - 新增 `compositor.display_output`（默认空，不再自动识别显卡/眼镜，也不自动回退到其他显示器）：控制中心「显示」页列出当前检测到的全部“显卡 + 显示器”组合；按眼镜特征标注最可能的候选，但默认不选中，最终由用户自己点选并保存（同时写入 `hwrx.config.json` 与对应 `profiles\<id>\hwrx.config.json`）。
 - 保存稳定标识 `HWRX_OUTPUT|1|<适配器PnP>|<显示器PnP>|<设备名>`（反斜杠编码为 `/` 避免 JSON 转义），运行时按适配器 PnP + 显示器 PnP 精确匹配；控制中心比较时忽略易变的 `//./DISPLAYn` 末段，启动时把旧 token 自动刷新为当前规范设备名并写回主配置与眼镜 profile（同型号多候选不猜测），修复系统重启后 `//./DISPLAY42` 变为 `//./DISPLAY4` 导致 `--check-output` 返回 MISSING 的问题；未选择、保存项失效或当前不可用时，`run_runtime.ps1` 在停止进程/唤醒面板前以中文提示并 `exit 6`，控制中心保持运行时停止并跳转「显示」页提示重选，不静默改用其他输出。
-- 新增单显卡 Vulkan ICD 绑定：`run_runtime.ps1::Resolve-SelectedAdapterVulkanIcd()` 从所选显示输出 token 解析适配器 VEN/DEV，读取该显卡的 Vulkan ICD JSON，仅在运行时进程内设置 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES`（不覆盖用户显式设置，不改系统注册表，不影响其他程序）。修复在 NVIDIA + AMD 核显混合环境选择 AMD Radeon(TM) Graphics 后，`vkEnumeratePhysicalDevices` 返回 `VK_INCOMPLETE count=0` 导致运行时反复退出、控制中心不断拉起的问题；并补齐显示适配器与 Vulkan 设备的严格绑定（见下）。
-- 显示适配器与 Vulkan 设备严格绑定（P0/P1/P2）：控制中心通过 QueryDisplayConfig（含 active path、虚拟模式与 HMD）枚举显示输出并保存适配器 LUID；`run_runtime.ps1 --check-output` 在停止任何进程前校验输出，失败 `exit 7`；合成器在 Vulkan 初始化前校验所选显示输出对应适配器 LUID，`comp_vulkan.c` 按 LUID 精确匹配 Vulkan 物理设备，匹配失败不回退。针对 AMD 核显驱动把唯一物理 GPU 报告为同厂商无输出适配器实例（display LUID 0x123C6 与 Vulkan deviceLUID 0x21D30 不同）的情况：仅当按 PCI VEN/DEV 唯一匹配且只有 1 个候选时接受并打印 WARNING，多候选仍拒绝启动。D3D11/D3D12 图形客户端同样记录并校验 requirements / device LUID，新增 `HWRX_OXR_DIAG_FILE` 指定 OpenXR 诊断日志路径。
+- 新增单显卡 Vulkan ICD 绑定：`run_runtime.ps1::Resolve-SelectedAdapterVulkanIcd()` 从所选显示输出 token 解析适配器 VEN/DEV，读取该显卡的 Vulkan ICD JSON，仅在运行时进程内设置 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES`（不覆盖用户显式设置，不改系统注册表，不影响其他程序）。修复在混合显卡环境选择非 NVIDIA 输出后，`vkEnumeratePhysicalDevices` 返回 `VK_INCOMPLETE count=0` 导致运行时反复退出、控制中心不断拉起的问题；并补齐显示适配器与 Vulkan 设备的严格绑定（见下）。
+- 显示适配器与 Vulkan 设备严格绑定（P0/P1/P2）：控制中心通过 QueryDisplayConfig（含 active path、虚拟模式与 HMD）枚举显示输出并保存适配器 LUID；`run_runtime.ps1 --check-output` 在停止任何进程前校验输出，失败 `exit 7`；合成器在 Vulkan 初始化前校验所选显示输出对应适配器 LUID，`comp_vulkan.c` 按 LUID 精确匹配 Vulkan 物理设备，匹配失败不回退。针对部分驱动把唯一物理 GPU 报告为同厂商无输出适配器实例（display LUID 0x123C6 与 Vulkan deviceLUID 0x21D30 不同）的情况：仅当按 PCI VEN/DEV 唯一匹配且只有 1 个候选时接受并打印 WARNING，多候选仍拒绝启动。D3D11/D3D12 图形客户端同样记录并校验 requirements / device LUID，新增 `HWRX_OXR_DIAG_FILE` 指定 OpenXR 诊断日志路径。
 - 华为 VR Glass 输出判定在原有 `HWV0003` / `HUAWEIAV03` / `VR Glass` / `VRGlass` 标识基础上增加“或当前分辨率 `3200x1600`”：运行时读取当前显示模式，失败时回退 `monitor_rect`；控制中心排序与「最可能」标记同步采用同一判据。
 
 ### 桌面安全、热插拔与应急退出
@@ -30,8 +30,8 @@
 
 ### 显卡兼容性验证与诊断
 - 官方组件隔离验证：仅在 `posehost` 测试进程内通过 `HWRX_TEST_FAKE_GPU=AMD`（可选 `HWRX_TEST_BLOCK_NVAPI=1`、`HWRX_TEST_GPU_LOG=1`）修改官方驱动 DLL 的 `EnumDisplayDevicesA` 导入槽，默认完全关闭，不改注册表、不影响系统显示栈与运行时对外显卡信息。隔离三轮实测（真实显卡 / 伪装 AMD / 伪装 AMD + 屏蔽 nvapi64）均 `Init -> 0`、收到 8 帧 640×481 相机帧、头显 `POSE valid=1 conn=1`；未发现官方 6DoF 驱动因 AMD 身份拒绝初始化。3DoF `Hmd.dll` 静态无显卡/显示 API 调用点；其 IMU 此前读不到数据的原因已查明为 HID collection 选取顺序问题并已修复，与显卡厂商无关（详见「3DoF / HID 修复」）。
-- 混合显卡本机实测：选择 AMD 核显内屏输出后，日志显示 `vulkan: 按所选显示输出绑定单显卡 ICD: amd-vulkan64.json`，`monado-service` 稳定运行超过 75 秒无重启，控制中心/守护进程未再拉起，合成器以约 60 fps 输出 1920×1080；这不是眼镜画面验收（该机眼镜显示输出跟随 NVIDIA 独显，禁用 NVIDIA 后 HWV0003 面板消失）。
-- 说明：以上只能说明硬件到官方驱动数据链与 Vulkan 设备枚举/呈现链路在已测场景可用，不代表对所有独显的兼容承诺。当前测试机仅有 NVIDIA GeForce GTX 1650 独显 + AMD 核显，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显（含 AMD 独显直连眼镜面板）未验证；真实物理拔插、真实按键 `Ctrl+Alt+Shift+Q`、非华为内屏开发者输出实际画面与安装向导 GUI 流程已在本机验证（见下）。
+- 多显卡验证环境（仅用于验证单显卡 ICD 绑定与普通窗口安全分支，不作为眼镜显示输出验收）：选择非 NVIDIA 显示输出后，日志显示 `vulkan: 按所选显示输出绑定单显卡 ICD`，`monado-service` 稳定运行超过 75 秒无重启，控制中心/守护进程未再拉起，合成器以约 60 fps 输出 1920×1080；该机眼镜显示输出跟随 NVIDIA 独显，禁用 NVIDIA 后 HWV0003 面板消失。
+- 说明：以上只能说明硬件到官方驱动数据链与 Vulkan 设备枚举/呈现链路在已测场景可用，不代表对所有独显的兼容承诺。当前测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，因此其它类型独显（含 AMD 独显直连眼镜面板）未验证；真实物理拔插、真实按键 `Ctrl+Alt+Shift+Q`、非华为内屏开发者输出实际画面与安装向导 GUI 流程已在本机验证（见下）。
 
 ### 自动回归验证（2026-12-30）
 - 运行时开关压力测试：连续 10 轮启动 / 停止 / 切换 10/10 PASS（272.4 s；启动 15.76–16.51 s，停止 6.14–7.99 s；FIFO、交换链 3 张、无残留进程）。
@@ -39,8 +39,8 @@
 - 显示输出与安全分支：合成 `3200x1600` 非华为标识 token 实测走正常 VR 输出（`fullscreen=1, 3200x1600`）；`1920x1080` 普通显示器走桌面安全窗口（`fullscreen=0, 960x540`、非置顶）；打开 `HWRX_ALLOW_NON_HUAWEI_OUTPUT=1` 后普通显示器走 `fullscreen=1, 1920x1080` 置顶输出；模拟 `WM_HOTKEY(0x4852)` 后全部运行时/辅助进程停止且无残留。
 - 安装向导：页面逻辑测试与 2026-12-30 真实 GUI 五步点击均通过：默认未选且下一步禁用；选择「支持」/「不支持」可切换、返回上一页保持选择；覆盖安装确认框点「否」返回第 4 步且不改文件，点「是」完成旧版卸载、个人设置保留与文件覆盖（73 个 payload 中 71 个哈希一致，2 个为预期保留的 hwrx.config.json / hwrx.desktop.state），旧哨兵与旧残留文件清理、快捷方式重建；快捷方式分支通过隔离沙箱探针验证：`--gpu-unsupported` 指向安装目录 `OpenXR.exe`，`--gpu-official` 指向原 `hwrx-switch --launch` 官方助手路径，两者名称、说明与图标一致。
 - 安装器隔离自检：`--check` 返回 0，四项组件自动检测通过；`--no-shortcuts --no-system --gpu-unsupported` 隔离安装返回 0，共 75 个文件，72 个发布载荷文件 SHA256 逐一一致；修改个人配置、桌面状态、拦截名单并加入自定义手柄档案后覆盖安装返回 0，个人设置全部保留、旧残留文件删除；卸载程序未改动，沿用 V1.1.3 已验证版本。
-- 其他真机验证（2026-12-30）：真实物理拔插眼镜通过（拔出后输出窗口隐藏、运行时 PID 不变，主屏桌面正常；重插同一输出后恢复同一窗口与 90fps FSE，6DoF 套件重连按设计重启一次 posehost）；真实按键 `Ctrl+Alt+Shift+Q` 通过；非华为内屏打开开发者「非华为设备也正常输出」实际画面正常且可退出通过；控制中心「显示」页手动选择 AMD 核显内屏（60fps 普通窗口、无重启）与 NVIDIA 1650 → HWV0003（90fps FSE）通过；管理员权限启动保护实测通过；3DoF 端到端与 6DoF 自动接管通过；D3D11/D3D12 与 P0/P1/P2（hello_xr D3D11/D3D12、Beat Saber D3D11、Fractal Fly D3D12/Unity、QDC 枚举、LUID 校验）通过。
-- 未验证项：真实 AMD 独显直连眼镜面板的端到端显示——测试机仅有 NVIDIA GeForce GTX 1650 独显 + AMD 核显，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，其它类型独显均未验证，不宣称适配所有独立显卡；含人工交互的全量 CTS 尚未一次跑通。
+- 其他真机验证（2026-12-30）：真实物理拔插眼镜通过（拔出后输出窗口隐藏、运行时 PID 不变，主屏桌面正常；重插同一输出后恢复同一窗口与 90fps FSE，6DoF 套件重连按设计重启一次 posehost）；真实按键 `Ctrl+Alt+Shift+Q` 通过；非华为内屏打开开发者「非华为设备也正常输出」实际画面正常且可退出通过；控制中心「显示」页手动选择并保存 NVIDIA 1650 → HWV0003（90fps FSE）通过；非华为显示输出普通窗口安全分支与开发者开关实测正常（仅作验证用途，不作为眼镜输出验收）；管理员权限启动保护实测通过；3DoF 端到端与 6DoF 自动接管通过；D3D11/D3D12 与 P0/P1/P2（hello_xr D3D11/D3D12、Beat Saber D3D11、Fractal Fly D3D12/Unity、QDC 枚举、LUID 校验）通过。
+- 未验证项：真实 AMD 独显直连眼镜面板的端到端显示——测试机仅具备 NVIDIA GeForce GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，其它类型独显均未验证，不宣称适配所有独立显卡；含人工交互的全量 CTS 尚未一次跑通。
 
 ## V1.1.3 — 2026-12-29
 
