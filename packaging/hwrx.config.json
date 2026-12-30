@@ -18,7 +18,9 @@
     "log": "info",
     "window_taskbar": false,
     "window_peek": null,
-    "output_mode": "direct"
+    "output_mode": "direct",
+    "display_output": "",
+    "allow_non_huawei_output": false
   },
   "render": {
     "_note": "what the app is told to render, plus our own picture corrections (distortion / chromatic aberration).",

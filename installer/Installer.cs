@@ -1,4 +1,4 @@
-// HWvrglass Runtime V1.1.3 installer (single-file wizard, .NET Framework 4.x, C# 5).
+// HWvrglass Runtime V1.1.4-beta installer (single-file wizard, .NET Framework 4.x, C# 5).
 // Payload: an embedded zip produced by build_installer.cmd (the runtime package).
 // Modes:
 //   (no args)                 GUI wizard
@@ -459,6 +459,40 @@ namespace HWvrglassSetup
             st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
             Marshal.FinalReleaseComObject(sc);
             Marshal.FinalReleaseComObject(sh);
+        }
+
+        public const string ProductLnkName = "VRGlass 助手.lnk";
+
+        // 创建桌面/开始菜单快捷方式。runtimeDirect=false 时快捷方式先打开官方助手并附带 OpenXR 切换按钮；
+        // runtimeDirect=true 时快捷方式直接打开安装目录的 OpenXR.exe（运行时控制中心）。
+        // 两种模式的快捷方式名称、说明和图标保持一致。
+        public static string CreateProductShortcuts(string targetRoot, string assistantExe, bool runtimeDirect)
+        {
+            string lnkTarget;
+            string args;
+            string workDir;
+            if (runtimeDirect)
+            {
+                lnkTarget = Path.Combine(targetRoot, "OpenXR.exe");
+                args = "";
+                workDir = targetRoot;
+            }
+            else
+            {
+                lnkTarget = Path.Combine(targetRoot, @"tools\hwrx-switch.exe");
+                workDir = Path.Combine(targetRoot, "tools");
+                args = "--launch --target HwPCVRAssistant.exe --assistant \"" + assistantExe +
+                    "\" --anchor sidebar --btn-x 16 --btn-y 397 --btn-w 193 --btn-h 34 --bg 090908 --fg E6E7EA --hot 141A2E";
+            }
+            string icon = assistantExe + ",0";
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            StringBuilder errors = new StringBuilder();
+            try { Create(Path.Combine(desktop, ProductLnkName), lnkTarget, args, workDir, icon, "VRGlass 助手"); }
+            catch (Exception ex) { errors.AppendLine("桌面快捷方式创建失败：" + ex.Message); }
+            try { Create(Path.Combine(programs, ProductLnkName), lnkTarget, args, workDir, icon, "VRGlass 助手"); }
+            catch (Exception ex) { errors.AppendLine("开始菜单快捷方式创建失败：" + ex.Message); }
+            return errors.ToString();
         }
 
         static void Set(Type st, object sc, string name, string value)
@@ -1034,7 +1068,7 @@ namespace HWvrglassSetup
     public class InstallerForm : Form
     {
         const string Product = "HWvrglass Runtime";
-        public const string Version = "V1.1.3";
+        public const string Version = "V1.1.4-beta";
         const string GitHubUrl = "https://github.com/OnlyLix/Huawei-Vrglass-Runtime";
 
         Panel header;
@@ -1053,16 +1087,20 @@ namespace HWvrglassSetup
         bool[] detected = new bool[4];
         bool pathsInited = false;
 
-        // page 2: runtime install path
+        // page 2: GPU / official assistant support choice
+        RadioButton rbGpuSupported, rbGpuUnsupported;
+        int gpuSupportChoice = 0; // 0=未选，1=官方助手支持，2=官方助手不支持（运行时直启）
+
+        // page 3: runtime install path
         TextBox txtPath;
         Button btnBrowse;
 
-        // page 3: install
+        // page 4: install
         Label lblInstallTop;
         ProgressBar pb;
         Label lblStatus;
 
-        // page 4: done
+        // page 5: done
         Label lblDoneTitle;
         Label lblDone;
 
@@ -1101,7 +1139,7 @@ namespace HWvrglassSetup
             lblSub.Text = "";
             header.Controls.Add(lblSub);
 
-            pages = new Panel[5];
+            pages = new Panel[6];
             for (int i = 0; i < pages.Length; i++)
             {
                 pages[i] = new Panel();
@@ -1133,6 +1171,7 @@ namespace HWvrglassSetup
 
             BuildWelcome();
             BuildPaths();
+            BuildGpuChoice();
             BuildInstallPath();
             BuildInstall();
             BuildDone();
@@ -1218,9 +1257,54 @@ namespace HWvrglassSetup
             p.Controls.Add(lblCheckResult);
         }
 
-        void BuildInstallPath()
+        void BuildGpuChoice()
         {
             Panel p = pages[2];
+            Label l = new Label();
+            l.Bounds = new Rectangle(24, 10, 612, 50);
+            l.Text =
+                "请选择你的显卡是否受华为官方助手支持：\r\n" +
+                "安装程序只根据此选择，决定桌面和开始菜单「VRGlass 助手」快捷方式的打开方式。";
+            l.ForeColor = Color.FromArgb(0x1F, 0x29, 0x37);
+            p.Controls.Add(l);
+
+            rbGpuSupported = new RadioButton();
+            rbGpuSupported.Bounds = new Rectangle(32, 78, 580, 46);
+            rbGpuSupported.Text = "支持：桌面快捷方式打开华为官方助手（侧栏附带 OpenXR 切换按钮）";
+            rbGpuSupported.CheckedChanged += delegate
+            {
+                if (rbGpuSupported.Checked) { gpuSupportChoice = 1; UpdateGpuChoiceState(); }
+            };
+            p.Controls.Add(rbGpuSupported);
+
+            rbGpuUnsupported = new RadioButton();
+            rbGpuUnsupported.Bounds = new Rectangle(32, 134, 580, 46);
+            rbGpuUnsupported.Text = "不支持：桌面快捷方式直接打开本运行时（OpenXR 控制中心）";
+            rbGpuUnsupported.CheckedChanged += delegate
+            {
+                if (rbGpuUnsupported.Checked) { gpuSupportChoice = 2; UpdateGpuChoiceState(); }
+            };
+            p.Controls.Add(rbGpuUnsupported);
+
+            Label note = new Label();
+            note.Bounds = new Rectangle(24, 200, 612, 170);
+            note.ForeColor = Color.FromArgb(0x37, 0x41, 0x51);
+            note.Text =
+                "说明：\r\n" +
+                "  · 两种方式的快捷方式名称和说明保持一致。\r\n" +
+                "  · 此选择只影响快捷方式的打开目标；安装目录的 OpenXR.exe、控制中心内的 OpenVR 按钮及其他功能逻辑均保持不变。\r\n" +
+                "  · 如果不确定是否支持，可先选择「支持」；若官方助手无法识别显卡或无法投屏，再次运行安装程序改选「不支持」即可。";
+            p.Controls.Add(note);
+        }
+
+        void UpdateGpuChoiceState()
+        {
+            if (step == 2) btnNext.Enabled = (gpuSupportChoice != 0);
+        }
+
+        void BuildInstallPath()
+        {
+            Panel p = pages[3];
             Label l = new Label();
             l.Location = new Point(24, 12);
             l.Size = new Size(612, 22);
@@ -1264,7 +1348,7 @@ namespace HWvrglassSetup
 
         void BuildInstall()
         {
-            Panel p = pages[3];
+            Panel p = pages[4];
             lblInstallTop = new Label();
             lblInstallTop.Location = new Point(24, 40);
             lblInstallTop.Size = new Size(612, 24);
@@ -1284,7 +1368,7 @@ namespace HWvrglassSetup
 
         void BuildDone()
         {
-            Panel p = pages[4];
+            Panel p = pages[5];
             lblDoneTitle = new Label();
             lblDoneTitle.Location = new Point(24, 18);
             lblDoneTitle.Size = new Size(612, 36);
@@ -1306,16 +1390,17 @@ namespace HWvrglassSetup
             step = n;
             for (int i = 0; i < pages.Length; i++) pages[i].Visible = (i == n);
             string[] subs = new string[] {
-                "第 1 步 / 4：欢迎与声明",
-                "第 2 步 / 4：检测并确认组件路径",
-                "第 3 步 / 4：选择运行时安装位置",
-                "第 4 步 / 4：安装",
+                "第 1 步 / 5：欢迎与声明",
+                "第 2 步 / 5：检测并确认组件路径",
+                "第 3 步 / 5：选择显卡与快捷方式打开方式",
+                "第 4 步 / 5：选择运行时安装位置",
+                "第 5 步 / 5：安装",
                 "安装完成"
             };
             lblSub.Text = subs[n];
-            btnBack.Visible = (n == 1 || n == 2);
-            btnCancel.Visible = (n != 3 && n != 4);
-            btnNext.Visible = (n != 3);
+            btnBack.Visible = (n == 1 || n == 2 || n == 3);
+            btnCancel.Visible = (n != 4 && n != 5);
+            btnNext.Visible = (n != 4);
             if (n == 0) { btnNext.Text = "下一步 >"; btnNext.Enabled = true; }
             if (n == 1)
             {
@@ -1326,15 +1411,21 @@ namespace HWvrglassSetup
             }
             if (n == 2)
             {
+                btnNext.Text = "下一步 >";
+                btnBack.Text = "< 上一步";
+                UpdateGpuChoiceState();
+            }
+            if (n == 3)
+            {
                 btnNext.Text = "安装";
                 btnNext.Enabled = true;
                 btnBack.Text = "< 上一步";
             }
-            if (n == 3)
+            if (n == 4)
             {
                 btnNext.Enabled = false;
             }
-            if (n == 4)
+            if (n == 5)
             {
                 btnNext.Text = "完成";
                 btnNext.Enabled = true;
@@ -1346,6 +1437,7 @@ namespace HWvrglassSetup
         {
             if (step == 1) SetStep(0);
             else if (step == 2) SetStep(1);
+            else if (step == 3) SetStep(2);
         }
 
         static void Trace(string s)
@@ -1371,8 +1463,12 @@ namespace HWvrglassSetup
                 UpdatePathState();
                 if (AllPathsValid()) SetStep(2);
             }
-            else if (step == 2) StartInstallFlow();
-            else if (step == 4) Close();
+            else if (step == 2)
+            {
+                if (gpuSupportChoice != 0) SetStep(3);
+            }
+            else if (step == 3) StartInstallFlow();
+            else if (step == 5) Close();
         }
 
         // ------------------------------------------------------------ paths page
@@ -1569,7 +1665,7 @@ namespace HWvrglassSetup
                 return;
             }
             installRoot = full;
-            SetStep(3);
+            SetStep(4);
             // 先让“安装”页完成绘制，再开始释放文件
             Timer ti = new Timer();
             ti.Interval = 120;
@@ -1676,18 +1772,7 @@ namespace HWvrglassSetup
                 lblStatus.Text = "正在创建快捷方式...";
                 Application.DoEvents();
                 string assistantExe = Path.Combine(assistantDir, "HwPCVRAssistant.exe");
-                string switchExe = Path.Combine(target, @"tools\hwrx-switch.exe");
-                string workDir = Path.Combine(target, "tools");
-                string args = "--launch --target HwPCVRAssistant.exe --assistant \"" + assistantExe +
-                    "\" --anchor sidebar --btn-x 16 --btn-y 397 --btn-w 193 --btn-h 34 --bg 090908 --fg E6E7EA --hot 141A2E";
-                string icon = assistantExe + ",0";
-                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                string errors = "";
-                try { Shortcuts.Create(Path.Combine(desktop, "VRGlass 助手.lnk"), switchExe, args, workDir, icon, "VRGlass 助手"); }
-                catch (Exception ex) { errors += "桌面快捷方式创建失败：" + ex.Message + "\r\n"; }
-                try { Shortcuts.Create(Path.Combine(programs, "VRGlass 助手.lnk"), switchExe, args, workDir, icon, "VRGlass 助手"); }
-                catch (Exception ex) { errors += "开始菜单快捷方式创建失败：" + ex.Message + "\r\n"; }
+                string errors = Shortcuts.CreateProductShortcuts(target, assistantExe, gpuSupportChoice == 2);
 
                 lblStatus.Text = "正在配置 OpenXR 运行时与卸载程序...";
                 Application.DoEvents();
@@ -1695,17 +1780,20 @@ namespace HWvrglassSetup
                 Upgrade.WriteInstallRecord(target, InstallerForm.Version);
 
                 pb.Value = 100;
+                string shortcutNote = (gpuSupportChoice == 2)
+                    ? "已创建「VRGlass 助手」快捷方式（打开后直接启动本运行时控制中心）：\r\n"
+                    : "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n";
                 lblDone.Text =
                     "安装位置：\r\n  " + target + "\r\n\r\n" +
                     (upgraded ? "已先卸载旧版本，并恢复个人设置（配置、桌面/校准状态、手柄档案）。\r\n\r\n" : "") +
-                    "已创建「VRGlass 助手」快捷方式（打开后先启动华为官方助手，侧栏附带 OpenXR 切换按钮）：\r\n" +
+                    shortcutNote +
                     "  · 桌面\r\n  · 开始菜单\r\n\r\n" +
                     "已将本运行时设为系统 OpenXR 运行时；需要卸载时运行安装目录里的 uninstall.exe，\r\n" +
                     "它会停止运行时、恢复原 OpenXR 设置并删除本安装目录。\r\n" +
                     "使用说明见仓库 README.txt。\r\n" +
                     "安装包里的文件已全部释放到安装目录，setup.exe 和同目录 README.txt 不再需要，可以手动删除。" +
                     (errors.Length > 0 ? "\r\n\r\n注意：\r\n" + errors : "");
-                SetStep(4);
+                SetStep(5);
             }
             catch (Exception ex)
             {
@@ -1721,7 +1809,7 @@ namespace HWvrglassSetup
                     }
                 }
                 MessageBox.Show(this, msg, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                SetStep(2);
+                SetStep(3);
             }
         }
     }
@@ -1909,10 +1997,13 @@ namespace HWvrglassSetup
             {
                 bool shortcuts = true;
                 bool system = true;
+                bool gpuUnsupported = false;
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (args[i] == "--no-shortcuts") shortcuts = false;
                     if (args[i] == "--no-system") system = false;
+                    if (args[i] == "--gpu-unsupported") gpuUnsupported = true;
+                    if (args[i] == "--gpu-official") gpuUnsupported = false;
                 }
                 if (system && !Setup.IsAdmin())
                 {
@@ -1973,15 +2064,8 @@ namespace HWvrglassSetup
                     string assistantExe = WriteEnvFiles(target, env);
                     if (shortcuts)
                     {
-                        string switchExe = Path.Combine(target, @"tools\hwrx-switch.exe");
-                        string workDir = Path.Combine(target, "tools");
-                        string sargs = "--launch --target HwPCVRAssistant.exe --assistant \"" + assistantExe +
-                            "\" --anchor sidebar --btn-x 16 --btn-y 397 --btn-w 193 --btn-h 34 --bg 090908 --fg E6E7EA --hot 141A2E";
-                        string icon = assistantExe + ",0";
-                        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                        string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                        Shortcuts.Create(Path.Combine(desktop, "VRGlass 助手.lnk"), switchExe, sargs, workDir, icon, "VRGlass 助手");
-                        Shortcuts.Create(Path.Combine(programs, "VRGlass 助手.lnk"), switchExe, sargs, workDir, icon, "VRGlass 助手");
+                        string serr = Shortcuts.CreateProductShortcuts(target, assistantExe, gpuUnsupported);
+                        if (serr.Length > 0) throw new Exception(serr);
                     }
                     if (system)
                     {

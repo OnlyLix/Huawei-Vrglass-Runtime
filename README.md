@@ -2,43 +2,44 @@
 
 > 面向 HUAWEI VR Glass（CV10）的 Windows 原生 OpenXR 运行时（非官方社区项目），基于 Monado 25.1.0，支持眼镜单体 3DoF 与官方 6DoF 套件。
 
-![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.4--beta-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.4-beta** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-beta) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
 - 项目名称：`Huawei-Vrglass-Runtime`（V1.1.0 起启用；V1.0 发布包与 V1.1.x 安装器文件名沿用旧名 `HWvrglass-Runtime`）
-- 当前发布版本：`V1.1.3`（正式版；上一测试版为 `V1.1.3-beta`，上一正式版为 `V1.1.2`；更早版本见 CHANGELOG）
+- 当前发布版本：`V1.1.4-beta`（测试版；上一正式版为 `V1.1.3`，更早版本见 CHANGELOG）
 - 仓库地址：`https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> V1.1.3 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
+> V1.1.4-beta 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 主菜单、校准空间、桌面模式、预览窗、层管理与故障排查；本 README 保留完整配置表与开发参考。
 
-### V1.1.3 更新摘要
+### V1.1.4-beta 更新摘要
 
-**本版目标：尽可能让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。**
+**本版目标：解除运行时对华为官方助手显卡检测的依赖，改由用户在控制中心手动选择实际连接眼镜的“显卡 + 显示器输出”，运行时按所选输出绑定单显卡 Vulkan ICD，使非官方支持显卡 / 混合显卡环境也能通过明确选择走通显示输出；选错输出或眼镜拔出时不覆盖桌面、不中断游戏。本版为测试版，不承诺适配所有独立显卡。**
 
-V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CTS 与设置保存问题，并完成自动回归与真机验收；本版目标是让自研运行时与 overlay 高效、无损地传输画面，减少运行时侧开销，把更多性能留给游戏使用。
+**一、显示输出手动选择与多显卡适配**
 
-**一、运行时与 overlay 效率优化（V1.1.3-beta 起，已并入 V1.1.3）**
+- **强制手动选择显示输出**：新增 `compositor.display_output`，默认空，不再自动识别显卡/眼镜，也不自动回退到其他显示器。控制中心「显示」页列出当前检测到的全部“显卡 + 显示器”组合，只对最可能的候选标注「最可能 / 可能」，默认不选中，由用户点选并保存到 `hwrx.config.json` 与头显 profile；未选择、保存项失效或当前不可用时，运行时会中文提示并拒绝启动（`exit 6`），控制中心保持停止并引导到「显示」页重选。
+- **单显卡 Vulkan ICD 绑定**：`run_runtime.ps1` 根据所选显示输出 token 解析适配器 VEN/DEV，只在运行时进程内设置 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES`，绑定该显卡对应的 Vulkan ICD，不覆盖用户显式设置、不改系统注册表；修复在 NVIDIA + AMD 核显混合环境选择 AMD 核显后 `vkEnumeratePhysicalDevices` 返回 `VK_INCOMPLETE count=0` 导致运行时反复重启的问题。
+- **眼镜输出判定**：华为 VR Glass 输出按 `HWV0003` / `HUAWEIAV03` / `VR Glass` / `VRGlass` 标识，**或**当前分辨率 `3200x1600` 判定；用于候选排序、「最可能」标记以及正常 VR 输出 / 桌面安全窗口分支。
 
-- **运行时窗口消息线程去空轮询**：`monado-service` 的 Windows 窗口消息循环由 `PeekMessageW` 紧密循环改为 `MsgWaitForMultipleObjectsEx` 阻塞等待（有消息立即唤醒，100 ms 仅作空闲超时，并回收全部线程队列消息），游戏期 `monado-service` CPU 约 112.9% → 15.6%。
-- **宿主辅助进程降负载**：`hwrx-watch` 增加 PID 级模块扫描缓存（负结果缓存 30 s、主循环 1 s，心跳阈值仍为 3000 ms）；`hwrx-panel` 合并进程快照、缓存 PID 路径、隐藏态定时器 2 s / 设备探测 30 s 并跳过隐藏重绘；`hwrx-guard` 使用进程快照、路径缓存 30 s、500 ms 轮询；`posehost` 仅对重复的 `HOST haptic event` 日志限流，不改变震动事件，官方驱动未改动。
-- **桌面 overlay GPU 直传**：桌面帧不再经过“GPU→CPU 回读→逐行转换→整帧 8 MB 上传”，改为在同一 D3D11 设备内把 DXGI Desktop Duplication 帧拷贝到持久 GPU 纹理，再由全屏着色器直接绘制到 OpenXR sRGB 交换链纹理；鼠标指针以独立小 quad 叠加。保留 CPU/GDI 自动回退与黑帧探针；桌面动态可见时 CPU 约 25%–30% → 3.7%–5.9%，不降分辨率、不降色深、不做有损压缩。
-- **overlay 菜单与桌面 CPU 路径减负**：菜单仅在版本变化时重绘并上传纹理；桌面不透明路径改为 32 位整行拷贝，鼠标指针形状缓存 500 ms；`hwrx-overlay` 无图层空帧主动让出 40 ms，桌面自动隐藏时降低配置轮询与显示器枚举。
-- **实测收益（NVIDIA GeForce GTX 1650，1920×1080）**：Venture 游戏期运行时 + 辅助工具 + overlay 合计 CPU 约 153.7% → 28.7%（约省 1.25 个核心），系统总 CPU 49.25% → 41.69%，compose 4.20 ms → 3.17 ms，present 2.79 ms → 1.16 ms；SUPERHOT VR 自动化采样（挂起官方 `posehost` 单独观测我方开销）我方相关进程合计单核 CPU 39.14% → 30.31%（相对 -22.6%），系统总 CPU 19.46% → 17.23%，平均帧率 89.76 → 89.52。性能提升主要来自释放 CPU 与减少运行时干扰，显卡硬件瓶颈不会因运行时优化消失。
+**二、桌面安全、热插拔与应急退出**
 
-**二、V1.1.3 新增与修复**
+- **非华为输出桌面安全窗口**：所选输出不是华为 VR Glass 且开发者开关关闭时，强制使用普通桌面窗口（带任务栏 / 可 Alt+Tab，不置顶、不抢前台、不切独占显示模式），避免选错输出覆盖桌面。
+- **拔出 / 消失保持运行**：所选显示器或眼镜拔出时仅隐藏输出窗口并取消置顶，不退出、不重启、不自动改选其他屏；运行时、合成器与游戏会话继续等待，同一保存标识重新出现后恢复同一个输出窗口，不重启游戏。
+- **应急退出**：新增全局热键 `Ctrl+Alt+Shift+Q`，强制停止运行时并关闭控制中心。
+- **开发者开关**：仅开发者模式显示 `compositor.allow_non_huawei_output`（默认关），标签直接提示应急退出热键；打开后非华为显示器也按正常 VR 输出方式输出；关闭开发者模式时自动隐藏并复位为 `false`。
 
-- **呼出菜单性能监控 HUD**：主菜单「显示 → 性能监控」开启后，在画面下方中间显示一排绿色精简性能数据（水平居中，高度保持视口下方 3/4 处，参考小飞机），适配左右眼相反的 ±90° 网格旋转；FPS 显示主应用（游戏）实际渲染提交帧率（无主应用时显示 `--`），菜单收起后仍保留且不影响游戏层；关闭后停止采样并释放监控资源，不保留独立后台进程。
-- **真机验收补充修复**：性能监控 HUD 按 `vertex_rot` 逆变换回旋转前光学坐标，左右眼文字均为正立；HUD 位置由左下改为画面下方居中（高度不变）；FPS 统计同时覆盖普通提交与 Vulkan 信号量提交路径，排除 overlay 会话；刷新率 70 赫兹在重启运行时后实测生效（日志 effective=70Hz、present 70/s）。
-- **垂直同步（仅控制中心）**：控制中心「显示 → 呈现模式」选择「垂直同步（防撕裂）」（`fifo`，默认）、「低延迟（不撕裂）」（`mailbox`）或「最低延迟（允许撕裂）」（`immediate`），全局生效并持久化到 `hwrx.config.json`；呼出菜单不再提供「垂直同步」项，避免在头显内误触或与主设置重复。
-- **刷新率设置**：控制中心「显示 → 刷新率」支持自动（跟随屏幕）/ 90 赫兹 / 70 赫兹，默认自动；运行时按实际刷新率同步合成器帧间隔，退出运行时恢复切换前的 Windows 显示模式（不广告 `XR_EXT_display_refresh_rate` 扩展）。
-- **输出方式与开发者隐藏项**：画面输出方式保留「直连（无边框全屏，默认）」与「扩展（窗口合成）」；开发者模式额外提供「独占全屏（实验）」隐藏项——自动抑制桌面预览窗并强制保持运行时在前台，选中后预览页不可用，非开发者模式下强制回退直连。所有仅开发者可见的设置名称前统一加【开发者】标记。
-- **图像缓冲数默认 3 张**：首选交换链图像数默认由自动改为 3 张（三重缓冲），实测稳定性与资源占用更均衡；仍为开发者项，可选 1–4 张。
-- **菜单中文化与说明完善**：控制中心与呼出菜单的枚举值不再显示裸英文（如 `fifo` / `mailbox` / `immediate` 改为「垂直同步（防撕裂）」「低延迟（不撕裂）」「最低延迟（允许撕裂）」），选项说明补全；配置文件和日志保留英文枚举值供运行时读取。
-- **零幅度震动过滤**：`huawei_ctrl.c` 跳过幅度为 0 的震动输出，避免无意义 HID 写入与每秒约 180 条日志刷屏，不改变真实震动事件。
-- **CTS 与设置修复**：修复每个应用 `LOCAL_FLOOR` 相对 `LOCAL` 的偏移及 stage 类型判断，修复控制中心保存 `present_mode` 后配置文件缺少双引号的非法 JSON 问题。
-- **图形 API 与扩展**：当前运行时声明 23 项 OpenXR 扩展，D3D11 / D3D12 / Vulkan（Vulkan 1.0/1.1）均已声明并通过定向 CTS 验证；OpenGL 主动不声明（Windows PC VR 内容集中在 D3D11/12/Vulkan，WGL 路径未纳入 CTS 验证）。
-- **验证与继承**：D3D11 全自动 CTS 107 用例 74 通过 / 33 跳过 / 0 失败（49440 断言全部通过）；D3D12、Vulkan、Vulkan2 的扩展启用、`graphicsBindings`、`FrameSubmission` 定向 CTS 全部通过；控制中心设置保存 57/57 通过且非法 JSON 为 0；运行时开关 10 轮压力测试、刷新率切换与退出恢复、缓冲数 3/4 与呈现模式组合测试通过；完整保留 V1.1.2 的升级安装保留个人设置、运行期抢占防护与拦截名单、控制中心保持运行时与自动恢复、面板掉线恢复、32 位运行时、多屏选屏/热插拔等能力。
+**三、安装向导显卡支持选择**
+
+- 向导改为五步：在组件路径与安装位置之间新增「选择显卡与快捷方式打开方式」页（默认不预选、必须选择）：
+  - 「支持」：桌面 / 开始菜单「VRGlass 助手」先打开官方助手并在侧栏附带 OpenXR 切换按钮；
+  - 「不支持」：快捷方式直接打开安装目录 `OpenXR.exe`（运行时控制中心）。
+- 两种方式快捷方式名称与说明一致，`OpenXR.exe`、控制中心 OpenVR 按钮与其他逻辑不变；静默参数新增 `--gpu-official | --gpu-unsupported`。
+
+**四、验证与已知边界**
+
+- 连续 10 轮运行时开关压力测试 10/10 PASS（272.4 s，FIFO、交换链 3 张、无残留）；主菜单设置 56/56 PASS、呼出菜单 16/16 PASS、非法 JSON 0 次；显示输出 `3200x1600` / `1920x1080` 与非华为输出开关分支、应急热键、安装器显卡页逻辑与快捷方式目标均已自动验证。
+- 官方 6DoF 驱动隔离验证：仅在 `posehost` 测试进程内伪装 AMD / 屏蔽 nvapi64 时仍 `Init -> 0`、收到相机帧与有效头显位姿；但 AMD 独显、纯 AMD 显示输出到眼镜面板、真实物理拔插与真实按键仍需 AMD 机器真机验收。硬件到驱动数据链已验证与显卡厂商无关，不代表运行时到显示 API 链路已适配所有支持 Vulkan / D3D11 / D3D12 的独立显卡。
 
 > **非官方声明**
 > 本项目为个人 / 社区开发的开源项目，与华为及其关联公司没有隶属、赞助、授权或官方认可关系。
@@ -98,6 +99,7 @@ V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CT
 - 基于 Monado 25.1.0 的 Windows 原生 OpenXR 运行时，OpenXR API 1.1.65（同时兼容 OpenXR 1.0 应用）。
 - 图形后端：D3D11 / D3D12 / Vulkan（Vulkan 1.0 与 1.1 均可）。
 - 立体投影视图（Stereo），单眼 1600×1600，整屏 3200×1600 @ 90 Hz。
+- 显示输出由用户在控制中心「显示」页手动选择“显卡 + 显示器”组合；运行时按所选输出绑定单显卡 Vulkan ICD，不再自动猜测显卡或显示器。
 - 图形线程走高速直通路径，不引入多余的中间层。
 
 ### 显示与光学对齐
@@ -107,6 +109,7 @@ V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CT
 - eye-to-head 眼位偏置取官方值（y = 0.0111 m）；头部与左右眼视图位姿按“眼位质心”对齐，保证 VIEW 空间位姿与视图质心一致（CTS 检查通过）。
 - 默认 IPD 65 mm，支持多档 IPD（55 / 64 / 71 等实测）与离轴视角模型，面板调节实时生效。
 - 默认 90 Hz，可选自动（跟随屏幕）/ 90 赫兹 / 70 赫兹；切换通过 Windows 显示模式实现并在退出运行时恢复，不广告 `XR_EXT_display_refresh_rate` 扩展。
+- 首次使用须在控制中心「显示」页选择实际连接眼镜的显示输出并保存；未选择或选择失效时拒绝启动并提示重选。非华为输出默认强制桌面安全窗口，可用 `Ctrl+Alt+Shift+Q` 强制退出运行时；所选输出拔出时隐藏窗口并继续运行等待重连。
 
 ### 6DoF / 3DoF 追踪
 
@@ -143,7 +146,7 @@ V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CT
 ### 运行时界面与桌面
 
 - 控制中心 / 参数面板（`hwrx-panel`）：IPD、身高、输入、桌面、预览窗等设置；窗口拖拽时全部内容随窗口宽度等比缩放（DPI 与窗口缩放统一为同一比例，文字矢量重栅格化保持清晰，鼠标命中与绘制严格对位）；可调项使用圆角蓝底 `−` / `+` 按钮。
-- 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。合成器按 PnP ID（`HWV0003` / `HUAWEIAV03`）优先选用眼镜面板，自动选屏优先最大的非主屏；运行时每秒及显示拓扑变化后重新评估首选屏，眼镜拔插后自动把全屏输出迁回眼镜面板。
+- 合成器输出窗口默认不占任务栏（工具窗口，不进 Alt+Tab），任务栏只留控制中心；需要时在控制中心「桌面」页的开发者选项里打开「输出窗口显示在任务栏」，保存后重启运行时生效。合成器严格按 `compositor.display_output` 的保存标识（适配器 + 显示器 PnP ID）选择输出，不再自动选屏或回退；所选输出消失时隐藏窗口继续运行，重连后恢复同一窗口；非华为显示器默认强制普通窗口（带任务栏 / Alt+Tab、不置顶、不独占），仅开发者模式可打开「非华为设备也正常输出」。
 - 桌面镜像窗（`hwrx-desktop` / overlay）：两种模式——放在眼前（观影，纯 2D 屏幕，可调远近、高度、大小、曲率）/ 固定在空间（可调距离、大小；曲率自动禁用并保持平面；「跟随中心」仅 6DoF 可开启，3DoF 自动关闭并不可选，开启后屏幕位置固定在空间但始终正对头部注视方向）。曲率变化时以屏幕中心为锚点保持位置不变。纹理使用所选显示器原生分辨率与宽高比（不裁切），在 VR 中合成 Windows 系统光标；多显示器时在 VR 呼出菜单「切换屏幕」选择镜像的显示器，保存稳定 PnP 显示器 ID（重启 / 插拔 / 编号漂移后仍优先找回原屏）；捕获失败或黑帧回退 GDI 后每 3 秒自动重试 DXGI。
 - 合成器内置桌面预览窗口（`preview.*`）：在 VR 画面中显示应用右眼投影纹理的裁剪画面，仅 VR 运行时可用，支持运行中开关与重置；游戏桌面窗口可缩小到右上角（`window.shrink_game`）。
 - OpenXR API Layer 管理器：控制中心「层管理」页列出显式 / 隐式层并预检，全局启停、按应用规则添加 / 切换 / 删除；隐式层按应用禁用通过各层 manifest 的 `disable_environment` 变量生效；同名 x64 / x86 层统一开关，32 位 x86 层标为不兼容并拒绝启用（已用 VectorXR 0.21.0 与 OFXR Bridge 0.5.0 实测）；HKLM 隐式层操作自动申请管理员；`hwrx-layer.exe` 支持 `--rules` / `--run` 启动注入，默认全关，下一个应用会话生效。
@@ -186,7 +189,7 @@ V1.1.3 已在 V1.1.3-beta 的基础上补齐显示与性能控制项、修复 CT
 
 | 日期 | 图形 API / 范围 | 结果 |
 | --- | --- | --- |
-| 2026-12-29（V1.1.3） | D3D11，`exclude:[interactive]` 自动组（当前发布构建） | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 146.8 s；跳过项为未支持的可选扩展或当前图形插件未启用的扩展 |
+| 2026-12-29（V1.1.3） | D3D11，`exclude:[interactive]` 自动组（V1.1.3 发布构建；V1.1.4-beta 未改 OpenXR API 核心路径，未重跑全量 CTS） | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 146.8 s；跳过项为未支持的可选扩展或当前图形插件未启用的扩展 |
 | 2026-12-29（V1.1.3） | D3D12 / Vulkan / Vulkan2 定向 CTS | `XR_KHR_D3D12_enable`、`XR_KHR_vulkan_enable`、`XR_KHR_vulkan_enable2` 与 `graphicsBindings`、`FrameSubmission` 全部通过（每个用例 1 通过 / 0 失败） |
 | 2026-12-29（V1.1.3） | 运行时扩展审计 | 23 / 23 项可启用；D3D11 / D3D12 / Vulkan 已声明，未声明 OpenGL |
 | 2026-12-23（V1.0 历史） | D3D11，`exclude:[interactive]` 自动组 | 107 用例：74 通过 / 33 跳过；49440 条断言全部通过、0 失败；耗时 143.5 s |
@@ -311,19 +314,20 @@ Huawei-Vrglass-Runtime/
 
 ### 方式 A：安装包安装（推荐）
 
-1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) 下载最新的 V1.1.3 安装包 `HWvrglass-Runtime-V1.1.3-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装说明 `README.txt`。
-2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.3.exe`，启动时会弹出 UAC 提权。
-3. 按中文四步向导完成：
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-beta) 下载最新的 V1.1.4-beta 安装包 `HWvrglass-Runtime-V1.1.4-beta-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.4-beta-使用说明.pdf` 与安装说明 `README.txt`。
+2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.4-beta.exe`，启动时会弹出 UAC 提权。
+3. 按中文五步向导完成：
    - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；
    - 组件路径页：自动检测并确认官方助手 / Steam / SteamVR / 6DoF 驱动四项路径（未检测到的项可手动浏览选择）；
+   - 显卡支持页：选择显卡是否受官方助手支持（默认不预选）；支持时快捷方式打开官方助手及侧栏 OpenXR 按钮，不支持时快捷方式直接打开 `OpenXR.exe`；
    - 安装位置页：默认安装到 `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`，可更改；
    - 点击「安装」释放文件并完成配置。
    - 升级：检测到旧版本时会先确认，备份个人设置（`hwrx.config.json`、`hwrx.desktop.state*`、`profiles\` 头显配置快照、`tools\fusion\profiles\` 自定义手柄档案），完整卸载旧版本后再全新安装并恢复个人设置。
-4. 安装完成后，桌面与开始菜单会出现「VRGlass 助手」快捷方式（先启动官方助手，侧栏附带 OpenXR 切换按钮）；安装根目录同时提供 `OpenXR.exe`，可直接启动控制中心并进入 OpenXR 运行时。
+4. 安装完成后，桌面与开始菜单会出现「VRGlass 助手」快捷方式，名称和说明保持一致；打开目标按第 3 步选择：支持官方助手时先启动官方助手（侧栏附带 OpenXR 切换按钮），不支持时直接启动安装根目录的 `OpenXR.exe` 运行时控制中心。安装根目录始终提供 `OpenXR.exe` 供直接启动。
 
 安装向导会写入 `assistant_dir.txt` 与 `env_paths.txt`，注册计划任务 `HwrxSetOpenXR`（免 UAC 切换 OpenXR 运行时）与 `HwrxStopConflicts`（高权限关闭官方助手 / SteamVR），将本运行时设为系统 OpenXR 运行时（原设置自动备份），并把 `<安装目录>\tools` 加入用户 PATH。
 
-> 安装包与使用说明的校验和以 Release 页与 `SHA256SUMS.txt` 为准。
+> 安装包与使用说明的校验和以压缩包内 `SHA256SUMS.txt` 为准（V1.1.4-beta 的 Release 仅提供一个压缩包附件）。
 
 ### 方式 B：便携目录运行（从 Release 载荷目录）
 
@@ -349,6 +353,7 @@ Huawei-Vrglass-Runtime/
 
 ### 运行
 
+- 首次启动前先打开控制中心「显示」页，在“显示输出（手动选择）”列表中选择实际连接眼镜的“显卡 + 显示器”组合并点击「保存并重启运行时」；未选择或保存项当前不可用时会提示并保持运行时停止，不会自动改用其他显示器。
 - 启动运行时后，在控制中心点击切换按钮（或在官方助手侧栏点击 OpenXR 按钮）即可在“官方助手 / 本运行时”之间切换；也可直接运行安装目录根部的 `OpenXR.exe`。官方助手已打开时，`OpenXR.exe` 会显示「官方助手已打开，请关闭」并等待其关闭后继续启动。
 - 随后直接从 Steam 或命令行启动 OpenXR 应用，应用会使用本运行时（`install-openxr.ps1` 安装后由系统 `ActiveRuntime` 指向本运行时）。
 
@@ -387,7 +392,9 @@ Huawei-Vrglass-Runtime/
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `gpu_index` | 整数 \| null | `null` | 强制合成器使用的 GPU 索引（`XRT_COMPOSITOR_FORCE_GPU_INDEX`） |
+| `display_output` | 字符串 | `""` | 手动选择的显示输出稳定标识（`HWRX_OUTPUT|1|<适配器PnP>|<显示器PnP>|<设备名>`，映射 `XRT_COMPOSITOR_MONITOR`）；默认空，不自动识别或回退；未选择 / 不可用时运行时不启动 |
+| `allow_non_huawei_output` | 布尔 | `false` | 仅开发者模式可见的「非华为设备也正常输出」（`HWRX_ALLOW_NON_HUAWEI_OUTPUT`）；关闭时非华为输出强制普通窗口，打开后按正常 VR 输出，非开发者模式下自动复位 `false` |
+| `gpu_index` | 整数 \| null | `null` | 强制合成器使用的 GPU 索引（`XRT_COMPOSITOR_FORCE_GPU_INDEX`）；手动选择显示输出时 `run_runtime.ps1` 会按所选适配器绑定单显卡 Vulkan ICD |
 | `client_gpu_index` | 整数 \| null | `null` | 强制客户端（应用）使用的 GPU 索引 |
 | `desired_mode` | 整数 \| null | `null` | 期望的显示模式索引 |
 | `present_mode` | 字符串 | `"fifo"` | 呈现模式；界面显示为「垂直同步（防撕裂）」（fifo）/「低延迟（不撕裂）」（mailbox）/「最低延迟（允许撕裂）」（immediate） |
@@ -569,9 +576,10 @@ python tools\hwrx_config.py --force    # 配置文件的优先级高于 shell �
 ### 安装程序
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.3.exe                     # 图形向导（默认）
+HWvrglass-Runtime-Setup-V1.1.4-beta.exe                # 图形向导（默认）
   --check <输出文件>                                          # 检测本机组件并输出结果
-  --install <目录> [--no-shortcuts] [--no-system]             # 静默安装到指定目录（自动测试用）
+  --install <目录> [--no-shortcuts] [--no-system] [--gpu-official | --gpu-unsupported]
+                                                              # 静默安装；--gpu-unsupported 快捷方式直接打开 OpenXR.exe
 ```
 
 安装目录内的 `uninstall.exe` 负责卸载：停止运行时进程、恢复原 OpenXR 设置、删除计划任务 `HwrxSetOpenXR` / `HwrxStopConflicts` 与 PATH 项、删除桌面 / 开始菜单快捷方式并删除整个安装目录（不会保留个人设置）。覆盖安装新版本时，安装向导会先完整卸载旧版本，再安装新版本并恢复个人设置（配置、桌面/校准状态、头显配置快照与自定义手柄档案）。
@@ -630,7 +638,7 @@ set HWRX_DIAG_RAW=1
 
 核实方式：看 `fakehost.log` 最后一行 `done, polls=N elapsed=…ms avg=… Hz`，正常应 ≥ 150 Hz；`hwrx-3dof.exe simulate` 的发布节拍实测约 450~480 Hz。3DoF 姿态与 6DoF 一样从采样时间外推到显示时刻（上限一帧，角速度取眼镜 IMU，位置不外推）。
 
-`hwrx-fusion.exe` 与上述两个进程同法处理：可在日志中观察其 `Sleep(8)` 轮询节拍（此项已在 V1.1.3 真机验收中确认）。桌面模式窗口 `hwrx-desktop.exe` 同样调用 `timeBeginPeriod(1)`，使其按 90 Hz 排程的 `Sleep(11)` 从约 64 Hz 恢复到约 11.5 ms 节拍。
+`hwrx-fusion.exe` 与上述两个进程同法处理：可在日志中观察其 `Sleep(8)` 轮询节拍（此项已在 V1.1.3 真机验收中确认，V1.1.4-beta 未改动）。桌面模式窗口 `hwrx-desktop.exe` 同样调用 `timeBeginPeriod(1)`，使其按 90 Hz 排程的 `Sleep(11)` 从约 64 Hz 恢复到约 11.5 ms 节拍。
 
 ### 可选的位姿测量与调优环境变量
 
@@ -651,7 +659,7 @@ set HWRX_DIAG_RAW=1
 仓库不包含编译好的二进制。发布时将自行编译的 exe / dll 与 `packaging/` 组合为如下目录（**不得**放入任何华为官方文件、SteamVR 文件、日志或个人配置）：
 
 ```text
-HWvrglass-Runtime-V1.1.3/
+HWvrglass-Runtime-V1.1.4-beta/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # build_installer.cmd 编译后放入
@@ -687,9 +695,10 @@ installer\build_installer.cmd <发布目录> <输出exe>
 
 ### 发布附件
 
-- 当前对外版本：`V1.1.3`
-  - 下载包 `HWvrglass-Runtime-V1.1.3-Setup.zip`：包含 `HWvrglass-Runtime-Setup-V1.1.3.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf` 与安装速查 `README.txt`。
-  - SHA256 见 Release 页 `SHA256SUMS.txt`。
+- 当前对外版本：`V1.1.4-beta`（测试版）
+  - 下载包 `HWvrglass-Runtime-V1.1.4-beta-Setup.zip`（Release 唯一附件）：包含 `HWvrglass-Runtime-Setup-V1.1.4-beta.exe`、中文使用说明 `Huawei-Vrglass-Runtime-V1.1.4-beta-使用说明.pdf`、安装速查 `README.txt` 与 `SHA256SUMS.txt`。
+  - 首次安装或升级后必须先打开控制中心「显示」页选择实际连接眼镜的“显卡 + 显示器”输出并保存；未选择或保存项不可用时运行时不启动。
+  - SHA256 见压缩包内 `SHA256SUMS.txt`（Release 说明同步列出）。
 - 历史版本：V1.0（发布附件沿用旧项目名 `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`，不再更名）
 
 ---

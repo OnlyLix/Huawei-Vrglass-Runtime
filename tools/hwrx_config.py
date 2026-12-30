@@ -39,6 +39,11 @@ MAPPING = [
     ("compositor", "desired_mode", "XRT_COMPOSITOR_DESIRED_MODE", "num"),
     ("compositor", "present_mode", "XRT_COMPOSITOR_PRESENT_MODE", "str"),
     ("compositor", "refresh_hz", "HWRX_REFRESH_HZ", "str"),
+    # 用户手动选择的显示输出（HWRX_OUTPUT|1|适配器|显示器|设备名）。默认空：
+    # 未选择时不输出该变量，运行时拒绝启动，不再自动识别或改用其他显示器。
+    ("compositor", "display_output", "XRT_COMPOSITOR_MONITOR", "str"),
+    # 仅开发者选项「非华为设备也正常输出」：设为 true 时非华为显示器也按正常 VR 输出方式输出。
+    ("compositor", "allow_non_huawei_output", "HWRX_ALLOW_NON_HUAWEI_OUTPUT", "bool"),
     ("compositor", "exclusive", "XRT_COMPOSITOR_EXCLUSIVE", "flag"),
     ("compositor", "preferred_image_count", "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", "num"),
     ("compositor", "use_display_timing", "XRT_COMPOSITOR_USE_DISPLAY_TIMING", "bool"),
@@ -150,6 +155,10 @@ def fmt(value, kind):
 def enabled(value, kind):
     """Should this row be emitted at all?"""
     if value is None:
+        return False
+    if kind == "str" and str(value).strip() == "":
+        # 空字符串等同于“未设置”，尤其是 compositor.display_output 默认空：
+        # 不能把 XRT_COMPOSITOR_MONITOR 设成空串后让旧逻辑误以为有选择。
         return False
     if kind == "flag":
         return bool(value)

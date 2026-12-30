@@ -160,6 +160,194 @@ typedef BOOL(WINAPI* CreateProcessW_t)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, L
 typedef int(WINAPI* MessageBoxA_t)(HWND, LPCSTR, LPCSTR, UINT);
 typedef int(WINAPI* MessageBoxW_t)(HWND, LPCWSTR, LPCWSTR, UINT);
 
+// ---- Test-only GPU identity shim ----------------------------------------
+// This is intentionally confined to the IAT of the official driver DLL inside
+// posehost.exe. It never changes the system registry, display stack, or any
+// other process, so monado-service and external tools still see the real GPU.
+// Enabled only by HWRX_TEST_FAKE_GPU (e.g. "3060" or "AMD"); logging only by
+// HWRX_TEST_GPU_LOG=1. Default: completely inactive.
+typedef BOOL(WINAPI* EnumDisplayDevicesA_t)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
+static EnumDisplayDevicesA_t real_EnumDisplayDevicesA = nullptr;
+static char g_test_fake_gpu[128] = {0};
+static bool g_test_gpu_log = false;
+static bool g_test_gpu_inited = false;
+
+static void test_gpu_shim_init()
+{
+    if (g_test_gpu_inited) return;
+    g_test_gpu_inited = true;
+    size_t n = 0;
+    if (getenv_s(&n, g_test_fake_gpu, sizeof(g_test_fake_gpu), "HWRX_TEST_FAKE_GPU") != 0 || n == 0) {
+        g_test_fake_gpu[0] = 0;
+    }
+    char b[16] = {0};
+    if (getenv_s(&n, b, sizeof(b), "HWRX_TEST_GPU_LOG") == 0 && n > 0 && atoi(b) != 0) {
+        g_test_gpu_log = true;
+    }
+}
+
+static bool gpu_adapter_string(const DISPLAY_DEVICEA* dd)
+{
+    if (!dd) return false;
+    if (strstr(dd->DeviceID, "PCI\\VEN_") != nullptr) return true;
+    const char* s = dd->DeviceString;
+    return strstr(s, "NVIDIA") || strstr(s, "GeForce") || strstr(s, "GTX") || strstr(s, "RTX") ||
+           strstr(s, "AMD") || strstr(s, "Radeon") || strstr(s, "Intel");
+}
+
+static BOOL WINAPI guard_EnumDisplayDevicesA(LPCSTR lpDevice, DWORD iDevNum,
+                                             DISPLAY_DEVICEA* lpDisplayDevice, DWORD dwFlags)
+{
+    if (!real_EnumDisplayDevicesA) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    BOOL r = real_EnumDisplayDevicesA(lpDevice, iDevNum, lpDisplayDevice, dwFlags);
+    if (!r || !lpDisplayDevice) return r;
+    test_gpu_shim_init();
+    bool adapter = gpu_adapter_string(lpDisplayDevice);
+    if (g_test_gpu_log || g_test_fake_gpu[0]) {
+        logf_("GPUSPOOF EnumDisplayDevicesA(%s,%lu) adapter=%d name='%s' str='%s' id='%s' flags=0x%lx",
+              lpDevice ? lpDevice : "(null)", (unsigned long)iDevNum, adapter ? 1 : 0,
+              lpDisplayDevice->DeviceName, lpDisplayDevice->DeviceString,
+              lpDisplayDevice->DeviceID, (unsigned long)lpDisplayDevice->StateFlags);
+    }
+    if (!adapter || !g_test_fake_gpu[0]) return r;
+
+    const char* fake_str = nullptr;
+    const char* fake_id = nullptr;
+    if (_stricmp(g_test_fake_gpu, "3060") == 0) {
+        fake_str = "NVIDIA GeForce RTX 3060";
+        fake_id = "PCI\\VEN_10DE&DEV_2504&SUBSYS_00000000&REV_A1";
+    } else if (_stricmp(g_test_fake_gpu, "AMD") == 0) {
+        fake_str = "AMD Radeon RX 7900 XTX";
+        fake_id = "PCI\\VEN_1002&DEV_744C&SUBSYS_00000000&REV_C8";
+    } else {
+        fake_str = g_test_fake_gpu;
+        fake_id = nullptr;
+    }
+    if (fake_str) {
+        strncpy_s(lpDisplayDevice->DeviceString, sizeof(lpDisplayDevice->DeviceString), fake_str, _TRUNCATE);
+    }
+    if (fake_id) {
+        strncpy_s(lpDisplayDevice->DeviceID, sizeof(lpDisplayDevice->DeviceID), fake_id, _TRUNCATE);
+    }
+    logf_("GPUSPOOF rewrote adapter str='%s' id='%s'", lpDisplayDevice->DeviceString, lpDisplayDevice->DeviceID);
+    return r;
+}
+
+// Test-only: log/optionally block dynamic GPU-vendor libraries (nvapi64.dll)
+// inside the driver process, and log the driver's registry queries so the
+// isolation test can see whether it actually probes GPU identity.
+typedef HMODULE(WINAPI* LoadLibraryA_t)(LPCSTR);
+typedef HMODULE(WINAPI* LoadLibraryW_t)(LPCWSTR);
+typedef HMODULE(WINAPI* LoadLibraryExW_t)(LPCWSTR, HANDLE, DWORD);
+typedef LONG(WINAPI* RegOpenKeyExA_t)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+typedef LONG(WINAPI* RegQueryValueExA_t)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static LoadLibraryA_t real_LoadLibraryA_guard = nullptr;
+static LoadLibraryW_t real_LoadLibraryW_guard = nullptr;
+static LoadLibraryExW_t real_LoadLibraryExW_guard = nullptr;
+static RegOpenKeyExA_t real_RegOpenKeyExA_guard = nullptr;
+static RegQueryValueExA_t real_RegQueryValueExA_guard = nullptr;
+
+static bool test_block_nvapi()
+{
+    char b[16] = {0};
+    size_t n = 0;
+    if (getenv_s(&n, b, sizeof(b), "HWRX_TEST_BLOCK_NVAPI") == 0 && n > 0 && atoi(b) != 0) return true;
+    return false;
+}
+
+static bool name_is_nvapi_a(const char* n)
+{
+    if (!n) return false;
+    std::string t(n);
+    for (auto& c : t) c = (char)tolower((unsigned char)c);
+    size_t p = t.find_last_of("\\/");
+    std::string base = (p == std::string::npos) ? t : t.substr(p + 1);
+    return base.rfind("nvapi", 0) == 0 && base.find(".dll") != std::string::npos;
+}
+
+static bool name_is_nvapi_w(const wchar_t* n)
+{
+    if (!n) return false;
+    char buf[1024];
+    size_t out = 0;
+    wcstombs_s(&out, buf, sizeof(buf), n, _TRUNCATE);
+    return name_is_nvapi_a(buf);
+}
+
+static HMODULE WINAPI guard_LoadLibraryA(LPCSTR name)
+{
+    test_gpu_shim_init();
+    if (g_test_fake_gpu[0] && test_block_nvapi() && name_is_nvapi_a(name)) {
+        logf_("GPUSPOOF blocked LoadLibraryA(\"%s\") -> ERROR_MOD_NOT_FOUND", name ? name : "");
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return nullptr;
+    }
+    HMODULE h = real_LoadLibraryA_guard ? real_LoadLibraryA_guard(name) : nullptr;
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        logf_("GPUSPOOF LoadLibraryA(\"%s\") -> %p err=%lu", name ? name : "", (void*)h, GetLastError());
+    }
+    return h;
+}
+
+static HMODULE WINAPI guard_LoadLibraryW(LPCWSTR name)
+{
+    test_gpu_shim_init();
+    if (g_test_fake_gpu[0] && test_block_nvapi() && name_is_nvapi_w(name)) {
+        logf_("GPUSPOOF blocked LoadLibraryW(nvapi) -> ERROR_MOD_NOT_FOUND");
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return nullptr;
+    }
+    HMODULE h = real_LoadLibraryW_guard ? real_LoadLibraryW_guard(name) : nullptr;
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        char buf[1024];
+        size_t out = 0;
+        wcstombs_s(&out, buf, sizeof(buf), name ? name : L"", _TRUNCATE);
+        logf_("GPUSPOOF LoadLibraryW(\"%s\") -> %p", buf, (void*)h);
+    }
+    return h;
+}
+
+static HMODULE WINAPI guard_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
+{
+    test_gpu_shim_init();
+    if (g_test_fake_gpu[0] && test_block_nvapi() && name_is_nvapi_w(name)) {
+        logf_("GPUSPOOF blocked LoadLibraryExW(nvapi, flags=0x%lx) -> ERROR_MOD_NOT_FOUND", (unsigned long)flags);
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return nullptr;
+    }
+    HMODULE h = real_LoadLibraryExW_guard ? real_LoadLibraryExW_guard(name, file, flags) : nullptr;
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        char buf[1024];
+        size_t out = 0;
+        wcstombs_s(&out, buf, sizeof(buf), name ? name : L"", _TRUNCATE);
+        logf_("GPUSPOOF LoadLibraryExW(\"%s\", flags=0x%lx) -> %p", buf, (unsigned long)flags, (void*)h);
+    }
+    return h;
+}
+
+static LONG WINAPI guard_RegOpenKeyExA(HKEY root, LPCSTR subkey, DWORD options, REGSAM sam, PHKEY out)
+{
+    LONG r = real_RegOpenKeyExA_guard ? real_RegOpenKeyExA_guard(root, subkey, options, sam, out) : ERROR_CALL_NOT_IMPLEMENTED;
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        logf_("GPUSPOOF RegOpenKeyExA(subkey=\"%s\", sam=0x%x) -> %ld", subkey ? subkey : "", (unsigned)sam, r);
+    }
+    return r;
+}
+
+static LONG WINAPI guard_RegQueryValueExA(HKEY key, LPCSTR value, LPDWORD reserved, LPDWORD type, LPBYTE data, LPDWORD size)
+{
+    LONG r = real_RegQueryValueExA_guard ? real_RegQueryValueExA_guard(key, value, reserved, type, data, size) : ERROR_CALL_NOT_IMPLEMENTED;
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        char v[260] = {0};
+        if (value) strncpy_s(v, sizeof(v), value, _TRUNCATE);
+        logf_("GPUSPOOF RegQueryValueExA(value=\"%s\") -> %ld", v, r);
+    }
+    return r;
+}
+
 static ShellExecuteA_t real_ShellExecuteA = nullptr;
 static ShellExecuteW_t real_ShellExecuteW = nullptr;
 static CreateProcessA_t real_CreateProcessA = nullptr;
@@ -313,4 +501,31 @@ host_install_launch_guard(HMODULE driver)
                  (void**)&real_MessageBoxA);
     patch_import(driver, "USER32.dll", "MessageBoxW", (void*)guard_MessageBoxW,
                  (void**)&real_MessageBoxW);
+    // Test-only GPU identity shim: only this official driver DLL's USER32
+    // import is redirected inside posehost; no patch at all unless env enables it.
+    test_gpu_shim_init();
+    if (g_test_fake_gpu[0] || g_test_gpu_log) {
+        if (patch_import(driver, "USER32.dll", "EnumDisplayDevicesA", (void*)guard_EnumDisplayDevicesA,
+                         (void**)&real_EnumDisplayDevicesA)) {
+            if (g_test_fake_gpu[0]) {
+                logf_("GPUSPOOF enabled target=%s (driver DLL IAT only; process-local)", g_test_fake_gpu);
+            } else {
+                logf_("GPUSPOOF logging enabled (no rewrite)");
+            }
+        } else {
+            logf_("GPUSPOOF EnumDisplayDevicesA import not found in driver DLL");
+        }
+        // Isolation-test instrumentation: observe (and optionally block nvapi)
+        // the driver's dynamic GPU-related calls; all confined to this process.
+        patch_import(driver, "KERNEL32.dll", "LoadLibraryA", (void*)guard_LoadLibraryA,
+                     (void**)&real_LoadLibraryA_guard);
+        patch_import(driver, "KERNEL32.dll", "LoadLibraryW", (void*)guard_LoadLibraryW,
+                     (void**)&real_LoadLibraryW_guard);
+        patch_import(driver, "KERNEL32.dll", "LoadLibraryExW", (void*)guard_LoadLibraryExW,
+                     (void**)&real_LoadLibraryExW_guard);
+        patch_import(driver, "ADVAPI32.dll", "RegOpenKeyExA", (void*)guard_RegOpenKeyExA,
+                     (void**)&real_RegOpenKeyExA_guard);
+        patch_import(driver, "ADVAPI32.dll", "RegQueryValueExA", (void*)guard_RegQueryValueExA,
+                     (void**)&real_RegQueryValueExA_guard);
+    }
 }

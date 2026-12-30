@@ -2,43 +2,44 @@
 
 > A native Windows OpenXR runtime for HUAWEI VR Glass (CV10) — unofficial community project, based on Monado 25.1.0, supporting 3DoF with the headset alone and 6DoF with the official 6DoF kit.
 
-![Version](https://img.shields.io/badge/version-V1.1.3-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
+![Version](https://img.shields.io/badge/version-V1.1.4--beta-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.3** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.4-beta** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-beta) · [中文说明](README.md) · [CHANGELOG](CHANGELOG.txt)
 
 - Project name: `Huawei-Vrglass-Runtime` (in use since V1.1.0; V1.0 release artifacts and the V1.1.x installer executable keep the old name `HWvrglass-Runtime`)
-- Current release: `V1.1.3` (formal release; previous prerelease: `V1.1.3-beta`; previous stable release: `V1.1.2`; the original V1.1 is now numbered `V1.1.0`)
+- Current release: `V1.1.4-beta` (test release; previous stable release: `V1.1.3`; the original V1.1 is now numbered `V1.1.0`)
 - Repository: `https://github.com/OnlyLix/Huawei-Vrglass-Runtime`
 
-> The V1.1.3 download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
+> The V1.1.4-beta download package includes a Chinese user manual (`Huawei-Vrglass-Runtime-V1.1.4-beta-使用说明.pdf`) covering the control center, in-VR menus, calibration space, desktop mode, preview window, layer manager, and troubleshooting. This README keeps the complete configuration reference and developer documentation in English.
 
-### V1.1.3 highlights
+### V1.1.4-beta highlights
 
-**Release goal: make our runtime and overlays deliver frames as efficiently and losslessly as possible, reduce runtime-side overhead, and leave more performance headroom for games.**
+**Release goal: remove the runtime's dependence on the official Huawei assistant's GPU check by letting the user explicitly choose the GPU + display output connected to the headset in the control center, and bind the single-GPU Vulkan ICD for that selected output — so non-officially-supported and hybrid-GPU setups can reach a working display path through an explicit choice. A wrong selection or an unplugged headset must not cover the desktop or restart the game. This is a test release; it does not claim compatibility with every discrete GPU.**
 
-V1.1.3 adds the remaining display / performance controls on top of V1.1.3-beta, fixes the CTS and settings-persistence issues, and completes automated regression and on-device acceptance. The release goal remains efficient, lossless frame delivery with lower runtime overhead and more GPU headroom for games.
+**1. Manual display-output selection and multi-GPU support**
 
-**1. Runtime and overlay efficiency (from V1.1.3-beta, included in V1.1.3)**
+- **Explicit manual selection**: new `compositor.display_output` (default empty). The runtime no longer auto-detects a GPU/headset or silently falls back to another monitor. Control Center → Display lists every detected adapter + monitor pair, marks only the most likely candidates (【Most likely / Possible】), selects nothing by default, and saves the user's choice to `hwrx.config.json` and the per-headset profile. If nothing is selected, or the saved item is missing/unavailable, the runtime refuses to start with a clear message (`exit 6`) and the control center guides the user back to the Display page.
+- **Single-GPU Vulkan ICD binding**: `run_runtime.ps1` parses the selected output token's adapter VEN/DEV, resolves that adapter's Vulkan ICD JSON, and sets `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` inside the runtime process only (never overriding explicit user env vars or touching the registry). This fixes the restart loop on an NVIDIA + AMD iGPU hybrid machine where selecting the AMD iGPU made `vkEnumeratePhysicalDevices` return `VK_INCOMPLETE count=0`.
+- **VR Glass output detection**: a Huawei VR Glass output matches `HWV0003` / `HUAWEIAV03` / `VR Glass` / `VRGlass` **or** a current resolution of `3200x1600`; the same rule is used for candidate ordering, the “most likely” mark, and normal-VR-output vs desktop-safe-window selection.
 
-- **No idle spin in the runtime window message thread**: the `monado-service` Windows message loop now blocks in `MsgWaitForMultipleObjectsEx` instead of spinning in `PeekMessageW` (wakes immediately on messages, 100 ms idle timeout, drains the thread queue). Gameplay `monado-service` CPU drops from about 112.9% to 15.6%.
-- **Lighter helper processes**: `hwrx-watch` caches per-PID module scans (negative TTL 30 s, 1 s main loop, 3000 ms heartbeat threshold), `hwrx-panel` merges process snapshots and skips hidden-state refreshes (2 s hidden timer / 30 s device probe), `hwrx-guard` uses process snapshots, a 30 s path cache and 500 ms polling, and `posehost` only throttles repeated `HOST haptic event` log lines without changing haptics. The official driver is untouched.
-- **Desktop overlay GPU direct path**: desktop frames skip GPU→CPU readback, row conversion and the 8 MB upload; the DXGI Desktop Duplication frame is copied on the same D3D11 device into a persistent GPU texture and blitted by a fullscreen shader into the OpenXR sRGB swapchain texture, with the cursor drawn as a separate quad. CPU/GDI fallback and black-frame probing remain. Dynamically visible desktop CPU drops from about 25%–30% to 3.7%–5.9%, without lowering resolution, color depth or introducing lossy compression.
-- **Lighter overlay menu and desktop CPU paths**: the menu only redraws when its version changes; the opaque desktop path uses 32-bit row copies and caches cursor shapes for 500 ms; `hwrx-overlay` yields 40 ms on empty frames and lowers config / monitor polling while the desktop is auto-hidden.
-- **Measured results (NVIDIA GeForce GTX 1650, 1920×1080)**: during Venture gameplay, runtime + helpers + overlays combined CPU drops from about 153.7% to 28.7% (about 1.25 cores saved), total system CPU from 49.25% to 41.69%, compose from 4.20 ms to 3.17 ms, present from 2.79 ms to 1.16 ms. In SUPERHOT VR automated sampling (official `posehost` suspended to isolate our overhead), our combined single-core CPU drops from 39.14% to 30.31% (about -22.6% relative), total system CPU from 19.46% to 17.23%, average fps from 89.76 to 89.52. The gains come from freeing CPU and reducing runtime interference; they do not remove a GPU hardware bottleneck.
+**2. Desktop safety, hot-plug and emergency exit**
 
-**2. New in V1.1.3 and fixes**
+- **Desktop-safe window for non-Huawei outputs**: when the selected output is not a Huawei VR Glass and the developer switch is off, the compositor forces a normal desktop window (`WS_OVERLAPPEDWINDOW`: taskbar / Alt+Tab available, not topmost, no foreground grab, no exclusive display-mode change).
+- **Unplug / disappear keeps running**: if the selected monitor or glasses disappear, the output window is hidden and un-topped instead of exiting, restarting, or switching to another monitor; the runtime, compositor, and game session keep waiting, and the same output window is restored when the same saved identity reappears (even if the device name changes).
+- **Emergency exit**: global hotkey `Ctrl+Alt+Shift+Q` force-stops the runtime and closes the control center.
+- **Developer switch**: developer-mode-only `compositor.allow_non_huawei_output` (default off) is labeled with the emergency hotkey; when on, non-Huawei outputs use the normal VR output path. Turning developer mode off hides and resets it to `false`.
 
-- **In-VR performance HUD**: the main menu item Display → Performance Monitor shows a compact row of green metrics centered horizontally in the lower part of the view (height kept at 3/4 down the viewport, similar to MSI Afterburner); it compensates for the opposite ±90° per-eye mesh rotation, and FPS reports the main application's actual rendered frame submission rate (shows `--` when no main app is submitting). It stays visible after the menu closes without obstructing the game layer; turning it off stops sampling and releases monitor resources, with no separate background process.
-- **On-device acceptance fixes**: HUD text is mapped back to pre-rotation optical coordinates via the inverse `vertex_rot` so both eyes are upright; HUD position moved from lower-left to bottom-center (same height); FPS counts both normal and Vulkan semaphore submission paths while excluding overlay sessions; 70 Hz refresh rate verified after restarting the runtime (log effective=70Hz, present 70/s).
-- **VSync (Control Center only)**: Control Center → Display → Present Mode selects VSync / tear-free (`fifo`, default), Low latency / tear-free (`mailbox`), or Lowest latency / tearing allowed (`immediate`); it is global and persisted to `hwrx.config.json`. The in-VR quick menu no longer offers a VSync row, avoiding accidental toggles in the headset and duplicated controls.
-- **Refresh-rate setting**: Control Center → Display → Refresh Rate offers Auto (follow display) / 90 Hz / 70 Hz, default Auto. The runtime syncs the compositor frame interval to the effective rate and restores the previous Windows display mode when the runtime exits (it does not advertise `XR_EXT_display_refresh_rate`).
-- **Output modes and developer-only hidden options**: Display Output keeps Direct (borderless fullscreen, default) and Extended (windowed composition); Developer mode adds Experimental Exclusive Fullscreen, which automatically suppresses the desktop preview window and forces the runtime to stay foreground, disables the Preview page while selected, and falls back to Direct when Developer mode is off. Every developer-only setting is prefixed with a 【Developer】 marker in the UI.
-- **Default swapchain image count 3**: `preferred_image_count` now defaults to 3 (triple buffering) for a better balance of stability and resource use; still a developer option selectable from 1 to 4.
-- **Chinese labels and clearer descriptions**: Control Center and in-VR menu option labels no longer expose raw English enums such as `fifo` / `mailbox` / `immediate` (shown as Chinese descriptions); the config file and logs keep the raw enum values for the runtime.
-- **Zero-amplitude haptic filtering**: `huawei_ctrl.c` skips zero-amplitude haptic output, eliminating pointless HID writes and about 180 log lines per second without changing real haptic events.
-- **CTS and settings fixes**: fixed the per-app `LOCAL_FLOOR` offset relative to `LOCAL` and stage-type handling; fixed the missing quotes that made the config JSON invalid after saving `present_mode`.
-- **Graphics APIs and extensions**: the runtime advertises 23 OpenXR extensions. D3D11 / D3D12 / Vulkan (Vulkan 1.0/1.1) are advertised and verified by targeted CTS runs; OpenGL is intentionally not advertised because Windows PC VR content uses D3D11/12/Vulkan and the WGL path is not part of our CTS verification.
-- **Verification and inherited features**: D3D11 automated CTS has 107 cases: 74 passed / 33 skipped / 0 failed with all 49,440 assertions passing; targeted D3D12, Vulkan and Vulkan2 extension, `graphicsBindings` and `FrameSubmission` CTS cases all pass; Control Center settings save 57/57 with zero invalid JSON; 10-round runtime switch stress, refresh-rate switching / restore, and swapchain 3/4 × present-mode matrices pass. All V1.1.2 capabilities remain: upgrade install preserving personal settings, runtime hijack guard and blocklist, Control Center runtime keep-alive and auto recovery, phantom-panel recovery, 32-bit runtime, multi-monitor selection / hot-plug.
+**3. Installer GPU-support choice**
+
+- The wizard is now five steps and adds a “GPU support & shortcut target” page between component paths and install location (nothing preselected; required to continue):
+  - Supported → the desktop / Start menu “VRGlass 助手” shortcut opens the official assistant first, with the sidebar OpenXR button;
+  - Unsupported → the shortcut directly opens `OpenXR.exe` (runtime control center).
+- Shortcut names and descriptions stay consistent, and `OpenXR.exe`, the control center's OpenVR button, and other logic are unchanged. Silent options gain `--gpu-official | --gpu-unsupported`.
+
+**4. Verification and known boundaries**
+
+- Automated checks: 10/10 runtime start/stop stress rounds passed (272.4 s, FIFO, 3 swapchain images, no leftover processes); main-menu settings 56/56 passed, in-VR menu 16/16 passed, zero invalid JSON; display-output branches for `3200x1600` / `1920x1080`, the developer non-Huawei switch, emergency hotkey, and installer GPU page / shortcut targets were verified.
+- Official 6DoF driver isolation: spoofing AMD and blocking nvapi64 only inside a test `posehost` process still gave `Init -> 0`, camera frames, and valid headset poses. However an AMD dGPU, a pure-AMD display path to the glasses panel, physical hot-plug, and real key presses still require real-machine validation on AMD hardware. The hardware-to-driver data chain is independent of GPU vendor; this does not mean the runtime-to-display API path is compatible with every Vulkan / D3D11 / D3D12 discrete GPU.
 
 > **Unofficial notice**
 > This is an open-source project developed by individuals / the community. It is not affiliated with, sponsored by, authorized by, or endorsed by Huawei or its affiliates.
@@ -98,6 +99,7 @@ Core capabilities:
 - Native Windows OpenXR runtime based on Monado 25.1.0, OpenXR OpenXR API 1.1.65 (also compatible with OpenXR 1.0 applications).
 - Graphics backends: D3D11 / D3D12 / Vulkan (both Vulkan 1.0 and 1.1 work).
 - Stereo projection views: 1600×1600 per eye, 3200×1600 @ 90 Hz whole panel.
+- Display output is manually chosen by the user as a GPU + monitor pair in Control Center → Display; the runtime binds the single-GPU Vulkan ICD for that choice instead of guessing GPU or monitor.
 - Graphics thread uses a direct passthrough path without unnecessary intermediate layers.
 
 ### Display and Optics Alignment
@@ -107,6 +109,7 @@ Core capabilities:
 - Eye-to-head offset uses the official value (y = 0.0111 m); head and left/right eye view poses are aligned to the eye-position centroid so that VIEW-space poses match the view centroid (verified by CTS).
 - Default IPD 65 mm; multiple IPD settings (55 / 64 / 71 measured) and an off-axis view model are supported, with live changes from the control center.
 - Default 90 Hz, selectable Auto (follow display) / 90 Hz / 70 Hz; switching is implemented through the Windows display mode and restored on runtime exit; `XR_EXT_display_refresh_rate` is not advertised.
+- First-time setup requires selecting the display output actually connected to the glasses in Control Center → Display and saving it; if unselected or unavailable, the runtime refuses to start and asks for a new selection. Non-Huawei outputs use a desktop-safe window by default, with `Ctrl+Alt+Shift+Q` as an emergency runtime stop; if the selected output disappears, the window hides while the runtime keeps waiting for reconnection.
 
 ### 6DoF / 3DoF Tracking
 
@@ -143,7 +146,7 @@ Core capabilities:
 ### Runtime UI and Desktop
 
 - Control center / settings panel (`hwrx-panel`): IPD, height, input, desktop, preview window, and other settings.
-- The compositor output window does not appear on the taskbar by default (tool window, not in Alt+Tab); only the control center remains on the taskbar. If needed, enable “Show output window in taskbar” under Developer Options on the Desktop page; restart the runtime after saving.
+- The compositor output window does not appear on the taskbar by default (tool window, not in Alt+Tab); only the control center remains on the taskbar. If needed, enable “Show output window in taskbar” under Developer Options on the Desktop page; restart the runtime after saving. The compositor follows `compositor.display_output` (adapter + monitor PnP ID) strictly and no longer auto-selects or falls back; when the selected output disappears it hides the window and keeps running, restoring the same window on reconnect. Non-Huawei monitors are forced into a normal desktop window (taskbar / Alt+Tab, not topmost, not exclusive) unless the developer “non-Huawei output” switch is enabled.
 - Desktop mirror window (`hwrx-desktop` / overlay): two modes — in front of you (2D viewing screen with distance, height, size, and curvature) / fixed in space (distance and size; curvature is disabled and forced flat; “Follow center” is available only in 6DoF and is automatically disabled and greyed out in 3DoF, keeping the screen position fixed in space while facing the headset gaze direction). Changing curvature keeps the screen center anchored. The texture uses the selected monitor's native resolution and aspect ratio, composites the Windows system cursor in VR, supports cycle-switching non-headset monitors in the VR menu and persists a stable PnP monitor ID, and retries DXGI every 3 seconds after a GDI fallback.
 - Built-in compositor desktop preview window (`preview.*`): shows a cropped view of the application's right-eye projection texture inside VR; only available while a VR session is running, with runtime toggle and reset; the game desktop window can shrink to the top-right corner (`window.shrink_game`).
 - OpenXR API Layer manager: the control center's “Layers” page lists explicit / implicit layers with pre-checks, global enable/disable, and per-application add / switch / delete rules; per-app disabling of implicit layers writes the layer manifest's `disable_environment` variable; duplicate-name x64 / x86 layers toggle together and 32-bit x86 layers are marked incompatible and refused (verified with VectorXR 0.21.0 and OFXR Bridge 0.5.0); HKLM implicit-layer operations request administrator privileges automatically; `hwrx-layer.exe` supports `--rules` and `--run` injection, all off by default. Changes take effect on the next application session.
@@ -185,7 +188,7 @@ Compatibility is the primary goal of this project. Acceptance uses the official 
 
 | Date | Graphics API / Scope | Result |
 | --- | --- | --- |
-| 2026-12-29 (V1.1.3) | D3D11, `exclude:[interactive]` automated suite (current release build) | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 146.8 s; skips are unsupported optional extensions or extensions not enabled by the selected graphics plugin |
+| 2026-12-29 (V1.1.3) | D3D11, `exclude:[interactive]` automated suite (V1.1.3 release build; V1.1.4-beta does not change the OpenXR API core path, full CTS not re-run) | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 146.8 s; skips are unsupported optional extensions or extensions not enabled by the selected graphics plugin |
 | 2026-12-29 (V1.1.3) | D3D12 / Vulkan / Vulkan2 targeted CTS | `XR_KHR_D3D12_enable`, `XR_KHR_vulkan_enable`, `XR_KHR_vulkan_enable2`, `graphicsBindings` and `FrameSubmission` all passed (1 passed / 0 failed each) |
 | 2026-12-29 (V1.1.3) | Runtime extension audit | 23 / 23 enabled; D3D11 / D3D12 / Vulkan advertised, OpenGL not advertised |
 | 2026-12-23 (historical V1.0) | D3D11, `exclude:[interactive]` automated suite | 107 cases: 74 passed / 33 skipped; 49,440 assertions all passed, 0 failed; 143.5 s |
@@ -309,19 +312,20 @@ Huawei-Vrglass-Runtime/
 
 ### Option A: Installer (Recommended)
 
-1. Download the latest V1.1.3 package `HWvrglass-Runtime-V1.1.3-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.3) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and the quick installation notes `README.txt`.
-2. Run `HWvrglass-Runtime-Setup-V1.1.3.exe` inside; Windows will prompt for UAC elevation.
-3. Complete the four-step Chinese wizard:
+1. Download the latest V1.1.4-beta package `HWvrglass-Runtime-V1.1.4-beta-Setup.zip` from [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-beta) and extract it; the archive contains the installer, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.4-beta-使用说明.pdf`, and the quick installation notes `README.txt`.
+2. Run `HWvrglass-Runtime-Setup-V1.1.4-beta.exe` inside; Windows will prompt for UAC elevation.
+3. Complete the five-step Chinese wizard:
    - Welcome page: notice (non-profit open source, unrelated to Huawei, author and GitHub address);
    - Component paths page: auto-detect and confirm the four paths for official assistant / Steam / SteamVR / 6DoF driver (missing items can be browsed and selected manually);
+   - GPU support page: choose whether the GPU is supported by the official assistant (nothing preselected). Supported → the shortcut opens the official assistant with the sidebar OpenXR button; unsupported → the shortcut opens `OpenXR.exe` directly;
    - Install location page: defaults to `%LOCALAPPDATA%\Programs\HWvrglass-Runtime`, changeable;
    - Click “Install” to extract files and finish configuration.
    - Upgrade: if an existing installation is detected, the wizard asks for confirmation, backs up personal settings (`hwrx.config.json`, `hwrx.desktop.state*`, per-headset snapshots under `profiles\`, and custom controller profiles under `tools\fusion\profiles\`), fully uninstalls the previous copy, then performs a clean install and restores those settings.
-4. After installation, a “VRGlass 助手” shortcut appears on the desktop and Start menu (starts the official assistant first, with an OpenXR switch button in its sidebar); the install root also provides `OpenXR.exe` for direct runtime launch.
+4. After installation, a “VRGlass 助手” shortcut appears on the desktop and Start menu, with consistent name and description. Its target follows step 3: if official assistant is supported it starts the official assistant first (with an OpenXR switch button in the sidebar); if unsupported it directly starts `OpenXR.exe`, the runtime control center. `OpenXR.exe` is always available in the install root.
 
 The installer writes `assistant_dir.txt` and `env_paths.txt`, registers the scheduled tasks `HwrxSetOpenXR` (UAC-free OpenXR runtime switching) and `HwrxStopConflicts` (elevated close of official assistant / SteamVR), sets this runtime as the system OpenXR runtime (the previous setting is backed up automatically), and adds `<install dir>\tools` to the user PATH.
 
-> For checksums of the installer and documentation, refer to the Release page and `SHA256SUMS.txt`.
+> For checksums of the installer and documentation, refer to `SHA256SUMS.txt` inside the zip (the V1.1.4-beta Release has a single zip attachment only).
 
 ### Option B: Portable Directory (From the Release Payload Directory)
 
@@ -347,6 +351,7 @@ To register this runtime as the system default OpenXR runtime (elevated PowerShe
 
 ### Running
 
+- Before the first start, open Control Center → Display, select the GPU + monitor pair actually connected to the glasses under “Display output (manual selection)”, then click “Save and restart runtime”. If nothing is selected or the saved item is unavailable, the runtime shows a prompt and stays stopped instead of silently switching monitors.
 - After starting the runtime, click the switch button in the control center (or the OpenXR button in the official assistant sidebar) to switch between “official assistant / this runtime”; you can also run `OpenXR.exe` in the install root directly. If the official assistant is already open, `OpenXR.exe` shows “官方助手已打开，请关闭” and waits until it is closed before starting.
 - Then launch OpenXR applications directly from Steam or the command line; they will use this runtime (after `install-openxr.ps1`, the system `ActiveRuntime` points to this runtime).
 
@@ -385,7 +390,9 @@ Config file: `hwrx.config.json` at the release root (`version: 2`). At runtime s
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `gpu_index` | integer \| null | `null` | Force the GPU index used by the compositor (`XRT_COMPOSITOR_FORCE_GPU_INDEX`) |
+| `display_output` | string | `""` | Manually selected stable display-output identity (`HWRX_OUTPUT|1|<adapter PnP>|<monitor PnP>|<device name>`, mapped to `XRT_COMPOSITOR_MONITOR`); empty by default, no auto-detection or fallback; the runtime refuses to start when unselected / unavailable |
+| `allow_non_huawei_output` | boolean | `false` | Developer-only “non-Huawei output also works normally” (`HWRX_ALLOW_NON_HUAWEI_OUTPUT`); off forces a normal desktop window for non-Huawei outputs, on uses the normal VR output path; automatically reset to `false` outside developer mode |
+| `gpu_index` | integer \| null | `null` | Force the GPU index used by the compositor (`XRT_COMPOSITOR_FORCE_GPU_INDEX`); when a display output is selected, `run_runtime.ps1` binds the single-GPU Vulkan ICD for that adapter |
 | `client_gpu_index` | integer \| null | `null` | Force the GPU index used by the client (application) |
 | `desired_mode` | integer \| null | `null` | Desired display mode index |
 | `present_mode` | string | `"fifo"` | Present mode; the UI shows Chinese labels for `fifo` (VSync / tear-free), `mailbox` (low latency / tear-free) and `immediate` (lowest latency / tearing allowed) |
@@ -567,9 +574,10 @@ python tools\hwrx_config.py --force    # config file takes precedence over exist
 ### Installer
 
 ```text
-HWvrglass-Runtime-Setup-V1.1.3.exe                     # GUI wizard (default)
+HWvrglass-Runtime-Setup-V1.1.4-beta.exe                # GUI wizard (default)
   --check <output-file>                                      # detect local components and write results
-  --install <dir> [--no-shortcuts] [--no-system]             # silent install to the specified directory (for automated tests)
+  --install <dir> [--no-shortcuts] [--no-system] [--gpu-official | --gpu-unsupported]
+                                                              # silent install; --gpu-unsupported points the shortcut directly at OpenXR.exe
 ```
 
 The `uninstall.exe` in the install directory handles uninstall: stops runtime processes, restores the original OpenXR setting, removes the `HwrxSetOpenXR` / `HwrxStopConflicts` scheduled tasks and PATH entry, deletes desktop / Start menu shortcuts, and deletes the entire install directory (personal settings are not kept on explicit uninstall). When installing over an existing copy, the setup wizard first uninstalls the previous version and restores personal settings (config, desktop/calibration state, per-headset snapshots, and custom controller profiles).
@@ -627,7 +635,7 @@ In addition, with `HWRX_OXR_DIAG=1`, OpenXR validation output is appended to `ox
 
 Verification: check the last line of `fakehost.log`, `done, polls=N elapsed=…ms avg=… Hz` — normally ≥ 150 Hz; `hwrx-3dof.exe simulate` measured ~450–480 Hz publish cadence. 3DoF poses, like 6DoF, are extrapolated from sample time to display time (at most one frame; angular velocity from headset IMU, position not extrapolated).
 
-`hwrx-fusion.exe` handles this the same way as the two processes above; its `Sleep(8)` polling cadence can be observed in logs (confirmed during V1.1.3 on-device acceptance). The desktop-mode window `hwrx-desktop.exe` also calls `timeBeginPeriod(1)`, restoring its 90 Hz `Sleep(11)` schedule from ~64 Hz to ~11.5 ms cadence.
+`hwrx-fusion.exe` handles this the same way as the two processes above; its `Sleep(8)` polling cadence can be observed in logs (confirmed during V1.1.3 on-device acceptance; unchanged in V1.1.4-beta). The desktop-mode window `hwrx-desktop.exe` also calls `timeBeginPeriod(1)`, restoring its 90 Hz `Sleep(11)` schedule from ~64 Hz to ~11.5 ms cadence.
 
 ### Optional Pose Measurement and Tuning Environment Variables
 
@@ -648,7 +656,7 @@ The following environment variables are unset by default; behavior matches defau
 The repository contains no compiled binaries. For release, combine self-built exe / dll files with `packaging/` into the following directory (**do not** include any Huawei official files, SteamVR files, logs, or personal configuration):
 
 ```text
-HWvrglass-Runtime-V1.1.3/
+HWvrglass-Runtime-V1.1.4-beta/
 ├─ start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
 ├─ install-openxr.ps1
 ├─ uninstall.exe                    # compiled by build_installer.cmd and added here
@@ -684,9 +692,10 @@ The script zips the release directory (temporarily compiling `Uninstaller.cs` in
 
 ### Release Artifacts
 
-- Current public version: `V1.1.3`
-  - `HWvrglass-Runtime-V1.1.3-Setup.zip`: contains `HWvrglass-Runtime-Setup-V1.1.3.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.3-使用说明.pdf`, and quick installation notes `README.txt`.
-  - SHA256 checksums are listed in `SHA256SUMS.txt` on the Release page.
+- Current public version: `V1.1.4-beta` (test release)
+  - `HWvrglass-Runtime-V1.1.4-beta-Setup.zip` (the only Release asset): contains `HWvrglass-Runtime-Setup-V1.1.4-beta.exe`, the Chinese user manual `Huawei-Vrglass-Runtime-V1.1.4-beta-使用说明.pdf`, quick installation notes `README.txt`, and `SHA256SUMS.txt`.
+  - After installation or upgrade, open Control Center → Display and select the GPU + monitor actually connected to the glasses; if unselected or unavailable, the runtime does not start.
+  - SHA256 checksums are in `SHA256SUMS.txt` inside the zip (also listed in the Release notes).
 - Historical version: V1.0 (release artifacts keep the old project name `HWvrglass-Runtime-V1.0-Setup.zip` / `HWvrglass-Runtime-Setup-V1.0.exe`; not renamed)
 
 ---

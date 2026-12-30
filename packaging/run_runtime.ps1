@@ -393,6 +393,27 @@ if (-not $SkipGuard) {
 	}
 }
 
+# 显示输出必须由用户显式选择并保存；在停止任何进程、唤醒面板之前就拦住，
+# 避免未选择时把官方助手/眼镜状态搅动一遍。默认空，不做自动识别。
+$displaySel = $env:XRT_COMPOSITOR_MONITOR
+if ([string]::IsNullOrWhiteSpace($displaySel)) {
+	$cfgEarly = Join-Path $M 'hwrx.config.json'
+	if (-not (Test-Path -LiteralPath $cfgEarly)) { $cfgEarly = Join-Path $M 'packaging\hwrx.config.json' }
+	if (Test-Path -LiteralPath $cfgEarly) {
+		try {
+			$cjEarly = Get-Content -LiteralPath $cfgEarly -Raw -Encoding UTF8 | ConvertFrom-Json
+			if ($cjEarly.compositor -and $cjEarly.compositor.display_output) {
+				$displaySel = [string]$cjEarly.compositor.display_output
+			}
+		} catch {}
+	}
+}
+if ([string]::IsNullOrWhiteSpace($displaySel)) {
+	Write-Guard 'display output not selected: compositor.display_output is empty'
+	Write-Host '尚未选择显示输出：请打开控制中心，在「显示」页选择显示输出并保存后再启动运行时。'
+	exit 6
+}
+
 # Stop the old instance politely. The compositor releases the panel on a clean
 # shutdown; TerminateProcess does not.
 Stop-Graceful 'hwrx-desktop'
@@ -590,6 +611,7 @@ if ((Test-Path -LiteralPath $cfgPath) -and $mapPath) {
 				default    { $val = [string]$v }
 			}
 			if ($null -eq $val) { continue }
+			if ([string]::IsNullOrWhiteSpace([string]$val)) { continue }
 			# Existing shell env wins, matching hwrx_config.py.
 			$cur = [Environment]::GetEnvironmentVariable($p[2], 'Process')
 			if ($null -ne $cur) { continue }
@@ -630,6 +652,47 @@ if ((Test-Path -LiteralPath $cfgPath) -and $mapPath) {
 
 $env:XR_RUNTIME_JSON = $manifest
 if (-not $env:XRT_COMPOSITOR_LOG) { $env:XRT_COMPOSITOR_LOG = 'info' }
+
+# 显示输出必须由用户在控制中心「显示」页显式选择并保存；默认空，不做自动识别。
+# 这里提前拦住，避免眼镜被停用/改回到错误显示器；选了但当前不可用的情况由
+# 合成器初始化时再次严格校验并失败，不会静默改用其他显示器。
+if ([string]::IsNullOrWhiteSpace($env:XRT_COMPOSITOR_MONITOR)) {
+	Write-Guard 'display output not selected: XRT_COMPOSITOR_MONITOR is empty'
+	Write-Host '尚未选择显示输出：请打开控制中心，在「显示」页选择显示输出并保存后再启动运行时。'
+	exit 6
+}
+
+# 让 Vulkan 与用户选中的显示输出落在同一张显卡上。显示输出标识里带有适配器
+# 的 PnP 路径（PCI/VEN_xxxx&DEV_xxxx...），从显示适配器类键的 VulkanDriverName
+# 读出该显卡自己的 Vulkan ICD，并只对本次运行时进程设置 VK_DRIVER_FILES。
+# 这样既不会把两张显卡的 ICD 同时塞给加载器（本机双 ICD 会返回 VK_INCOMPLETE），
+# 也能在系统 Khronos\Vulkan\Drivers 注册缺失时正常枚举到所选显卡。
+function Resolve-SelectedAdapterVulkanIcd([string]$token) {
+	if ([string]::IsNullOrWhiteSpace($token)) { return '' }
+	$m = [regex]::Match($token, 'VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})')
+	if (-not $m.Success) { return '' }
+	$venDev = 'VEN_' + $m.Groups[1].Value + '&DEV_' + $m.Groups[2].Value
+	$cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+	foreach ($k in @(Get-ChildItem -LiteralPath $cls -ErrorAction SilentlyContinue)) {
+		$p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+		if (-not $p -or -not $p.MatchingDeviceId) { continue }
+		if ($p.MatchingDeviceId -notmatch $venDev) { continue }
+		$icd = [string]$p.VulkanDriverName
+		if ($icd -and (Test-Path -LiteralPath $icd)) { return $icd }
+	}
+	return ''
+}
+
+if ([string]::IsNullOrWhiteSpace($env:VK_DRIVER_FILES) -and [string]::IsNullOrWhiteSpace($env:VK_ICD_FILENAMES)) {
+	$selIcd = Resolve-SelectedAdapterVulkanIcd ([string]$env:XRT_COMPOSITOR_MONITOR)
+	if ($selIcd) {
+		$env:VK_DRIVER_FILES = $selIcd
+		$env:VK_ICD_FILENAMES = $selIcd
+		Write-Guard ("vulkan: 按所选显示输出绑定单显卡 ICD: {0}" -f (Split-Path -Leaf $selIcd))
+	} else {
+		Write-Guard 'vulkan: 未能从所选显示输出解析到显卡 Vulkan ICD，交给加载器默认枚举'
+	}
+}
 
 # Belt and braces: the control centre rewrites hwrx.config.json from its own
 # copy on exit and has been seen putting driver.disable back to true, which

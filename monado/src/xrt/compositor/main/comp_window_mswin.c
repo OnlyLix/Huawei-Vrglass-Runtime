@@ -62,6 +62,10 @@ struct comp_window_mswin
 	//! Default off: the window is created as a tool window so it stays out of the
 	//! taskbar and Alt+Tab; it is the glasses output, not a window the user clicks.
 	bool want_taskbar;
+	//! True when the saved output is a normal desktop monitor (not a Huawei VR Glass
+	//! panel). Such an output is always shown as a normal, non-topmost window with a
+	//! taskbar/Alt+Tab entry so a wrong selection can never trap the desktop.
+	bool desktop_output;
 	//! Requested display refresh rate in Hz from HWRX_REFRESH_HZ (0 = auto/current).
 	int want_refresh_hz;
 	//! Actual refresh rate applied to monitor/compositor pacing at init.
@@ -229,15 +233,25 @@ comp_window_mswin_update_window_title(struct comp_target *ct, const char *title)
  */
 
 /*!
+ * 显示输出选择结果。
+ */
+enum mswin_pick_status
+{
+	MSWIN_PICK_OK = 0,
+	MSWIN_PICK_NOT_SELECTED,
+	MSWIN_PICK_NOT_FOUND,
+};
+
+/*!
  * State used while scanning the monitors.
  */
 struct mswin_monitor_pick
 {
-	//! Index of the requested monitor, -1 for auto.
+	//! Index of the explicitly requested monitor, -1 if not using an index.
 	int requested_index;
 	//! Substring of the device name to match, NULL for none.
 	const char *requested_name;
-	//! Exact monitor device name of the glasses panel, NULL if not found.
+	//! Exact monitor device name from EnumDisplayDevices, NULL for none.
 	const wchar_t *requested_device;
 
 	//! Number of monitors seen so far.
@@ -245,10 +259,8 @@ struct mswin_monitor_pick
 	//! Best match found, if any.
 	HMONITOR best;
 	RECT best_rect;
-	//! True when the name match already succeeded.
-	bool name_matched;
-	//! True when best is the primary monitor (auto mode prefers a secondary).
-	bool best_primary;
+	//! True when a match was found.
+	bool matched;
 };
 
 static BOOL CALLBACK
@@ -266,96 +278,150 @@ mswin_monitor_enum_proc(HMONITOR hm, HDC hdc, LPRECT rect, LPARAM data)
 	}
 
 	const RECT work = mi.rcMonitor;
-	const uint32_t w = (uint32_t)(work.right - work.left);
-	const uint32_t h = (uint32_t)(work.bottom - work.top);
 
-	// Explicit panel device name (HWV0003) always wins over size heuristics.
-	if (pick->requested_device != NULL && _wcsicmp(mi.szDevice, pick->requested_device) == 0) {
-		pick->best = hm;
-		pick->best_rect = work;
-		pick->name_matched = true;
+	// Explicit panel device name (from the saved display output choice) is the
+	// only match accepted for a saved choice: never fall back to another screen.
+	if (pick->requested_device != NULL) {
+		if (_wcsicmp(mi.szDevice, pick->requested_device) == 0) {
+			pick->best = hm;
+			pick->best_rect = work;
+			pick->matched = true;
+			return FALSE;
+		}
 		pick->seen++;
 		return TRUE;
 	}
 
-	// Match by device name first, it is the most explicit request.
-	if (pick->requested_name != NULL && !pick->name_matched) {
+	// Legacy explicit device-name substring (e.g. HWV0003 or DISPLAY2).
+	if (pick->requested_name != NULL) {
 		WCHAR wide[64];
 		U_ZERO(wide);
 		MultiByteToWideChar(CP_ACP, 0, pick->requested_name, -1, wide, 64);
 		if (wcsstr(mi.szDevice, wide) != NULL) {
 			pick->best = hm;
 			pick->best_rect = work;
-			pick->name_matched = true;
-			pick->seen++;
-			return TRUE;
+			pick->matched = true;
+			return FALSE;
 		}
-	}
-
-	// Match by index, if one was requested.
-	if (pick->requested_index >= 0 && pick->seen == pick->requested_index) {
-		pick->best = hm;
-		pick->best_rect = work;
 		pick->seen++;
 		return TRUE;
 	}
 
-	// Automatic choice when nothing specific matched: prefer the largest
-	// non-primary monitor, and only fall back to the primary if there is no
-	// secondary at all. A primary 4K display must not shadow the 3200x1600
-	// glasses panel.
-	if (pick->requested_index < 0 && !pick->name_matched) {
-		const bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-		if (pick->best == NULL) {
+	// Legacy explicit monitor index (0, 1, ...); kept for test scripts only.
+	if (pick->requested_index >= 0) {
+		if (pick->seen == pick->requested_index) {
 			pick->best = hm;
 			pick->best_rect = work;
-			pick->best_primary = is_primary;
-		} else if (pick->best_primary && !is_primary) {
-			pick->best = hm;
-			pick->best_rect = work;
-			pick->best_primary = false;
-		} else if (!pick->best_primary && !is_primary) {
-			const RECT cur = pick->best_rect;
-			const uint32_t cur_w = (uint32_t)(cur.right - cur.left);
-			const uint32_t cur_h = (uint32_t)(cur.bottom - cur.top);
-			if (w >= cur_w && h >= cur_h) {
-				pick->best = hm;
-				pick->best_rect = work;
-			}
+			pick->matched = true;
+			return FALSE;
 		}
+		pick->seen++;
+		return TRUE;
 	}
 
+	// No explicit request: do not auto-select anything.
 	pick->seen++;
 	return TRUE;
 }
 
 /*!
- * Find the \\.\DISPLAYx device name backed by the Huawei VR Glass panel.
- * EnumDisplayDevices(display, 0) reports MONITOR\HWV0003\... for the panel,
- * while external monitors use their own PnP IDs. Selecting by ID is stable
- * with any number of monitors and any monitor sizes; the old "largest
- * non-primary" heuristic picked a 4K secondary display instead of the
- * 3200x1600 glasses panel and left the headset showing the extended desktop.
+ * 将 UTF-8 字段转为宽字符；面板保存的稳定标识把反斜杠统一写成 '/'，
+ * 这里转换回 Windows 的 '\'，避免 JSON 字符串里出现转义反斜杠。
  */
-static void
-find_huawei_panel_device(wchar_t *out, size_t cap)
+static bool
+mswin_copy_token_field(const char *s, size_t len, wchar_t *dst, size_t cap)
+{
+	if (dst == NULL || cap == 0) {
+		return false;
+	}
+	dst[0] = 0;
+	if (len == 0) {
+		return true;
+	}
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, dst, (int)cap - 1);
+	if (n <= 0) {
+		dst[0] = 0;
+		return false;
+	}
+	dst[n] = 0;
+	for (int i = 0; i < n; i++) {
+		if (dst[i] == L'/') {
+			dst[i] = L'\\';
+		}
+	}
+	return true;
+}
+
+/*!
+ * 解析稳定显示输出标识：
+ *   HWRX_OUTPUT|1|<adapter_id>|<monitor_id>|<device_name>
+ * 字段里的 Windows 反斜杠由面板统一编码为 '/'。
+ */
+static bool
+mswin_parse_output_choice(const char *env,
+                          wchar_t *adapter_id,
+                          size_t adapter_cap,
+                          wchar_t *monitor_id,
+                          size_t monitor_cap,
+                          wchar_t *device_name,
+                          size_t device_cap)
+{
+	if (env == NULL || strncmp(env, "HWRX_OUTPUT|1|", 14) != 0) {
+		return false;
+	}
+	const char *a = env + 14;
+	const char *b1 = strchr(a, '|');
+	if (b1 == NULL) {
+		return false;
+	}
+	const char *m = b1 + 1;
+	const char *b2 = strchr(m, '|');
+	if (b2 == NULL) {
+		return false;
+	}
+	const char *d = b2 + 1;
+	return mswin_copy_token_field(a, (size_t)(b1 - a), adapter_id, adapter_cap) &&
+	       mswin_copy_token_field(m, (size_t)(b2 - m), monitor_id, monitor_cap) &&
+	       mswin_copy_token_field(d, strlen(d), device_name, device_cap);
+}
+
+/*!
+ * 按用户保存的适配器 + 显示器 PnP 标识查找对应的 \\.\DISPLAYx 设备名。
+ * 找不到就返回 false，绝不回退到其他显卡或显示器。
+ */
+static bool
+mswin_find_display_device_for_choice(const wchar_t *adapter_id,
+                                     const wchar_t *monitor_id,
+                                     const wchar_t *device_name,
+                                     wchar_t *out,
+                                     size_t cap)
 {
 	out[0] = 0;
 	DISPLAY_DEVICEW dd;
 	U_ZERO(&dd);
 	dd.cb = sizeof(dd);
 	for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++) {
+		if (adapter_id[0] != 0 && _wcsicmp(dd.DeviceID, adapter_id) != 0) {
+			continue;
+		}
+		if (monitor_id[0] == 0) {
+			if (device_name[0] == 0 || _wcsicmp(dd.DeviceName, device_name) == 0) {
+				wcsncpy_s(out, cap, dd.DeviceName, _TRUNCATE);
+				return true;
+			}
+			continue;
+		}
 		DISPLAY_DEVICEW mon;
 		U_ZERO(&mon);
 		mon.cb = sizeof(mon);
-		if (!EnumDisplayDevicesW(dd.DeviceName, 0, &mon, 0)) {
-			continue;
-		}
-		if (wcsstr(mon.DeviceID, L"HWV0003") != NULL || wcsstr(mon.DeviceID, L"HUAWEIAV03") != NULL) {
-			wcsncpy_s(out, cap, dd.DeviceName, _TRUNCATE);
-			return;
+		for (DWORD j = 0; EnumDisplayDevicesW(dd.DeviceName, j, &mon, 0); j++) {
+			if (_wcsicmp(mon.DeviceID, monitor_id) == 0) {
+				wcsncpy_s(out, cap, dd.DeviceName, _TRUNCATE);
+				return true;
+			}
 		}
 	}
+	return false;
 }
 
 /*!
@@ -377,75 +443,59 @@ hwrx_requested_refresh_hz(void)
 }
 
 /*!
- * Pick the monitor we render to, honouring the environment.
+ * 判断所选输出是否按华为 VR Glass 处理：标识/名称含 HWV0003、HUAWEIAV03、
+ * VR Glass / VRGlass，或当前显示模式为眼镜面板分辨率 3200x1600（满足任一即可）。
+ * 分辨率判断优先读取所选设备的当前 DEVMODE，失败时退回 monitor_rect。
+ */
+static bool
+mswin_output_is_huawei_glass(const char *env, const wchar_t *monitor_device, const RECT *monitor_rect)
+{
+	if (env != NULL &&
+	    (strstr(env, "HWV0003") != NULL || strstr(env, "HUAWEIAV03") != NULL ||
+	     strstr(env, "VR Glass") != NULL || strstr(env, "VRGlass") != NULL)) {
+		return true;
+	}
+	DWORD width = 0;
+	DWORD height = 0;
+	if (monitor_device != NULL && monitor_device[0] != 0) {
+		DEVMODEW dm;
+		U_ZERO(&dm);
+		dm.dmSize = sizeof(dm);
+		if (EnumDisplaySettingsW(monitor_device, ENUM_CURRENT_SETTINGS, &dm)) {
+			width = dm.dmPelsWidth;
+			height = dm.dmPelsHeight;
+		}
+	}
+	if (width == 0 && monitor_rect != NULL) {
+		width = (DWORD)(monitor_rect->right - monitor_rect->left);
+		height = (DWORD)(monitor_rect->bottom - monitor_rect->top);
+	}
+	return width == 3200 && height == 1600;
+}
+
+/*!
+ * Pick the monitor we render to, honouring the explicit user selection.
  *
- *   XRT_COMPOSITOR_MONITOR    monitor index (0, 1, ...) or device name
- *                             substring such as HWV0003 or DISPLAY2
+ *   XRT_COMPOSITOR_MONITOR   用户保存的稳定显示输出标识
+ *                             HWRX_OUTPUT|1|<adapter_id>|<monitor_id>|<device_name>
+ *                             兼容测试脚本的显示器序号或设备名子串
  *   XRT_COMPOSITOR_EXCLUSIVE  1 = try an exclusive fullscreen mode switch
  *   XRT_COMPOSITOR_WINDOWED   1 = stay a normal window, no fullscreen
  *   HWRX_WINDOW_TASKBAR       1 = keep a taskbar / Alt+Tab entry for the output
  *                             window (default 0: tool window, no taskbar entry)
+ *   HWRX_ALLOW_NON_HUAWEI_OUTPUT
+ *                             1 = 开发者选项「非华为设备也正常输出」：非华为显示器
+ *                             也按普通 VR 输出方式输出，不强制桌面安全窗口
  *   HWRX_REFRESH_HZ           auto/0 = 跟随当前显示器刷新率；70/90 = 切到指定刷新率
+ *
+ * 未选择、或保存的输出当前不可用时返回非 OK：不会自动改用其他显示器。
  */
-static void
+static enum mswin_pick_status
 comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
 {
 	const char *mon_env = getenv("XRT_COMPOSITOR_MONITOR");
 	const char *excl_env = getenv("XRT_COMPOSITOR_EXCLUSIVE");
 	const char *win_env = getenv("XRT_COMPOSITOR_WINDOWED");
-
-	struct mswin_monitor_pick pick;
-	U_ZERO(&pick);
-	pick.requested_index = -1;
-
-	wchar_t panel_dev[64];
-	find_huawei_panel_device(panel_dev, _countof(panel_dev));
-
-	if (mon_env != NULL && mon_env[0] != '\0') {
-		char *end = NULL;
-		long idx = strtol(mon_env, &end, 10);
-		if (end != NULL && *end == '\0' && idx >= 0) {
-			pick.requested_index = (int)idx;
-		} else {
-			pick.requested_name = mon_env;
-		}
-	} else if (panel_dev[0] != 0) {
-		// Auto mode with the glasses attached: target the panel explicitly.
-		pick.requested_device = panel_dev;
-	}
-
-	EnumDisplayMonitors(NULL, NULL, mswin_monitor_enum_proc, (LPARAM)&pick);
-
-	if (pick.best != NULL) {
-		w->monitor = pick.best;
-		w->monitor_rect = pick.best_rect;
-		{
-			MONITORINFOEXW chosen;
-			U_ZERO(&chosen);
-			chosen.cbSize = sizeof(chosen);
-			if (GetMonitorInfoW(pick.best, (MONITORINFO *)&chosen)) {
-				wcsncpy_s(w->monitor_device, _countof(w->monitor_device), chosen.szDevice, _TRUNCATE);
-			} else {
-				w->monitor_device[0] = 0;
-			}
-		}
-		if (log_result) {
-			COMP_INFO(w->base.base.c, "compositor monitor: %ls %ldx%ld at (%ld,%ld)", w->monitor_device,
-			          (long)(w->monitor_rect.right - w->monitor_rect.left),
-			          (long)(w->monitor_rect.bottom - w->monitor_rect.top), (long)w->monitor_rect.left,
-			          (long)w->monitor_rect.top);
-		}
-	} else {
-		w->monitor = NULL;
-		w->monitor_rect.left = 0;
-		w->monitor_rect.top = 0;
-		w->monitor_rect.right = 1280;
-		w->monitor_rect.bottom = 720;
-		w->monitor_device[0] = 0;
-		if (log_result) {
-			COMP_INFO(w->base.base.c, "no monitor found, falling back to 1280x720");
-		}
-	}
 
 	w->want_exclusive = excl_env != NULL && excl_env[0] == '1';
 	w->want_windowed = win_env != NULL && win_env[0] == '1';
@@ -454,6 +504,113 @@ comp_window_mswin_pick_monitor(struct comp_window_mswin *w, bool log_result)
 		const char *tb_env = getenv("HWRX_WINDOW_TASKBAR");
 		w->want_taskbar = tb_env != NULL && tb_env[0] == '1';
 	}
+	w->desktop_output = false;
+	const char *allow_non_huawei_env = getenv("HWRX_ALLOW_NON_HUAWEI_OUTPUT");
+	const bool allow_non_huawei = allow_non_huawei_env != NULL &&
+	                              (strcmp(allow_non_huawei_env, "1") == 0 ||
+	                               _stricmp(allow_non_huawei_env, "true") == 0);
+
+	const bool had_monitor = w->monitor != NULL;
+
+	if (mon_env == NULL || mon_env[0] == '\0') {
+		w->monitor = NULL;
+		w->monitor_rect.left = 0;
+		w->monitor_rect.top = 0;
+		w->monitor_rect.right = 1280;
+		w->monitor_rect.bottom = 720;
+		w->monitor_device[0] = 0;
+		if (log_result) {
+			COMP_INFO(w->base.base.c,
+			          "display output not selected: XRT_COMPOSITOR_MONITOR is empty; choose it in control center (Display)");
+		}
+		return MSWIN_PICK_NOT_SELECTED;
+	}
+
+	struct mswin_monitor_pick pick;
+	U_ZERO(&pick);
+	pick.requested_index = -1;
+
+	wchar_t chosen_device[64];
+	U_ZERO(chosen_device);
+
+	enum mswin_pick_status status = MSWIN_PICK_NOT_FOUND;
+	if (strncmp(mon_env, "HWRX_OUTPUT|", 12) == 0) {
+		wchar_t adapter_id[256];
+		wchar_t monitor_id[256];
+		wchar_t device_name[64];
+		U_ZERO(adapter_id);
+		U_ZERO(monitor_id);
+		U_ZERO(device_name);
+		if (mswin_parse_output_choice(mon_env, adapter_id, ARRAY_SIZE(adapter_id), monitor_id,
+		                              ARRAY_SIZE(monitor_id), device_name, ARRAY_SIZE(device_name)) &&
+		    mswin_find_display_device_for_choice(adapter_id, monitor_id, device_name, chosen_device,
+		                                         ARRAY_SIZE(chosen_device))) {
+			pick.requested_device = chosen_device;
+			status = MSWIN_PICK_OK;
+		}
+	} else {
+		char *end = NULL;
+		long idx = strtol(mon_env, &end, 10);
+		if (end != NULL && *end == '\0' && idx >= 0) {
+			pick.requested_index = (int)idx;
+		} else {
+			pick.requested_name = mon_env;
+		}
+		status = MSWIN_PICK_OK;
+	}
+
+	if (status == MSWIN_PICK_OK) {
+		EnumDisplayMonitors(NULL, NULL, mswin_monitor_enum_proc, (LPARAM)&pick);
+		if (pick.best == NULL || !pick.matched) {
+			status = MSWIN_PICK_NOT_FOUND;
+		}
+	}
+
+	if (status == MSWIN_PICK_OK) {
+		w->monitor = pick.best;
+		w->monitor_rect = pick.best_rect;
+		MONITORINFOEXW chosen;
+		U_ZERO(&chosen);
+		chosen.cbSize = sizeof(chosen);
+		if (GetMonitorInfoW(pick.best, (MONITORINFO *)&chosen)) {
+			wcsncpy_s(w->monitor_device, _countof(w->monitor_device), chosen.szDevice, _TRUNCATE);
+		} else {
+			w->monitor_device[0] = 0;
+		}
+		if (log_result) {
+			COMP_INFO(w->base.base.c, "compositor monitor: %ls %ldx%ld at (%ld,%ld)", w->monitor_device,
+			          (long)(w->monitor_rect.right - w->monitor_rect.left),
+			          (long)(w->monitor_rect.bottom - w->monitor_rect.top), (long)w->monitor_rect.left,
+			          (long)w->monitor_rect.top);
+		}
+		/* 普通桌面显示器（不是华为眼镜、也不是 3200x1600 眼镜分辨率）默认强制
+		 * 普通窗口输出：不置顶、不独占全屏、带任务栏和 Alt+Tab 项，也不改桌面
+		 * 刷新率/不强抢前台。开发者选项打开 allow_non_huawei_output 时，允许
+		 * 非华为显示器也按正常 VR 输出方式输出。 */
+		if (mon_env != NULL && strncmp(mon_env, "HWRX_OUTPUT|", 12) == 0 &&
+		    !allow_non_huawei &&
+		    !mswin_output_is_huawei_glass(mon_env, w->monitor_device, &w->monitor_rect)) {
+			w->desktop_output = true;
+			w->want_windowed = true;
+			w->want_exclusive = false;
+			w->want_taskbar = true;
+			w->want_refresh_hz = 0;
+		}
+		return MSWIN_PICK_OK;
+	}
+
+	w->monitor = NULL;
+	w->monitor_rect.left = 0;
+	w->monitor_rect.top = 0;
+	w->monitor_rect.right = 1280;
+	w->monitor_rect.bottom = 720;
+	w->monitor_device[0] = 0;
+	if (log_result || had_monitor) {
+		COMP_INFO(w->base.base.c,
+		          "selected display output unavailable (%s); not falling back to another display; reconnect it or choose again in control center",
+		          mon_env);
+	}
+	return status;
 }
 
 /*!
@@ -888,11 +1045,12 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 	}
 	COMP_INFO(ct->c, "Starting the Windows window message loop");
 
-	const int fg_mode = hwrx_keep_fg_mode();
+	const int fg_mode = cwm->desktop_output ? 0 : hwrx_keep_fg_mode();
 	COMP_INFO(ct->c, "HWRX-FG keep-foreground mode=%d (0=off 1=session-only 2=always)", fg_mode);
 	ULONGLONG last_fg_check = 0;
 	ULONGLONG last_fg_log = 0;
 	ULONGLONG last_monitor_check = GetTickCount64();
+	bool output_loss_handled = false;
 
 	while (os_thread_helper_is_running(&cwm->oth)) {
 		/* 阻塞等待消息到达（或最多 100 ms 用于周期检查），避免在 PeekMessageW 上空转并占满一个 CPU 核心。 */
@@ -920,19 +1078,19 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 #endif
 		}
 		ULONGLONG now = GetTickCount64();
-		/* 热插拔/显示布局看门狗：眼镜面板可能消失，也可能在桌面坐标变化后重新出现。
-		 * WM_DISPLAYCHANGE 是快速路径；1 秒轮询用于兜底那些不会为每次 PnP 事件广播该消息的驱动。 */
+		/* 热插拔/显示布局看门狗：只跟随用户选定的显示输出。
+		 * WM_DISPLAYCHANGE 是快速路径；1 秒轮询用于兜底那些不会为每次 PnP 事件广播该消息的驱动。
+		 * 选定的输出暂时消失时不改用其他显示器，恢复后再自动定位回去。 */
 		if (cwm->display_dirty || now - last_monitor_check >= 1000) {
 			cwm->display_dirty = false;
 			last_monitor_check = now;
-			/* 每次都重新评估首选目标，而不是只检查当前显示器是否还在。眼镜拔出时我们临时回退到其他显示器；
-			 * 眼镜插回后应重新优先选择眼镜面板，因此必须重新定位过去。 */
 			HMONITOR old_monitor = cwm->monitor;
 			RECT old_rect = cwm->monitor_rect;
 			WCHAR old_device[64];
 			wcsncpy_s(old_device, _countof(old_device), cwm->monitor_device, _TRUNCATE);
-			comp_window_mswin_pick_monitor(cwm, false);
+			(void)comp_window_mswin_pick_monitor(cwm, false);
 			if (cwm->monitor != NULL) {
+				output_loss_handled = false;
 				bool changed = old_monitor == NULL || _wcsicmp(old_device, cwm->monitor_device) != 0 ||
 				               old_rect.left != cwm->monitor_rect.left || old_rect.top != cwm->monitor_rect.top ||
 				               old_rect.right != cwm->monitor_rect.right ||
@@ -946,6 +1104,17 @@ comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 					          (long)cwm->monitor_rect.left, (long)cwm->monitor_rect.top);
 					comp_window_mswin_reposition(cwm);
 				}
+			} else if (!output_loss_handled) {
+				/* 已选显示器被拔掉/消失后，不能把旧的置顶全屏窗口留在桌面坐标系里：
+				 * Windows 重新布局桌面后它会盖住主屏且 Alt+Tab 切不走。先隐藏并取消
+				 * 置顶，但运行时继续工作、等待显示器重新连接或用户主动停止，避免
+				 * 插口松动导致整场游戏被强行重启。恢复后由上面 monitor != NULL 分支
+				 * 重新定位并显示同一个输出窗口。 */
+				COMP_INFO(ct->c, "selected display output disappeared; hiding output window, keeping runtime alive and waiting for reconnect or user stop");
+				ShowWindow(cwm->window, SW_HIDE);
+				SetWindowPos(cwm->window, HWND_NOTOPMOST, 0, 0, 0, 0,
+				             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+				output_loss_handled = true;
 			}
 		}
 		if (fg_mode != 0) {
@@ -1063,7 +1232,17 @@ comp_window_mswin_init(struct comp_target *ct)
 	ct->height = h;
 	COMP_INFO(ct->c, "panel size from device: %ux%u", w, h);
 
-	comp_window_mswin_pick_monitor(cwm, true);
+	enum mswin_pick_status pick_status = comp_window_mswin_pick_monitor(cwm, true);
+	if (pick_status == MSWIN_PICK_NOT_SELECTED) {
+		COMP_ERROR(ct->c,
+		           "No display output selected; choose and save one in control center (Display page); auto selection is disabled");
+		return false;
+	}
+	if (pick_status != MSWIN_PICK_OK) {
+		COMP_ERROR(ct->c,
+		           "Selected display output is unavailable; choose it again in control center (Display page); no fallback");
+		return false;
+	}
 	comp_window_mswin_save_mode(cwm);
 
 	if (cwm->want_exclusive) {

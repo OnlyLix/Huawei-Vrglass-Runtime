@@ -46,6 +46,7 @@
 
 #define WND_CLASS L"HWRX_PANEL"
 #define WND_TITLE L"HUAWEI XR  \x63A7\x5236\x4E2D\x5FC3" /* control centre */
+#define HWRX_HOTKEY_EMERGENCY 0x4852 /* Ctrl+Alt+Shift+Q：应急停止运行时并关闭控制中心 */
 
 /* All of these are filled in once at start-up from the folder this exe lives in
  * (see resolve_layout below), so the same binary works from the dev tree and
@@ -264,6 +265,8 @@ static const struct
         {"compositor.present_mode", L"画面呈现模式，决定画面何时送到眼镜（全局生效，呼出菜单不再提供垂直同步开关）。垂直同步（防撕裂）：与眼镜刷新节奏同步，最稳定、画面不撕裂，默认选项；低延迟（不撕裂）：多缓冲降低等待、画面不撕裂，但卡顿时可能跳帧；最低延迟（允许撕裂）：直接提交不等刷新，延迟最低，但快速运动可能出现画面撕裂。设备不支持所选模式时运行时会自动回退到垂直同步并在日志提示；切换时重建画面缓冲，当前会话立即生效。"},
         {"compositor.output_mode", L"画面输出方式。直连（无边框全屏）：画面以无边框全屏直接送往眼镜，延迟低、稳定，桌面不可见，推荐默认；扩展（窗口合成）：通过桌面窗口合成显示，桌面可见、兼容性更好；独占全屏（实验，仅开发者模式可选）：向显卡申请真正的独占全屏，同时自动抑制桌面预览窗并强制保持运行时在前台（抑制预览与保持前台是这一档的固定组合，不可单独关闭）；选中后预览页全部设置不可用。实机测试中真独占仍会因游戏窗口抢占前台而丢失独占状态（保持前台可把帧率恢复到约 89），仅用于调试对比，不建议日常使用。切换后需要重启运行时。"},
         {"compositor.refresh_hz", L"眼镜画面刷新率。自动（跟随屏幕）：不主动改 Windows 显示器模式，由运行时读取眼镜当前刷新率并同步帧节奏；90 赫兹：3200×1600 原生刷新率，动态画面最流畅，默认推荐；70 赫兹：降低刷新率与显卡负载，适合省电或低负载场景，但快速转头时画面更新没那么顺。切换后运行时会重设眼镜显示器刷新率并把合成器帧间隔同步到实际刷新率，需要重启运行时生效；如果当前显示器不支持所选刷新率，会自动保持原刷新率并在日志提示；运行时退出后会恢复切换前的 Windows 显示模式。"},
+        {"compositor.display_output", L"运行时不再自动识别显卡和显示输出，默认未选择。请在列表中手动选择实际连接眼镜的显卡与输出口；列表只对最可能的候选做标注，不会替你做选择。未选择或保存的选择当前不可用时，运行时不会启动，也不会自动改用其他显示器；选择保存后下次启动直接使用这个输出。"},
+        {"compositor.allow_non_huawei_output", L"仅开发者选项显示。默认关闭：选择非华为显示器（标识不含 HWV0003 / HUAWEIAV03 / VR Glass，且分辨率不是 3200x1600）时，运行时强制用普通窗口输出，避免双眼画面盖住桌面。打开后，非华为显示器也按正常 VR 输出方式（无边框全屏/置顶等）输出。保存并重启运行时生效。"},
         {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省显卡开销，但画面会变软。仅开发者选项可见。超过 100% 时像素数量按平方增加：显卡性能不足会掉帧，运行时重复显示上一帧并继续更新头显姿态，运动中会出现拖影、重影，建议保持 100%。"},
         {"compositor.preferred_image_count", L"交换链图像数量（1–4），就是输出端同时准备几块画面缓冲；3 张为通用默认（三重缓冲），实测画面稳定、资源占用比 4 张低。仅开发者选项可见。"},
         {"compositor.use_display_timing", L"用面板的真实刷新时序安排送帧，关掉则按估算时间。"},
@@ -335,6 +338,11 @@ static const struct setting SETTINGS[] = {
         S("compositor", "present_mode", "呈现模式", K_ENUM, "fifo|mailbox|immediate", 0, 0, 0, 0, P_DISPLAY),
         S("compositor", "output_mode", "画面输出方式", K_ENUM, "direct|extended", 0, 0, 0, 0, P_DISPLAY),
         S("compositor", "refresh_hz", "刷新率", K_ENUM, "auto|70|90", 0, 0, 0, 0, P_DISPLAY),
+        /* 显示输出选择由 P_DISPLAY 页的自定义列表卡绘制（不走通用枚举行）；
+         * 仍作为设置项保存在配置里，初始为空，必须由用户显式选择。 */
+        S("compositor", "display_output", "显示输出", K_ENUM, NULL, 0, 0, 0, 0, P_DISPLAY),
+        /* 仅开发者模式：允许非华为显示器也按正常 VR 输出方式输出；由显示输出卡片下方自定义行绘制。 */
+        S("compositor", "allow_non_huawei_output", "非华为设备也正常输出（强制退出运行时 Ctrl+Alt+Shift+Q）", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
         S("compositor", "scale_percent", "渲染缩放", K_NUM, NULL, 50, 150, 5, 0, P_DISPLAY),
         S("compositor", "preferred_image_count", "图像缓冲数", K_NUM_NULL, NULL, 1, 4, 1, 0, P_DISPLAY),
         S("compositor", "use_display_timing", "使用显示时序", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
@@ -442,10 +450,10 @@ desc_of(int idx)
 
 
 /* JSON text of every value, e.g. "true", "63.0", "\"fifo\"", "null". */
-static char g_val[NSET][48];
+static char g_val[NSET][512];
 /* Value as it was on disk when the file was loaded: anything that differs is
  * an unsaved edit, and gets a dot in front of its label. */
-static char g_orig[NSET][48];
+static char g_orig[NSET][512];
 
 static void
 orig_sync(void)
@@ -655,8 +663,8 @@ parse_config(void)
 			g_loc[i].start = vstart;
 			g_loc[i].end = vend;
 			int vlen = vend - vstart;
-			if (vlen > 47) {
-				vlen = 47;
+			if (vlen > 511) {
+				vlen = 511;
 			}
 			memcpy(g_val[i], p + vstart, (size_t)vlen);
 			g_val[i][vlen] = '\0';
@@ -1094,6 +1102,145 @@ ensure_compositor_refresh_key(void)
 	free(t);
 }
 
+/* 显示输出选择（compositor.display_output）是新增键；旧配置没有它时补上空字符串，
+ * 表示尚未选择，必须由用户在「显示」页手动选择后保存。 */
+static void
+ensure_compositor_display_output_key(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = strchr(open, '}');
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	char *have = strstr(open, "\"display_output\"");
+	if (have != NULL && have < close) {
+		free(t);
+		return;
+	}
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"display_output\": \"\"";
+	static const char blk_comma[] = "\n    \"display_output\": \"\"";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)cut, f);
+	fwrite(blk, 1, blen, f);
+	fwrite(t + cut, 1, (size_t)(n - cut), f);
+	fclose(f);
+	free(t);
+}
+
+/* 找到 open 指向的 JSON 对象的配对右花括号，扫描时忽略字符串内的括号
+ * （display_output 等值内可能包含 {GUID}）与转义字符。 */
+static char *
+json_object_end(const char *open)
+{
+	if (open == NULL || *open != '{') {
+		return NULL;
+	}
+	int depth = 0;
+	bool in_str = false;
+	for (const char *p = open; *p != '\0'; p++) {
+		if (in_str) {
+			if (*p == '\\' && p[1] != '\0') {
+				p++;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+			continue;
+		}
+		if (*p == '"') {
+			in_str = true;
+		} else if (*p == '{') {
+			depth++;
+		} else if (*p == '}') {
+			depth--;
+			if (depth == 0) {
+				return (char *)p;
+			}
+		}
+	}
+	return NULL;
+}
+
+/* 非华为设备正常输出开关（compositor.allow_non_huawei_output）是新增键；
+ * 旧配置没有它时补上 false，默认保持桌面安全窗口模式。 */
+static void
+ensure_compositor_allow_non_huawei_key(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = json_object_end(open);
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	char *have = strstr(open, "\"allow_non_huawei_output\"");
+	if (have != NULL && have < close) {
+		free(t);
+		return;
+	}
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"allow_non_huawei_output\": false";
+	static const char blk_comma[] = "\n    \"allow_non_huawei_output\": false";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)cut, f);
+	fwrite(blk, 1, blen, f);
+	fwrite(t + cut, 1, (size_t)(n - cut), f);
+	fclose(f);
+	free(t);
+}
+
 /* 图像缓冲数的通用默认值是 3 张（三重缓冲）。旧配置里可能是 null（自动），
  * 这里统一迁移成 3；配置里没有这个键时也补上，保证新老安装行为一致。
  * 共享呈现模式下运行时仍会按设备能力夹取，不受这里影响。 */
@@ -1183,7 +1330,7 @@ ensure_output_mode_dev_guard(void)
 	char *dev = strstr(t, "\"developer\"");
 	if (dev != NULL) {
 		char *o = strchr(dev, '{');
-		char *c = o ? strchr(o, '}') : NULL;
+		char *c = o ? json_object_end(o) : NULL;
 		char *e = o ? strstr(o, "\"enabled\"") : NULL;
 		if (o != NULL && c != NULL && e != NULL && e < c) {
 			char *colon = strchr(e, ':');
@@ -1240,6 +1387,86 @@ ensure_output_mode_dev_guard(void)
 			memcpy(out + head, direct, dlen);
 			memcpy(out + head + dlen, v + elen, tail);
 			size_t total = head + dlen + tail;
+			FILE *f = fopen(CONFIG_PATH, "wb");
+			if (f != NULL) {
+				fwrite(out, 1, total, f);
+				fclose(f);
+			}
+			free(out);
+		}
+	}
+	free(t);
+}
+
+/* 非开发者模式下不允许保留「非华为设备也正常输出」=true：这是仅开发者模式
+ * 可见的开关，关闭开发者选项后必须退回默认 false，避免隐藏选项仍在后台生效。 */
+static void
+ensure_allow_non_huawei_dev_guard(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	bool dev_on = false;
+	char *dev = strstr(t, "\"developer\"");
+	if (dev != NULL) {
+		char *o = strchr(dev, '{');
+		char *c = o ? json_object_end(o) : NULL;
+		char *e = o ? strstr(o, "\"enabled\"") : NULL;
+		if (o != NULL && c != NULL && e != NULL && e < c) {
+			char *colon = strchr(e, ':');
+			if (colon != NULL && colon < c) {
+				char *v = colon + 1;
+				while (v < c && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+					v++;
+				}
+				if (v + 4 <= c && strncmp(v, "true", 4) == 0) {
+					dev_on = true;
+				}
+			}
+		}
+	}
+	if (dev_on) {
+		free(t);
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	char *close = open ? json_object_end(open) : NULL;
+	if (open == NULL || close == NULL) {
+		free(t);
+		return;
+	}
+	char *key = strstr(open, "\"allow_non_huawei_output\"");
+	if (key == NULL || key >= close) {
+		free(t);
+		return;
+	}
+	char *colon = strchr(key, ':');
+	if (colon == NULL || colon >= close) {
+		free(t);
+		return;
+	}
+	char *v = colon + 1;
+	while (v < close && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+		v++;
+	}
+	if (v + 4 <= close && strncmp(v, "true", 4) == 0) {
+		static const char repl[] = "false";
+		size_t rlen = strlen(repl);
+		char *out = (char *)malloc((size_t)n + 2);
+		if (out != NULL) {
+			size_t head = (size_t)(v - t);
+			size_t tail = (size_t)(n - (int)(head + 4));
+			memcpy(out, t, head);
+			memcpy(out + head, repl, rlen);
+			memcpy(out + head + rlen, v + 4, tail);
+			size_t total = head + rlen + tail;
 			FILE *f = fopen(CONFIG_PATH, "wb");
 			if (f != NULL) {
 				fwrite(out, 1, total, f);
@@ -1320,7 +1547,7 @@ ensure_cf20_section(void)
 /* Rewrite each affected line with its new value, leaving everything else. */
 static bool
 config_save(void){
-	char *out = (char *)malloc((size_t)g_text_len + 4096);
+	char *out = (char *)malloc((size_t)g_text_len + 8192);
 	if (out == NULL) {
 		return false;
 	}
@@ -1364,6 +1591,319 @@ config_save(void){
 	fclose(f);
 	free(out);
 	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 显示输出选择（手动，不自动识别）                                     */
+/* ------------------------------------------------------------------ */
+
+#define MAX_OUTPUT_CHOICES 24
+#define OUTPUT_TOKEN_MAX 384
+
+struct display_output_choice
+{
+	char token[OUTPUT_TOKEN_MAX];
+	char adapter_key[200];
+	wchar_t label[300];
+	int score;
+	int tag; /* 0=无标注, 1=可能, 2=最可能 */
+	bool active;
+	bool primary;
+	bool huawei;
+};
+
+static struct display_output_choice g_out_choices[MAX_OUTPUT_CHOICES];
+static int g_out_choice_n;
+static ULONGLONG g_out_choice_tick;
+
+enum display_output_status
+{
+	DISPLAY_OUTPUT_OK = 0,
+	DISPLAY_OUTPUT_EMPTY,
+	DISPLAY_OUTPUT_UNSAVED,
+	DISPLAY_OUTPUT_MISSING,
+};
+
+static int
+display_output_setting_index(void)
+{
+	for (int i = 0; i < NSET; i++) {
+		if (strcmp(SETTINGS[i].section, "compositor") == 0 &&
+		    strcmp(SETTINGS[i].key, "display_output") == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static bool
+display_output_row(int idx)
+{
+	return idx >= 0 && idx < NSET && strcmp(SETTINGS[idx].section, "compositor") == 0 &&
+	       strcmp(SETTINGS[idx].key, "display_output") == 0;
+}
+
+static bool
+display_allow_non_huawei_row(int idx)
+{
+	return idx >= 0 && idx < NSET && strcmp(SETTINGS[idx].section, "compositor") == 0 &&
+	       strcmp(SETTINGS[idx].key, "allow_non_huawei_output") == 0;
+}
+
+/* 面板保存的显示输出标识使用 '/' 代替 Windows 反斜杠，保证可以直接写进 JSON。 */
+static void
+output_token_field(const wchar_t *src, char *dst, int cap)
+{
+	if (cap <= 0) {
+		return;
+	}
+	dst[0] = '\0';
+	if (src == NULL || src[0] == 0) {
+		return;
+	}
+	char tmp[OUTPUT_TOKEN_MAX];
+	int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, tmp, (int)sizeof(tmp), NULL, NULL);
+	if (n <= 0) {
+		return;
+	}
+	int o = 0;
+	for (int i = 0; tmp[i] != '\0' && o < cap - 1; i++) {
+		char c = tmp[i];
+		if (c == '\\' || c == '"') {
+			c = '/';
+		}
+		dst[o++] = c;
+	}
+	dst[o] = '\0';
+}
+
+static void
+output_monitor_model(const wchar_t *monitor_id, const wchar_t *fallback, wchar_t *out, int cap)
+{
+	if (cap <= 0) {
+		return;
+	}
+	out[0] = 0;
+	const wchar_t *p = monitor_id;
+	if (p != NULL && _wcsnicmp(p, L"MONITOR\\", 8) == 0) {
+		p += 8;
+		const wchar_t *e = wcschr(p, L'\\');
+		size_t len = e != NULL ? (size_t)(e - p) : wcslen(p);
+		if (len > 0) {
+			if (len > (size_t)cap - 1) {
+				len = (size_t)cap - 1;
+			}
+			wcsncpy_s(out, (size_t)cap, p, len);
+			return;
+		}
+	}
+	if (fallback != NULL) {
+		wcsncpy_s(out, (size_t)cap, fallback, _TRUNCATE);
+	}
+}
+
+static bool
+output_is_huawei_monitor(const wchar_t *monitor_id, const wchar_t *monitor_str, DWORD width, DWORD height)
+{
+	/* 任一项满足即按华为 VR Glass 输出处理：PnP/名称标识，或眼镜分辨率 3200x1600。 */
+	if (width == 3200 && height == 1600) {
+		return true;
+	}
+	if (monitor_id != NULL &&
+	    (wcsstr(monitor_id, L"HWV0003") != NULL || wcsstr(monitor_id, L"HUAWEIAV03") != NULL)) {
+		return true;
+	}
+	if (monitor_str != NULL &&
+	    (wcsstr(monitor_str, L"HWV0003") != NULL || wcsstr(monitor_str, L"HUAWEIAV03") != NULL ||
+	     wcsstr(monitor_str, L"VR Glass") != NULL)) {
+		return true;
+	}
+	return false;
+}
+
+static void
+refresh_display_outputs(bool force)
+{
+	ULONGLONG now = GetTickCount64();
+	if (!force && g_out_choice_tick != 0 && now - g_out_choice_tick < 1500) {
+		return;
+	}
+	g_out_choice_tick = now;
+	g_out_choice_n = 0;
+
+	DISPLAY_DEVICEW dd;
+	memset(&dd, 0, sizeof(dd));
+	dd.cb = sizeof(dd);
+	for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++) {
+		if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0) {
+			continue;
+		}
+		bool active = (dd.StateFlags & 0x1u) != 0;
+		bool primary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
+		DWORD cur_w = 0;
+		DWORD cur_h = 0;
+		DEVMODEW cur_dm;
+		memset(&cur_dm, 0, sizeof(cur_dm));
+		cur_dm.dmSize = sizeof(cur_dm);
+		if (EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &cur_dm) ||
+		    EnumDisplaySettingsW(dd.DeviceName, ENUM_REGISTRY_SETTINGS, &cur_dm)) {
+			cur_w = cur_dm.dmPelsWidth;
+			cur_h = cur_dm.dmPelsHeight;
+		}
+		char adapter_utf8[200] = "";
+		output_token_field(dd.DeviceID, adapter_utf8, (int)sizeof(adapter_utf8));
+
+		DISPLAY_DEVICEW mon;
+		for (DWORD j = 0;; j++) {
+			memset(&mon, 0, sizeof(mon));
+			mon.cb = sizeof(mon);
+			if (!EnumDisplayDevicesW(dd.DeviceName, j, &mon, 0)) {
+				break;
+			}
+			if (g_out_choice_n >= MAX_OUTPUT_CHOICES) {
+				break;
+			}
+			char monitor_utf8[200] = "";
+			char device_utf8[80] = "";
+			output_token_field(mon.DeviceID, monitor_utf8, (int)sizeof(monitor_utf8));
+			output_token_field(dd.DeviceName, device_utf8, (int)sizeof(device_utf8));
+			if (adapter_utf8[0] == 0 && monitor_utf8[0] == 0 && device_utf8[0] == 0) {
+				continue;
+			}
+			char token[OUTPUT_TOKEN_MAX];
+			snprintf(token, sizeof(token), "HWRX_OUTPUT|1|%s|%s|%s", adapter_utf8, monitor_utf8,
+			         device_utf8);
+			bool dup = false;
+			for (int k = 0; k < g_out_choice_n; k++) {
+				if (strcmp(g_out_choices[k].token, token) == 0) {
+					dup = true;
+					break;
+				}
+			}
+			if (dup) {
+				continue;
+			}
+
+			struct display_output_choice *c = &g_out_choices[g_out_choice_n];
+			memset(c, 0, sizeof(*c));
+			snprintf(c->token, sizeof(c->token), "%s", token);
+			snprintf(c->adapter_key, sizeof(c->adapter_key), "%s", adapter_utf8);
+			c->active = active;
+			c->primary = primary;
+			c->huawei = output_is_huawei_monitor(mon.DeviceID, mon.DeviceString, cur_w, cur_h);
+			wchar_t model[64] = L"";
+			output_monitor_model(mon.DeviceID, mon.DeviceString, model, 64);
+			swprintf_s(c->label, _countof(c->label), L"%ls → %ls  %ls%ls%ls", dd.DeviceString, model,
+			           dd.DeviceName, primary ? L"（主显示器）" : L"", active ? L"" : L"（未激活）");
+			if (c->huawei) {
+				c->score = active ? 100 : 90;
+			} else if (active && !primary) {
+				c->score = 40;
+			} else if (active) {
+				c->score = 20;
+			} else {
+				c->score = 5;
+			}
+			g_out_choice_n++;
+		}
+	}
+
+	bool have_huawei = false;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		if (g_out_choices[i].huawei) {
+			have_huawei = true;
+			break;
+		}
+	}
+	if (have_huawei) {
+		for (int i = 0; i < g_out_choice_n; i++) {
+			if (g_out_choices[i].huawei) {
+				continue;
+			}
+			for (int j = 0; j < g_out_choice_n; j++) {
+				if (g_out_choices[j].huawei &&
+				    strcmp(g_out_choices[i].adapter_key, g_out_choices[j].adapter_key) == 0) {
+					if (g_out_choices[i].score < 60) {
+						g_out_choices[i].score = 60;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	/* 最可能的排在前面；同分保持枚举顺序，避免每次刷新乱跳。 */
+	for (int i = 1; i < g_out_choice_n; i++) {
+		struct display_output_choice key = g_out_choices[i];
+		int j = i - 1;
+		while (j >= 0 && (g_out_choices[j].score < key.score ||
+		                  (g_out_choices[j].score == key.score && !g_out_choices[j].active && key.active))) {
+			g_out_choices[j + 1] = g_out_choices[j];
+			j--;
+		}
+		g_out_choices[j + 1] = key;
+	}
+
+	int possible_left = 2;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		struct display_output_choice *c = &g_out_choices[i];
+		c->tag = 0;
+		if (c->score >= 100) {
+			c->tag = 2;
+		} else if (c->score >= 60) {
+			c->tag = 1;
+		} else if (c->score >= 40 && possible_left > 0) {
+			c->tag = 1;
+			possible_left--;
+		}
+	}
+}
+
+static const wchar_t *
+display_output_status_text(enum display_output_status st)
+{
+	switch (st) {
+	case DISPLAY_OUTPUT_EMPTY: return L"尚未选择显示输出：请先在「显示」页选择实际连接眼镜的输出并保存";
+	case DISPLAY_OUTPUT_UNSAVED: return L"显示输出选择尚未保存：请先点击「保存并重启运行时」";
+	case DISPLAY_OUTPUT_MISSING: return L"已保存的显示输出当前不可用：请在「显示」页重新选择";
+	default: return L"";
+	}
+}
+
+static void
+display_output_current(char *out, int cap)
+{
+	if (cap <= 0) {
+		return;
+	}
+	out[0] = '\0';
+	int idx = display_output_setting_index();
+	if (idx < 0 || g_val[idx][0] == '\0' || is_null(g_val[idx])) {
+		return;
+	}
+	val_unquote(idx, out, cap);
+}
+
+/* 运行前提检查：空 / 未保存 / 已保存但当前不在可选列表中。 */
+static enum display_output_status
+display_output_status(bool force_refresh)
+{
+	char cur[512];
+	display_output_current(cur, (int)sizeof(cur));
+	if (cur[0] == '\0') {
+		return DISPLAY_OUTPUT_EMPTY;
+	}
+	int idx = display_output_setting_index();
+	if (idx >= 0 && is_changed(idx)) {
+		return DISPLAY_OUTPUT_UNSAVED;
+	}
+	refresh_display_outputs(force_refresh);
+	for (int i = 0; i < g_out_choice_n; i++) {
+		if (strcmp(g_out_choices[i].token, cur) == 0) {
+			return DISPLAY_OUTPUT_OK;
+		}
+	}
+	return DISPLAY_OUTPUT_MISSING;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2200,6 +2740,13 @@ done:
 static void
 start_boot_flow(void)
 {
+	enum display_output_status dst = display_output_status(false);
+	if (dst != DISPLAY_OUTPUT_OK) {
+		const wchar_t *m = display_output_status_text(dst);
+		set_phase_text(m);
+		boot_log(L"boot blocked: %ls", m);
+		return;
+	}
 	InterlockedExchange(&g_abort_boot, 0);
 	InterlockedExchange(&g_runtime_worker_busy, 1);
 	set_phase_text(L"正在启动");
@@ -2381,6 +2928,15 @@ light_worker(void *unused)
 		return 0;
 	}
 	InterlockedExchange(&g_abort_boot, 0);
+	enum display_output_status dst = display_output_status(false);
+	if (dst != DISPLAY_OUTPUT_OK) {
+		const wchar_t *m = display_output_status_text(dst);
+		if (g_boot_mode) set_phase_text(m);
+		else say(m);
+		InterlockedExchange(&g_runtime_worker_busy, 0);
+		InterlockedExchange(&g_light_busy, 0);
+		return 0;
+	}
 	if (g_boot_mode) {
 		set_phase_text(ok ? L"点亮完成 · 正在启动运行时…" : L"点亮未确认 · 正在启动运行时…");
 	} else {
@@ -2415,6 +2971,13 @@ static void
 panel_light(void)
 {
 	if (g_closing) return;
+	enum display_output_status dst = display_output_status(false);
+	if (dst != DISPLAY_OUTPUT_OK) {
+		const wchar_t *m = display_output_status_text(dst);
+		if (g_boot_mode) set_phase_text(m);
+		else say(m);
+		return;
+	}
 	if (InterlockedCompareExchange(&g_light_busy, 1, 0) != 0) {
 		say(L"正在点亮眼镜，请稍候…");
 		return;
@@ -2644,6 +3207,10 @@ runtime_keeper_tick(void)
 	}
 
 	if (!g_svc_running) {
+		/* 显示输出尚未选择/已保存的选择当前不可用时，不自动重试启动运行时。 */
+		if (display_output_status(false) != DISPLAY_OUTPUT_OK) {
+			return;
+		}
 		/* Retry with backoff instead of hammering run_runtime.ps1 every few
 		 * seconds when the glasses or panel is not available: 3s, 6s, 12s,
 		 * 24s, capped at 30s. A successful start resets the counter. */
@@ -2685,6 +3252,13 @@ static void
 kick_runtime_restart(const wchar_t *msg)
 {
 	if (g_closing) return;
+	enum display_output_status dst = display_output_status(false);
+	if (dst != DISPLAY_OUTPUT_OK) {
+		const wchar_t *m = display_output_status_text(dst);
+		if (g_boot_mode) set_phase_text(m);
+		else say(m);
+		return;
+	}
 	if (InterlockedCompareExchange(&g_runtime_worker_busy, 1, 0) != 0) {
 		say(L"运行时正在启动或重启，请稍候…");
 		return;
@@ -2920,6 +3494,7 @@ enum act
 	A_LAYER_RULE_DELETE, /* arg: per-app rule index */
 	A_LAYER_RULES_CLEAR, /* clear per-app rules only */
 	A_BLOCK_REMOVE,      /* arg: entry index in blocked-runtimes.txt */
+	A_OUTPUT_PICK,       /* arg: index in g_out_choices; 手动选择显示输出 */
 };
 
 struct hit
@@ -4050,6 +4625,7 @@ setting_is_dev(int idx)
 	    {"input", "stick_deadzone_outer"},
 	    {"play_area", "radius"},
 	    {"compositor", "window_taskbar"},
+	    {"compositor", "allow_non_huawei_output"},
 	};
 	for (size_t i = 0; i < sizeof(devkeys) / sizeof(devkeys[0]); i++) {
 		if (strcmp(s->section, devkeys[i].section) == 0 && strcmp(s->key, devkeys[i].key) == 0) {
@@ -4564,8 +5140,11 @@ profile_apply_if_new(void)
 		ensure_preview_section();
 		ensure_compositor_taskbar_key();
 		ensure_compositor_refresh_key();
+		ensure_compositor_display_output_key();
+		ensure_compositor_allow_non_huawei_key();
 		ensure_preferred_image_count_default();
 		ensure_output_mode_dev_guard();
+		ensure_allow_non_huawei_dev_guard();
 		config_load();
 		desktop_state_write();
 		/* keep the unit's snapshot in step, so the next start does not undo it */
@@ -4840,6 +5419,12 @@ draw_section_card(float x, float y, float w, const char *section, const wchar_t 
 	int n = 0;
 	for (int i = 0; i < NSET && n < 64; i++) {
 		if (SETTINGS[i].page == page && strcmp(SETTINGS[i].section, section) == 0) {
+			if (display_output_row(i)) {
+				continue; /* 「显示」页由专用列表卡绘制，不走通用设置行 */
+			}
+			if (display_allow_non_huawei_row(i)) {
+				continue; /* 显示输出列表下方的开发者开关，由卡片自定义行绘制 */
+			}
 			if (setting_is_dev(i) && !dev_enabled()) {
 				continue;
 			}
@@ -5175,10 +5760,93 @@ draw_debug(float x, float y, float w)
 	g_content_h = ny;
 }
 
+static float
+draw_display_output_card(float x, float y, float w)
+{
+	refresh_display_outputs(false);
+	enum display_output_status st = display_output_status(false);
+	char cur[512];
+	display_output_current(cur, (int)sizeof(cur));
+	int sel_idx = -1;
+	for (int i = 0; i < g_out_choice_n; i++) {
+		if (strcmp(g_out_choices[i].token, cur) == 0) {
+			sel_idx = i;
+			break;
+		}
+	}
+
+	int n = g_out_choice_n;
+	bool show_allow = dev_enabled();
+	int allow_idx = set_index("compositor", "allow_non_huawei_output");
+	float h = (n > 0 ? (110.0f + n * 42.0f + 14.0f) : 156.0f);
+	if (show_allow && allow_idx >= 0) {
+		h += 46.0f;
+	}
+	card(x, y, x + w, y + h);
+	text(L"显示输出（手动选择）", x + 20, y + 10, w - 40, 24, g_f_small, C_DIM);
+	text(L"不自动识别显卡或输出口，必须由你选择；列表只标注最可能的候选。未选择或所选输出不可用时不会启动运行时。",
+	     x + 20, y + 36, w - 40, 22, g_f_small, C_DIM);
+
+	wchar_t status_line[700];
+	D2D1_COLOR_F sc = C_DIM;
+	if (st == DISPLAY_OUTPUT_EMPTY) {
+		swprintf_s(status_line, _countof(status_line),
+		           L"当前选择：未选择（请点击下方实际连接眼镜的输出，然后保存并重启运行时）");
+		sc = C_WARN;
+	} else if (st == DISPLAY_OUTPUT_MISSING) {
+		swprintf_s(status_line, _countof(status_line),
+		           L"当前选择：已保存的输出当前不可用（不会自动改用其他显示器，请重新选择）");
+		sc = C_WARN;
+	} else if (sel_idx >= 0) {
+		swprintf_s(status_line, _countof(status_line), L"当前选择：%ls%ls", g_out_choices[sel_idx].label,
+		           st == DISPLAY_OUTPUT_UNSAVED ? L"（尚未保存）" : L"");
+		sc = st == DISPLAY_OUTPUT_UNSAVED ? C_WARN : C_GOOD;
+	} else {
+		swprintf_s(status_line, _countof(status_line), L"当前选择：尚未保存");
+		sc = C_WARN;
+	}
+	text(status_line, x + 20, y + 62, w - 40, 24, g_f_body, sc);
+
+	if (n == 0) {
+		text(L"未检测到可选的显示输出。请确认眼镜已连接，或显卡驱动已正确安装。",
+		     x + 20, y + 100, w - 40, 24, g_f_body, C_DIM);
+		if (show_allow && allow_idx >= 0) {
+			draw_row(x + 20, y + 126.0f, w - 40.0f, allow_idx);
+		}
+		return y + h + 14.0f;
+	}
+
+	float ry = y + 96.0f;
+	for (int i = 0; i < n; i++) {
+		const struct display_output_choice *c = &g_out_choices[i];
+		bool sel = (i == sel_idx);
+		g_brush->SetColor(sel ? D2D1::ColorF(0.145f, 0.185f, 0.290f) : D2D1::ColorF(0.085f, 0.095f, 0.120f));
+		g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x + 12, ry, x + w - 12, ry + 38), 6, 6),
+		                           g_brush);
+		if (sel) {
+			fill(x + 12, ry + 4, x + 16, ry + 34, C_ACCENT);
+		}
+		text(sel ? L"●" : L"○", x + 24, ry + 5, 24, 28, g_f_body, sel ? C_ACCENT : C_DIM);
+		text(c->label, x + 54, ry + 5, w - 190, 28, g_f_body, C_TEXT);
+		if (c->tag == 2) {
+			text(L"最可能", x + w - 112, ry + 5, 86, 28, g_f_small, C_GOOD);
+		} else if (c->tag == 1) {
+			text(L"可能", x + w - 112, ry + 5, 86, 28, g_f_small, C_ACCENT);
+		}
+		add_hit(x + 12, ry, x + w - 12, ry + 38, A_OUTPUT_PICK, i);
+		ry += 42.0f;
+	}
+	if (show_allow && allow_idx >= 0) {
+		draw_row(x + 20, ry, w - 40.0f, allow_idx);
+	}
+	return y + h + 14.0f;
+}
+
 static void
 draw_display(float x, float y, float w)
 {
-	float ny = draw_section_card(x, y, w, "compositor", L"合成与呈现", P_DISPLAY);
+	float ny = draw_display_output_card(x, y, w);
+	ny = draw_section_card(x, ny, w, "compositor", L"合成与呈现", P_DISPLAY);
 	ny = draw_section_card(x, ny, w, "runtime", L"运行时", P_DISPLAY);
 	ny = draw_section_card(x, ny, w, "render", L"渲染与光学", P_DISPLAY);
 	g_content_h = ny;
@@ -5840,6 +6508,11 @@ apply_action(int act, int idx)
 						mark_edited(om);
 					}
 				}
+				int an = set_index("compositor", "allow_non_huawei_output");
+				if (an >= 0 && val_bool(an)) {
+					snprintf(g_val[an], sizeof(g_val[an]), "false");
+					mark_edited(an);
+				}
 			}
 		}
 		break;
@@ -6114,6 +6787,21 @@ apply_action(int act, int idx)
 		say(L"已放弃未保存的修改");
 		break;
 
+	case A_OUTPUT_PICK: {
+		refresh_display_outputs(false);
+		if (idx < 0 || idx >= g_out_choice_n) {
+			break;
+		}
+		int ci = display_output_setting_index();
+		if (ci < 0) {
+			break;
+		}
+		snprintf(g_val[ci], sizeof(g_val[ci]), "\"%s\"", g_out_choices[idx].token);
+		mark_edited(ci);
+		say(L"已选择显示输出，点击「保存并重启运行时」后生效");
+		break;
+	}
+
 	case A_SAVE_RESTART: {
 		int rsi = set_index("compositor", "scale_percent");
 		if (rsi >= 0 && val_num(rsi) > 100.0f) {
@@ -6140,6 +6828,15 @@ apply_action(int act, int idx)
 		if (g_svc_running || g_boot_mode) {
 			begin_close(true);
 			break;
+		}
+		{
+			enum display_output_status dst = display_output_status(false);
+			if (dst != DISPLAY_OUTPUT_OK) {
+				say(display_output_status_text(dst));
+				g_page = P_DISPLAY;
+				g_scroll = 0;
+				break;
+			}
 		}
 		if (assistant_running()) {
 			say(L"正在切到我们的运行时：先关掉官方助手，再启动运行时…");
@@ -6523,6 +7220,20 @@ wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	switch (msg) {
 	case WM_CREATE:
 		SetTimer(hwnd, 1, 500, NULL);
+		RegisterHotKey(hwnd, HWRX_HOTKEY_EMERGENCY, MOD_CONTROL | MOD_ALT | MOD_SHIFT, 'Q');
+		return 0;
+
+	case WM_HOTKEY:
+		if ((int)wp == HWRX_HOTKEY_EMERGENCY) {
+			/* 应急逃生：输出窗口全屏/置顶盖住桌面或异常切不走时，立即停止
+			 * 运行时并关闭控制中心，不走未保存确认弹窗。 */
+			if (g_closing || g_close_requested) {
+				return 0;
+			}
+			InterlockedExchange(&g_keep_runtime, 0);
+			set_phase_text(L"应急停止");
+			begin_close(false);
+		}
 		return 0;
 
 	case WM_SIZE:
@@ -6744,8 +7455,11 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	ensure_preview_section();
 	ensure_compositor_taskbar_key();
 	ensure_compositor_refresh_key();
+	ensure_compositor_display_output_key();
+	ensure_compositor_allow_non_huawei_key();
 	ensure_preferred_image_count_default();
 	ensure_output_mode_dev_guard();
+	ensure_allow_non_huawei_dev_guard();
 	config_load();
 	ctrl_panel_load();
 	desktop_state_write();
