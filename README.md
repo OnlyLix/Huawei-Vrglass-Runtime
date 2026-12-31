@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-V1.1.4--beta-blue) ![License](https://img.shields.io/badge/license-BSL--1.0-green) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey) ![Language](https://img.shields.io/badge/language-C%2FC%2B%2B%20%7C%20PowerShell%20%7C%20C%23-blue)
 
-**V1.1.4-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-RC) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
+**V1.1.4-RC** · [Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-rc) · [English](README_EN.md) · [CHANGELOG](CHANGELOG.txt)
 
 - 项目名称：`Huawei-Vrglass-Runtime`（V1.1.0 起启用；V1.0 发布包与 V1.1.x 安装器文件名沿用旧名 `HWvrglass-Runtime`）
 - 当前发布版本：`V1.1.4-RC`（候选发布版；上一正式版为 `V1.1.3`，更早版本见 CHANGELOG）
@@ -19,6 +19,7 @@
 - **标准 OpenXR 应用自动选卡（进程内 Vulkan ICD 绑定）**：`run_runtime.ps1` 根据控制中心所选显示输出解析对应显卡的 64 位 / 32 位 Vulkan ICD，写入安装根目录 `hwrx.active_gpu.txt`；`openxr_monado.dll` 在 `xrCreateInstance` 最早入口读取该文件，仅对当前进程设置 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 并清除冲突变量，64 位进程使用 `icd`、32 位进程使用 `icd32`。标准 OpenXR 应用（包括不继承运行时进程树环境的 Quest 助手模拟器等）因此无需全局环境变量即可按运行时所选显卡加载 Vulkan ICD，也不会污染其它 Vulkan 程序。Vulkan 枚举增加 `VK_INCOMPLETE` 扩容重试；UUID 不匹配不再回退 GPU 0，D3D11 / D3D12 缺少有效 LUID 时明确报错。
 - **启动器（控制中心 + VR 主菜单）**：控制中心新增「启动器」页，支持拖入程序、添加、启动、移除与双击启动；VR 主菜单新增「启动器」入口与页面（最多显示 10 项、双击启动、右侧移除、添加程序时弹出文件选择器、返回、1 秒轮询刷新）。启动器支持 `.exe` / `.lnk`，按目标程序 32 / 64 位 PE 自动选择对应 ICD，仅修改子进程环境块；目标程序需要管理员权限时明确拒绝并提示。
 - **反馈信息详情**：安装根目录新增 `反馈信息详情.cmd`，双击调用 `tools\hwrx-feedback.ps1`，生成 `反馈信息详情.txt`（UTF-8 BOM），采集系统 / 显卡 / Vulkan ICD 注册表 / OpenXR `ActiveRuntime` / 活动显示输出 / `VK_*` 与 `HWRX*` 环境变量 / 配置 / 启动器列表 / 相关进程与日志摘要 / 生效 ICD 自检；不采集用户名、主机名、序列号、密码等个人敏感信息，无需管理员权限。
+- **HDMI / AMD 连接启动兼容与启动顺序修复**：眼镜面板在位校验不再依赖 `VideoOutputTechnology` 白名单，优先选择 `HWV0003` 中 PnP 状态 OK 的实例；若 PnP 仅残留 `CM_PROB_PHANTOM` 旧实例但 WMI 连接参数报告 `Active=True`（AMD 独显 / 转接环境实测出现），同样视为在位。未选择显示输出（`compositor.display_output` 为空）时在拉起官方助手前直接拒绝启动并提示到「显示」页选择，避免反复拉起官方助手形成启动循环。若面板确实不可用（`Present=False` 且 `Active=False`），同一控制中心会话最多自动拉起官方助手一次，后续自动重试直接跳过，不再无限拉起；重新打开控制中心后可重新尝试一次。
 
 **以下为 V1.1.4-beta 起已有的显示输出与桌面安全改动：**
 
@@ -214,6 +215,7 @@
 | 显示输出切换回归 | 切换显示输出后 `hwrx.active_gpu.txt`、合成器所选输出、GPU / D3D 探针与启动器 64 / 32 位注入均通过；恢复原配置后 NVIDIA HWV0003 输出、ICD 与配置哈希均恢复一致（该切换仅用于验证安全分支，不作为其它类型独显支持结论） |
 | 用户真机确认 | 取消全局 Vulkan 环境变量后 Quest 助手模拟器可正常启动；VR 主菜单启动器页添加、双击启动、移除、返回全部成功；通过启动器启动真实程序 / 游戏成功 |
 | 反馈信息采集工具 | 安装目录实际执行 `反馈信息详情.cmd --no-pause` 退出码 0，生成报告 89,139 字节，中文显示正常；QueryDisplayConfig 输出与探针对照一致；不采集个人敏感信息 |
+| HDMI / AMD 连接启动兼容与顺序修复 | 用户反馈日志中 `HWV0003` 报告 `VideoOutputTechnology=5`（HDMI）或 AMD 独显下 PnP `CM_PROB_PHANTOM` 但 WMI `Active=True`；旧脚本因硬编码 `tech=10` 或仅看 `Present` 误判。现优先选择 Status=OK 的 PnP 实例，并接受 WMI `Active=True`，不再依赖 `VideoOutputTechnology` 白名单；`Test-PanelReady` 单元测试 12 项全 PASS；未选择显示输出时在拉起官方助手前直接 `exit 6` 的沙盒验证通过（真实 HDMI / AMD 复测由用户确认） |
 | **硬件条件边界** | **测试机仅具备 NVIDIA GTX 1650 独显测试环境，没有 AMD 独显、Intel 独显等其它类型独显硬件条件；其它类型独显未验证，不宣称适配所有独显。** |
 
 ### V1.1.4-beta 验证补充（2026-12-30）
@@ -361,7 +363,7 @@ Huawei-Vrglass-Runtime/
 
 ### 方式 A：安装包安装（推荐）
 
-1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-RC) 下载最新的 V1.1.4-RC 安装包 `HWvrglass-Runtime-V1.1.4-RC-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.4-RC-使用说明.pdf` 与安装说明 `README.txt`。
+1. 从 [GitHub Releases](https://github.com/OnlyLix/Huawei-Vrglass-Runtime/releases/tag/V1.1.4-rc) 下载最新的 V1.1.4-RC 安装包 `HWvrglass-Runtime-V1.1.4-RC-Setup.zip` 并解压；压缩包内包含安装程序、`Huawei-Vrglass-Runtime-V1.1.4-RC-使用说明.pdf` 与安装说明 `README.txt`。
 2. 运行其中的 `HWvrglass-Runtime-Setup-V1.1.4-RC.exe`，启动时会弹出 UAC 提权。
 3. 按中文五步向导完成：
    - 首屏：声明（非盈利开源、与华为无关、作者与 GitHub 地址）；

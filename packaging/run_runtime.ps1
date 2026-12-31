@@ -295,10 +295,18 @@ function Invoke-OpenXrSelfHeal {
 
 function Get-PanelState {
 	# Returns a small object describing whether the glasses panel is a normal
-	# monitor right now. tech=10 = external DisplayPort, which is what a working
-	# HWV0003 reports.
-	$dev = Get-PnpDevice -ErrorAction SilentlyContinue |
-		Where-Object { $_.InstanceId -match 'DISPLAY\\HWV0003' } | Select-Object -First 1
+	# monitor right now. 原生 USB-C / DisplayPort 链路报告 tech=10，
+	# 使用 HDMI 转 Type-C 转接时同一块 HWV0003 面板会报告 tech=5（HDMI），
+	# 两者都属于正常挂载的显示器，不能只认 DisplayPort。
+	# 同一块眼镜在换卡/转接后可能留下多个 DISPLAY\HWV0003 实例，其中旧实例
+	# 是 CM_PROB_PHANTOM，不能直接取第一个；优先取 Status=OK 的现役实例。
+	$devs = @(Get-PnpDevice -ErrorAction SilentlyContinue |
+		Where-Object { $_.InstanceId -match 'DISPLAY\\HWV0003' })
+	$dev = $devs | Where-Object { $_.Status -eq 'OK' } | Select-Object -First 1
+	if (-not $dev) {
+		$dev = $devs | Where-Object { $_.Problem -ne 'CM_PROB_PHANTOM' } | Select-Object -First 1
+	}
+	if (-not $dev) { $dev = $devs | Select-Object -First 1 }
 	$conn = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue |
 		Where-Object { $_.InstanceName -match 'HWV0003' } | Select-Object -First 1
 	$screens = @([System.Windows.Forms.Screen]::AllScreens)
@@ -309,6 +317,19 @@ function Get-PanelState {
 		Active  = if ($conn) { [bool]$conn.Active } else { $false }
 		Screens = $screens.Count
 	}
+}
+
+function Test-PanelReady {
+	# 眼镜面板已正常挂在桌面上即可启动。不同显卡/转接方式（NVIDIA/AMD、原生 DP、
+	# HDMI/DP 转 Type-C、AMD 驱动 WMI 缺项等）报告的 VideoOutputTechnology 可能
+	# 为 4/5/10/11，也可能缺失（-1）或其它值；这里不再用输出技术白名单误杀
+	# 正常挂载的面板。若 PnP 只残留 CM_PROB_PHANTOM 旧实例，但 WMI 连接参数明确
+	# 报告该面板 Active=True（AMD 独显/转接环境可能出现），也视为在位。
+	# 是否真正作为活动显示输出由后续 --check-output 校验。
+	param($Panel)
+	if ($null -eq $Panel) { return $false }
+	if ($Panel.Present) { return $true }
+	return [bool]$Panel.Active
 }
 
 function Restore-PanelViaAssistant {
@@ -342,6 +363,23 @@ function Restore-PanelViaAssistant {
 		Write-Guard 'panel recovery: HwPCVRAssistant already running, leaving it alone'
 		return $false
 	}
+	# 熔断：同一控制中心会话（BootPanelPid 不变）最多自动拉起官方助手一次。
+	# 控制中心 keeper 会周期性重启 run_runtime.ps1；若面板确实不可用（拔线、
+	# Present=False 且 Active=False 等），没有熔断就会每轮都拉起官方助手形成死循环。
+	$recoveryGuard = Join-Path $M 'panel_recovery_guard.txt'
+	if ($BootPanelPid -gt 0 -and (Test-Path -LiteralPath $recoveryGuard)) {
+		$lastGuard = ''
+		try { $lastGuard = ([string](Get-Content -LiteralPath $recoveryGuard -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim() } catch { }
+		if ($lastGuard -like ("{0} *" -f $BootPanelPid)) {
+			Write-Guard ("panel recovery: skipped (already attempted for control centre pid {0})" -f $BootPanelPid)
+			return $false
+		}
+	}
+	if ($BootPanelPid -gt 0) {
+		try {
+			[System.IO.File]::WriteAllText($recoveryGuard, ("{0} {1:o}" -f $BootPanelPid, (Get-Date)), (New-Object System.Text.UTF8Encoding($false)))
+		} catch { }
+	}
 	Write-Guard ("panel recovery: starting official assistant to re-enumerate panel: {0}" -f $asst)
 	try {
 		$ap = Start-Process -FilePath $asst -WorkingDirectory (Split-Path -Parent $asst) -PassThru
@@ -354,7 +392,7 @@ function Restore-PanelViaAssistant {
 	while ((Get-Date) -lt $deadline) {
 		Start-Sleep -Milliseconds 400
 		$p = Get-PanelState
-		if ($p.Present -and $p.Tech -eq 10) { $ok = $true; break }
+		if (Test-PanelReady $p) { $ok = $true; break }
 	}
 	if ($ok) { Start-Sleep -Milliseconds 800 }
 	Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue | ForEach-Object {
@@ -365,7 +403,11 @@ function Restore-PanelViaAssistant {
 	Start-Sleep -Milliseconds 1500
 	$p = Get-PanelState
 	Write-Guard ("panel recovery: enumerated={0} present={1} tech={2} problem={3}" -f $ok, $p.Present, $p.Tech, $p.Problem)
-	return ($p.Present -and $p.Tech -eq 10)
+	$ready = Test-PanelReady $p
+	if ($ready -and $BootPanelPid -gt 0) {
+		try { Remove-Item -LiteralPath $recoveryGuard -Force -ErrorAction SilentlyContinue } catch { }
+	}
+	return $ready
 }
 
 function Stop-Graceful([string]$name, [int]$waitMs = 1500) {
@@ -387,29 +429,9 @@ function Stop-Graceful([string]$name, [int]$waitMs = 1500) {
 
 Add-Type -AssemblyName System.Windows.Forms
 
-$panel = Get-PanelState
-Write-Guard ("start requested: panel present={0} problem={1} tech={2} active={3} screens={4}" -f `
-	$panel.Present, $panel.Problem, $panel.Tech, $panel.Active, $panel.Screens)
-
-if (-not $SkipGuard) {
-	if (Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue) {
-		Write-Guard 'guard: HwPCVRAssistant.exe is running and owns the panel, refusing to start'
-		Write-Host '官方助手正在运行并占着面板，请先从顶栏切到 OpenXR，或关闭助手后再启动。'
-		exit 2
-	}
-	if (-not $panel.Present -or $panel.Tech -ne 10) {
-		if (Restore-PanelViaAssistant) { $panel = Get-PanelState }
-	}
-	if (-not $panel.Present -or $panel.Tech -ne 10) {
-		Write-Guard 'guard: panel is not an attached DisplayPort monitor, refusing to start'
-		Write-Host '眼镜面板当前没有作为显示器挂在桌面上（Direct mode 残留或链路未协商），已拒绝启动以免黑屏。'
-		Write-Host '先跑 tools\switch\hwrx-display-reset.ps1，或断开眼镜 USB-C 10 秒再插上。'
-		exit 3
-	}
-}
-
-# 显示输出必须由用户显式选择并保存；在停止任何进程、唤醒面板之前就拦住，
-# 避免未选择时把官方助手/眼镜状态搅动一遍。默认空，不做自动识别。
+# 显示输出必须由用户显式选择并保存；必须在任何面板恢复/拉起官方助手之前拦住，
+# 否则未选择时面板校验失败会先启动官方助手，控制中心再重启运行时，形成反复
+# 打开官方助手的循环。默认空，不做自动识别。
 $displaySel = $env:XRT_COMPOSITOR_MONITOR
 if ([string]::IsNullOrWhiteSpace($displaySel)) {
 	$cfgEarly = Join-Path $M 'hwrx.config.json'
@@ -427,6 +449,27 @@ if ([string]::IsNullOrWhiteSpace($displaySel)) {
 	Write-Guard 'display output not selected: compositor.display_output is empty'
 	Write-Host '尚未选择显示输出：请打开控制中心，在「显示」页选择显示输出并保存后再启动运行时。'
 	exit 6
+}
+
+$panel = Get-PanelState
+Write-Guard ("start requested: panel present={0} problem={1} tech={2} active={3} screens={4}" -f `
+	$panel.Present, $panel.Problem, $panel.Tech, $panel.Active, $panel.Screens)
+
+if (-not $SkipGuard) {
+	if (Get-Process HwPCVRAssistant -ErrorAction SilentlyContinue) {
+		Write-Guard 'guard: HwPCVRAssistant.exe is running and owns the panel, refusing to start'
+		Write-Host '官方助手正在运行并占着面板，请先从顶栏切到 OpenXR，或关闭助手后再启动。'
+		exit 2
+	}
+	if (-not (Test-PanelReady $panel)) {
+		if (Restore-PanelViaAssistant) { $panel = Get-PanelState }
+	}
+	if (-not (Test-PanelReady $panel)) {
+		Write-Guard 'guard: panel is not an attached monitor (DisplayPort/HDMI), refusing to start'
+		Write-Host '眼镜面板当前没有作为显示器挂在桌面上（Direct mode 残留、链路未协商或转接器未识别），已拒绝启动以免黑屏。'
+		Write-Host '请检查 HDMI/DP 转 Type-C 转接器与眼镜供电，或断开眼镜 USB-C 10 秒再插上后重试。'
+		exit 3
+	}
 }
 
 # 启动前校验保存的显示输出是否仍然存在且处于活动/HMD 路径中。
@@ -490,7 +533,7 @@ Trim-Logs $M
 # Killing the previous instance is exactly the moment the panel can go phantom.
 # Check, and recover instead of starting blind.
 $panel = Get-PanelState
-if (-not $panel.Present -or $panel.Tech -ne 10) {
+if (-not (Test-PanelReady $panel)) {
 	Write-Guard ("panel lost after stop: present={0} problem={1} tech={2} screens={3}" -f `
 		$panel.Present, $panel.Problem, $panel.Tech, $panel.Screens)
 	$reset = Join-Path $M 'tools\switch\hwrx-display-reset.ps1'
@@ -500,10 +543,10 @@ if (-not $panel.Present -or $panel.Tech -ne 10) {
 		$panel = Get-PanelState
 		Write-Guard ("after reset: present={0} problem={1} tech={2}" -f $panel.Present, $panel.Problem, $panel.Tech)
 	}
-	if (-not $panel.Present -or $panel.Tech -ne 10) {
+	if (-not (Test-PanelReady $panel)) {
 		if (Restore-PanelViaAssistant) { $panel = Get-PanelState }
 	}
-	if ((-not $panel.Present -or $panel.Tech -ne 10) -and -not $Force) {
+	if ((-not (Test-PanelReady $panel)) -and -not $Force) {
 		Write-Guard 'guard: panel still missing, aborting start (use -Force to override)'
 		Write-Host '面板没回来，已中止启动。断开眼镜 USB-C 10 秒再插上，然后重试。'
 		exit 4
@@ -608,20 +651,20 @@ if (Test-Path $light) {
 
 }
 
-# Wake the panel, then verify it is still an attached DisplayPort monitor before
+# Wake the panel, then verify it is still an attached monitor (DisplayPort or HDMI) before
 # starting the compositor. The HWV0003 panel can drop to CM_PROB_PHANTOM right
 # after a mode change / service stop (also after a runtime hijack); starting the
 # official assistant once re-enumerates it. Re-run pcmode+light after recovery.
 Invoke-PanelWake
 $panel = Get-PanelState
-if (-not $panel.Present -or $panel.Tech -ne 10) {
+if (-not (Test-PanelReady $panel)) {
 	Write-Guard ("panel lost after wake: present={0} problem={1} tech={2}; trying assistant recovery" -f $panel.Present, $panel.Problem, $panel.Tech)
 	if (Restore-PanelViaAssistant) {
 		Invoke-PanelWake
 		$panel = Get-PanelState
 	}
 }
-if (-not $panel.Present -or $panel.Tech -ne 10) {
+if (-not (Test-PanelReady $panel)) {
 	Write-Guard ("guard: panel still missing after wake/recovery: present={0} problem={1} tech={2}; aborting start" -f $panel.Present, $panel.Problem, $panel.Tech)
 	Write-Host '眼镜面板没有作为显示器挂到桌面上，已中止启动；请断开眼镜 USB-C 10 秒再插上后重试。'
 	exit 5

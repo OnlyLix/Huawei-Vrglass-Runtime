@@ -22,8 +22,14 @@
 - 报告包含：系统 / CPU / 内存 / 整机型号；显示适配器与 PnP 显示设备；显示适配器类注册表 `VulkanDriverName` / `VulkanDriverNameWoW` 及文件存在性；64 / 32 位 Khronos Vulkan Drivers 注册表；HKCU / HKLM（WOW6432Node）OpenXR `ActiveRuntime`；QueryDisplayConfig 活动显示输出；用户 / 系统 `VK_*` 与 `HWRX*` 环境变量；`hwrx.config.json` 关键字段；根目录与 `runtime` 下 `hwrx.active_gpu.txt`；启动器列表；运行时相关进程 PID / CPU / 内存 / 路径；关键日志摘要；生效 ICD 存在性自检。
 - 不采集用户名、主机名、设备序列号、密码等个人敏感信息；兼容 Windows PowerShell 5.1，不需要管理员权限，便于不同独显用户直接反馈环境信息。
 
+### HDMI / AMD 显卡连接兼容与启动顺序修复
+- 启动前的眼镜面板在位校验不再依赖 `VideoOutputTechnology` 技术白名单：优先选用 `DISPLAY\HWV0003` 中 PnP 状态 OK 的实例（避免换卡/转接后旧实例 CM_PROB_PHANTOM 干扰）；若 PnP 只残留 `CM_PROB_PHANTOM` 旧实例，但 WMI 连接参数明确报告该面板 `Active=True`（AMD 独显 / 转接环境实测出现），同样视为在位，不再反复拉起官方助手形成启动循环；所选显示输出是否真正可用由后续 `--check-output` 严格校验。
+- 将「未选择显示输出」检查提前到面板恢复 / 拉起官方助手之前：`compositor.display_output` 为空时直接 `exit 6` 并提示到控制中心「显示」页选择，不再先启动官方助手、再由控制中心重启运行时形成循环。
+- 官方助手自动恢复增加熔断：面板确实不可用（`Present=False` 且 `Active=False`）时，同一控制中心会话最多自动拉起官方助手一次（以 `-BootPanelPid` 记录在安装目录 `panel_recovery_guard.txt`），后续自动重试直接跳过并记录 `panel recovery: skipped`，不再无限拉起；自动恢复成功会清除熔断记录，重新打开控制中心后可重新尝试一次。
+
 ### 验证记录（2026-12-30 至 2026-12-31）
-- 构建结果：x64 `openxr_monado.dll` 1,431,552 字节、x86 `openxr_monado.dll` 1,229,312 字节、`hwrx-overlay.exe` 484,864 字节、`hwrx-panel.exe` 482,304 字节、`run_runtime.ps1` 47,672 字节；PowerShell 5.1 / 7 语法校验通过。
+- 构建结果：x64 `openxr_monado.dll` 1,431,552 字节、x86 `openxr_monado.dll` 1,229,312 字节、`hwrx-overlay.exe` 484,864 字节、`hwrx-panel.exe` 482,304 字节、`run_runtime.ps1` 50,143 字节；PowerShell 5.1 / 7 语法校验通过。
+- HDMI / AMD 连接启动校验修复：`Test-PanelReady` 单元测试 12 项全 PASS（`Present=True` 时 tech=5/10/4/11/-1/0/2147483648 均放行，`Active=True` 的 phantom 实例放行，`Present=false` 且 `Active=false` 或 null 拒绝）；`Get-PanelState` 优先选择 Status=OK 的 HWV0003 实例；未选择显示输出时在拉起官方助手前直接 `exit 6` 的沙盒验证通过；同一控制中心会话的官方助手自动恢复熔断检查 5 项全 PASS（真实 HDMI 转 Type-C / AMD 独显复测由用户确认）。
 - 进程内选卡探针：x64 / x86 进程在父进程存在冲突环境变量时仍成功启动，分别绑定对应显卡的 64 位 / 32 位 Vulkan ICD；GPU 探针返回 NVIDIA GeForce GTX 1650；D3D11 / D3D12 探针设备 LUID 匹配；启动器逻辑测试 26 项全部通过；32 位启动探针通过真实启动器状态文件与子进程环境块注入对应 32 位 ICD。
 - 真实 D3D11 / D3D12 OpenXR 应用：Khronos 官方 `hello_xr.exe -g D3D11` 与 `-g D3D12` 均正常初始化并持续输出（NVIDIA 环境约 90 fps；切换显示输出后也能正常合成），无错误日志。
 - 真实 32 位应用：新建 32 位小客户端 `xr32_mini.exe`，通过真实启动器状态文件由 `hwrx-overlay.exe add/launch` 启动，NVIDIA 与切换显示输出后均绑定对应 32 位 ICD，`negotiate / createInstance / getSystem` 全部成功，父进程环境保持不变。
