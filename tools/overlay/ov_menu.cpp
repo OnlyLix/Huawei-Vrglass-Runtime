@@ -16,7 +16,6 @@
 #include "ov_gun.h"
 #include "ov_eagle_mesh.h"
 #include "ov_hand_mesh.h"
-#include "../common/hwrx_launcher.h"
 
 #include <d2d1.h>
 #include <d2d1helper.h>
@@ -49,9 +48,6 @@ using Microsoft::WRL::ComPtr;
 #define SU_BTN_MINUS_X 496
 #define SU_BTN_PLUS_X 556
 #define SU_VALUE_RIGHT 484
-#define SU_REMOVE_W 88
-#define SU_REMOVE_X (SU_W - SU_ROW_X - SU_REMOVE_W)
-#define SU_LAUNCH_PAGE_MAX 10
 
 enum
 {
@@ -83,10 +79,6 @@ enum
 	SU_K_CTRL_CAL_RESET,
 	SU_K_DONE,
 	SU_K_CLOSE,
-	SU_K_LAUNCHER,     /* main page row -> launcher page */
-	SU_K_LAUNCH_ITEM,  /* launcher shortcut row (arg: entry index) */
-	SU_K_LAUNCH_ADD,   /* launcher add program button */
-	SU_K_LAUNCH_BACK,  /* launcher back to main page */
 };
 
 enum
@@ -94,7 +86,6 @@ enum
 	SU_PART_ROW = 0,
 	SU_PART_MINUS = 1,
 	SU_PART_PLUS = 2,
-	SU_PART_REMOVE = 3,
 };
 
 struct su_row
@@ -132,12 +123,6 @@ static bool
 kind_is_ctrl_cal(int kind)
 {
 	return kind == SU_K_CTRL_CAL_L || kind == SU_K_CTRL_CAL_R || kind == SU_K_CTRL_CAL_RESET;
-}
-
-static bool
-kind_is_launch_item(int kind)
-{
-	return kind == SU_K_LAUNCH_ITEM;
 }
 
 /* Hamilton quaternion helpers (xyzw), used by the 6DoF calibration flow. */
@@ -311,6 +296,10 @@ struct Menu
 	uint64_t menu_ver = 0;
 
 	bool prev_menu = false;
+	/* Debounced menu key: ignore short pulses / contact bounce. */
+	bool menu_cand = false;
+	bool menu_stable = false;
+	long long menu_cand_since_ms = 0;
 	/* menu key hold -> recenter (reset gaze) after 1.5 s */
 	bool menu_hold_active = false;
 	bool menu_long_done = false;
@@ -335,14 +324,6 @@ struct Menu
 
 	bool calib_active = false;
 	bool last_calib = false;
-	/* Launcher page: shortcuts shared with hwrx-panel via hwrx.desktop.state.launcher. */
-	bool launcher_active = false;
-	std::vector<hwrx_launcher_entry> launcher_items;
-	std::vector<std::wstring> launcher_row_names;
-	int launcher_last_idx = -1;
-	long long launcher_last_click_ms = 0;
-	long long launcher_poll_ms = 0;
-	HANDLE launcher_pick_proc = NULL;
 	bool pt_on = false;
 	/* 性能监控 HUD：开关持久化在同目录伴生文件 hwrx.desktop.state.perf_hud，开启后即使菜单
 	 * 关闭也在注视点左下方显示一排绿色精简数据；关闭时释放全部采样资源。 */
@@ -442,33 +423,6 @@ struct Menu
 	}
 
 	void
-	refresh_launcher(bool *changed = NULL)
-	{
-		struct hwrx_launcher_entry tmp[HWRX_LAUNCHER_MAX];
-		int n = 0;
-		wchar_t sw[1200], file[1200];
-		if (hwrx_launcher_state_w(hwrx_settings_path(), sw, 1200) &&
-		    hwrx_launcher_state_to_launcher_file(sw, file, 1200)) {
-			n = hwrx_launcher_load(file, tmp, HWRX_LAUNCHER_MAX);
-		}
-		bool diff = ((int)launcher_items.size() != n);
-		if (!diff) {
-			for (int i = 0; i < n; i++) {
-				if (_wcsicmp(launcher_items[i].path, tmp[i].path) != 0) {
-					diff = true;
-					break;
-				}
-			}
-		}
-		if (diff) {
-			launcher_items.assign(tmp, tmp + n);
-		}
-		if (changed != NULL) {
-			*changed = diff;
-		}
-	}
-
-	void
 	rebuild_rows(void)
 	{
 		cur_rows.clear();
@@ -476,29 +430,6 @@ struct Menu
 			for (int i = 0; i < SU_CALIB_ROW_COUNT; i++) {
 				cur_rows.push_back(SU_CALIB_ROWS[i]);
 			}
-			return;
-		}
-		if (launcher_active) {
-			refresh_launcher();
-			launcher_row_names.clear();
-			cur_rows.push_back(su_row{SU_K_HEADER, L"启动器（双击启动，右侧移除）", 0});
-			int show = (int)launcher_items.size();
-			if (show > SU_LAUNCH_PAGE_MAX) {
-				show = SU_LAUNCH_PAGE_MAX;
-			}
-			launcher_row_names.reserve(show);
-			for (int i = 0; i < show; i++) {
-				launcher_row_names.push_back(launcher_items[i].name[0] ? launcher_items[i].name
-				                                                      : launcher_items[i].path);
-			}
-			if (show == 0) {
-				cur_rows.push_back(su_row{SU_K_HEADER, L"暂无快捷方式：在控制中心「启动器」页拖入 .exe/.lnk", 0});
-			}
-			for (int i = 0; i < show; i++) {
-				cur_rows.push_back(su_row{SU_K_LAUNCH_ITEM, launcher_row_names[i].c_str(), i});
-			}
-			cur_rows.push_back(su_row{SU_K_LAUNCH_ADD, L"添加程序…", 0});
-			cur_rows.push_back(su_row{SU_K_LAUNCH_BACK, L"返回", 0});
 			return;
 		}
 		refresh_monitors();
@@ -517,7 +448,6 @@ struct Menu
 		cur_rows.push_back(su_row{SU_K_GUNSOUND, L"开枪声音", 0});
 		cur_rows.push_back(su_row{SU_K_GUNVIB, L"开枪震感", 0});
 		cur_rows.push_back(su_row{SU_K_CALIB, L"校准空间", 0});
-		cur_rows.push_back(su_row{SU_K_LAUNCHER, L"启动器", 0});
 		cur_rows.push_back(su_row{SU_K_CLOSE, L"关闭", 0});
 	}
 
@@ -693,8 +623,7 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 	rt->FillRectangle(D2D1::RectF(0, 0, (float)SU_W, 4.0f), m.gfx.bar);
 
 	const wchar_t *title = m.calib_sample_hand >= 0 ? L"6DoF 手柄校准"
-	                                                 : (m.calib_active ? L"清晰度校准"
-	                                                                   : (m.launcher_active ? L"启动器" : L"运行时设置"));
+	                                                 : (m.calib_active ? L"清晰度校准" : L"运行时设置");
 	rt->DrawText(title, (UINT32)wcslen(title), m.gfx.f_title.Get(), D2D1::RectF(32, 8, 600, 62), m.gfx.title,
 	             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
@@ -713,25 +642,8 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 			                  m.gfx.hover);
 		}
 		rt->DrawText(rows[i].label, (UINT32)wcslen(rows[i].label), m.gfx.f_label.Get(),
-		             D2D1::RectF(48, ry + 2,
-		                         kind_is_launch_item(kind) ? (float)(SU_REMOVE_X - 8) : 310.0f,
-		                         ry + SU_ROW_H - 2),
+		             D2D1::RectF(48, ry + 2, 310.0f, ry + SU_ROW_H - 2),
 		             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-		if (kind_is_launch_item(kind)) {
-			bool hov_rm = hovered && m.hover_part == SU_PART_REMOVE;
-			D2D1_RECT_F rm_rc = D2D1::RectF((float)SU_REMOVE_X, ry + 4,
-			                                (float)(SU_REMOVE_X + SU_REMOVE_W), ry + SU_ROW_H - 4);
-			rt->FillRoundedRectangle(D2D1::RoundedRect(rm_rc, 7.0f, 7.0f),
-			                         hov_rm ? m.gfx.btn_hover : m.gfx.btn);
-			rt->DrawRoundedRectangle(D2D1::RoundedRect(rm_rc, 7.0f, 7.0f),
-			                         hov_rm ? m.gfx.btn_border_hover : m.gfx.btn_border,
-			                         hov_rm ? 3.0f : 2.0f);
-			const wchar_t *rm_label = L"移除";
-			rt->DrawText(rm_label, (UINT32)wcslen(rm_label), m.gfx.f_hint.Get(),
-			             D2D1::RectF((float)SU_REMOVE_X + 26.0f, ry + 7.0f,
-			                         (float)(SU_REMOVE_X + SU_REMOVE_W), ry + SU_ROW_H - 5.0f),
-			             m.gfx.white, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-		}
 		if (kind == SU_K_PASSTHRU || kind == SU_K_PERF) {
 			bool on = (kind == SU_K_PASSTHRU) ? m.pt_on : m.perf_on;
 			const wchar_t *t = on ? L"开" : L"关";
@@ -792,12 +704,14 @@ render_menu(Menu &m, ID2D1RenderTarget *rt)
 		rt->DrawLine(D2D1::Point2F(cx, cy + 12.0f), D2D1::Point2F(cx, cy + 48.0f), m.gfx.white, 3.0f);
 	} else {
 		const wchar_t *hint = L"扳机点击  长按菜单键重置注视点";
-		rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, 380, SU_H - 8), m.gfx.hint,
+		rt->DrawText(hint, (UINT32)wcslen(hint), m.gfx.f_hint.Get(), D2D1::RectF(32, SU_H - 40, SU_W - 32, SU_H - 8), m.gfx.hint,
 		             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 	}
+	/* Status gets its own row above the hint so long status messages and the
+	 * bottom instruction cannot overlap or look misaligned. */
 	if (m.status[0] != 0 && m.calib_sample_hand < 0) {
 		rt->DrawText(m.status, (UINT32)wcslen(m.status), m.gfx.f_status.Get(),
-		             D2D1::RectF(360, SU_H - 40, SU_W - 32, SU_H - 8), m.gfx.status, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+		             D2D1::RectF(32, SU_H - 72, SU_W - 32, SU_H - 40), m.gfx.status, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 	}
 	/* The pointer itself is drawn by the gun overlay (beam + end dot), so the
 	 * old square cursor inside the menu texture is gone. */
@@ -876,73 +790,6 @@ kill_calib(Menu &m)
 		WaitForSingleObject(m.calib_proc, 300);
 		CloseHandle(m.calib_proc);
 		m.calib_proc = NULL;
-	}
-}
-
-static void
-spawn_launcher_pick(Menu &m)
-{
-	if (m.launcher_pick_proc != NULL) {
-		if (WaitForSingleObject(m.launcher_pick_proc, 0) == WAIT_OBJECT_0) {
-			CloseHandle(m.launcher_pick_proc);
-			m.launcher_pick_proc = NULL;
-		} else {
-			m.set_status(L"添加文件窗口已在桌面打开");
-			return;
-		}
-	}
-	wchar_t sw[1200];
-	if (!hwrx_launcher_state_w(hwrx_settings_path(), sw, 1200)) {
-		m.set_status(L"无法确定启动器配置目录");
-		return;
-	}
-	std::wstring exe = ov_module_path();
-	std::wstring cmd = L"\"" + exe + L"\" pick \"" + sw + L"\"";
-	std::vector<wchar_t> cmdline(cmd.begin(), cmd.end());
-	cmdline.push_back(0);
-	STARTUPINFOW si;
-	memset(&si, 0, sizeof(si));
-	si.cb = sizeof(si);
-	PROCESS_INFORMATION pi;
-	memset(&pi, 0, sizeof(pi));
-	if (CreateProcessW(exe.c_str(), cmdline.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-		CloseHandle(pi.hThread);
-		m.launcher_pick_proc = pi.hProcess;
-		m.set_status(L"已打开添加文件窗口（请到桌面选择）");
-		ov_log("menu: launcher picker spawned pid=%lu", (unsigned long)pi.dwProcessId);
-	} else {
-		m.set_status(L"打开文件选择窗口失败");
-		ov_log("menu: spawn launcher picker failed err=%lu", (unsigned long)GetLastError());
-	}
-}
-
-static void
-launcher_launch_item(Menu &m, int idx)
-{
-	wchar_t err[256];
-	if (hwrx_launcher_launch_index(hwrx_settings_path(), idx, err, _countof(err))) {
-		wchar_t msg[160];
-		const wchar_t *nm = (idx >= 0 && idx < (int)m.launcher_items.size()) ? m.launcher_items[idx].name : L"程序";
-		swprintf_s(msg, _countof(msg), L"已启动：%ls", nm);
-		m.set_status(msg);
-		ov_log("menu: launcher launched item=%d", idx);
-	} else {
-		m.set_status(err[0] ? err : L"启动失败");
-		ov_log("menu: launcher launch item=%d failed", idx);
-	}
-}
-
-static void
-launcher_remove_item(Menu &m, int idx)
-{
-	wchar_t err[256];
-	if (hwrx_launcher_remove_index(hwrx_settings_path(), idx, err, _countof(err))) {
-		m.refresh_launcher();
-		m.rebuild_rows();
-		m.set_status(L"已移除启动器条目");
-		ov_log("menu: launcher removed item=%d", idx);
-	} else {
-		m.set_status(err[0] ? err : L"移除失败");
 	}
 }
 
@@ -1182,23 +1029,6 @@ activate(Menu &m, struct hwrx_shm_ctrl *ctrl, int kind, int part, int arg)
 		m.last_calib = true;
 		m.mark_dirty();
 		break;
-	case SU_K_LAUNCHER:
-		m.launcher_active = true;
-		m.launcher_last_idx = -1;
-		m.rebuild_rows();
-		m.set_status(L"启动器");
-		ov_log("menu: launcher page on");
-		m.mark_dirty();
-		break;
-	case SU_K_LAUNCH_BACK:
-		m.launcher_active = false;
-		m.rebuild_rows();
-		m.mark_dirty();
-		break;
-	case SU_K_LAUNCH_ADD:
-		spawn_launcher_pick(m);
-		m.mark_dirty();
-		break;
 	case SU_K_DONE:
 		hwrx_shm_send_cmd(ctrl, HWRX_ROLE_MENU, HWRX_CMD_CALIB_DONE, 0, 0, 0, 0);
 		kill_calib(m);
@@ -1297,28 +1127,6 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 		m.mark_dirty();
 	}
 
-	/* Launcher picker finished / launcher list changed from the desktop panel. */
-	if (m.launcher_pick_proc != NULL && WaitForSingleObject(m.launcher_pick_proc, 0) == WAIT_OBJECT_0) {
-		CloseHandle(m.launcher_pick_proc);
-		m.launcher_pick_proc = NULL;
-		if (m.launcher_active) {
-			bool changed = false;
-			m.refresh_launcher(&changed);
-			if (changed) {
-				m.rebuild_rows();
-			}
-			m.mark_dirty();
-		}
-	}
-	if (m.launcher_active && ov_due(&m.launcher_poll_ms, 1000)) {
-		bool changed = false;
-		m.refresh_launcher(&changed);
-		if (changed) {
-			m.rebuild_rows();
-			m.mark_dirty();
-		}
-	}
-
 	/* --- external value changes (panel / settings file) --- */
 	if (ov_due(&m.last_cfg_ms, 600)) {
 		float d = m.getf("distance", 1.30f), s = m.getf("width", 1.80f), c = m.getf("curvature", 0.0f),
@@ -1392,9 +1200,18 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	m.last_seq = in.source_seq;
 
 	if (fresh) {
+		long long now_menu_ms = (long long)GetTickCount64();
+		bool raw_menu = in.menu != 0;
+		if (raw_menu != m.menu_cand) {
+			m.menu_cand = raw_menu;
+			m.menu_cand_since_ms = now_menu_ms;
+		}
+		if (m.menu_cand != m.menu_stable && now_menu_ms - m.menu_cand_since_ms >= 45) {
+			m.menu_stable = m.menu_cand;
+		}
 		bool prev_menu = m.prev_menu;
-		bool menu_edge = in.menu && !prev_menu;
-		m.prev_menu = in.menu;
+		bool menu_edge = m.menu_stable && !prev_menu;
+		m.prev_menu = m.menu_stable;
 		if (ov_gun_test_mode() && m.state == SU_CLOSED) {
 			menu_edge = true;
 		}
@@ -1409,8 +1226,6 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 				m.state = SU_MENU;
 				m.status[0] = 0;
 				m.hover_item = -1;
-				m.launcher_active = false;
-				m.launcher_last_idx = -1;
 				m.rebuild_rows();
 				m.ray_hand = in.hand_valid[1] ? 1 : (in.hand_valid[0] ? 0 : -1);
 				if (ov_gun_test_mode() && m.ray_hand < 0) {
@@ -1429,7 +1244,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 				m.calib_capture = false;
 				m.mark_dirty();
 			}
-		} else if (in.menu && !prev_menu && guard_enabled && !input_ok) {
+		} else if (m.menu_stable && !prev_menu && guard_enabled && !input_ok) {
 			ov_log("menu: menu key ignored (no valid input device)");
 		}
 
@@ -1494,7 +1309,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 	/* --- menu key held for 1.5 s: reset the gaze centre (recenter) --- */
 	{
 		long long now_ms = (long long)GetTickCount64();
-		if (in.menu && (!guard_enabled || input_ok)) {
+		if (m.menu_stable && (!guard_enabled || input_ok)) {
 			if (!m.menu_hold_active) {
 				m.menu_hold_active = true;
 				m.menu_long_done = false;
@@ -1619,11 +1434,7 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			int rkind = m.rows()[row].kind;
 			if (rkind != SU_K_HEADER) {
 				m.hover_item = row;
-				if (kind_is_launch_item(rkind)) {
-					if (m.ray_x >= SU_REMOVE_X && m.ray_x < SU_REMOVE_X + SU_REMOVE_W) {
-						m.hover_part = SU_PART_REMOVE;
-					}
-				} else if (kind_has_steps(rkind)) {
+				if (kind_has_steps(rkind)) {
 					if (m.ray_x >= SU_BTN_MINUS_X && m.ray_x < SU_BTN_MINUS_X + SU_BTN_W) {
 						m.hover_part = SU_PART_MINUS;
 					} else if (m.ray_x >= SU_BTN_PLUS_X && m.ray_x < SU_BTN_PLUS_X + SU_BTN_W) {
@@ -1644,35 +1455,11 @@ menu_tick(Menu &m, struct hwrx_shm_ctrl *ctrl, const struct hwrx_shm_input_block
 			int part = m.hover_part;
 			int kind = m.rows()[item].kind;
 			int arg = m.rows()[item].arg;
-			if (kind_is_launch_item(kind)) {
-				if (part == SU_PART_REMOVE) {
-					launcher_remove_item(m, arg);
-				} else {
-					long long now_ms = (long long)GetTickCount64();
-					if (m.launcher_last_idx == arg && now_ms - m.launcher_last_click_ms <= 700) {
-						m.launcher_last_idx = -1;
-						m.launcher_last_click_ms = 0;
-						launcher_launch_item(m, arg);
-					} else {
-						m.launcher_last_idx = arg;
-						m.launcher_last_click_ms = now_ms;
-						wchar_t msg[160];
-						const wchar_t *nm = (arg >= 0 && arg < (int)m.launcher_items.size())
-						                        ? m.launcher_items[arg].name
-						                        : L"程序";
-						swprintf_s(msg, _countof(msg), L"再次点击启动：%ls", nm);
-						m.set_status(msg);
-					}
-				}
-				m.mark_dirty();
-			} else {
-				bool simple = (kind == SU_K_RECENTER || kind == SU_K_CALIB || kind == SU_K_DONE ||
-				               kind == SU_K_CLOSE || kind == SU_K_PASSTHRU || kind == SU_K_PERF ||
-				               kind == SU_K_LAUNCHER || kind == SU_K_LAUNCH_ADD ||
-				               kind == SU_K_LAUNCH_BACK || kind_is_ctrl_cal(kind));
-				if (simple || part == SU_PART_MINUS || part == SU_PART_PLUS) {
-					activate(m, ctrl, kind, part, arg);
-				}
+			bool simple = (kind == SU_K_RECENTER || kind == SU_K_CALIB || kind == SU_K_DONE ||
+			               kind == SU_K_CLOSE || kind == SU_K_PASSTHRU || kind == SU_K_PERF ||
+			               kind_is_ctrl_cal(kind));
+			if (simple || part == SU_PART_MINUS || part == SU_PART_PLUS) {
+				activate(m, ctrl, kind, part, arg);
 			}
 		} else {
 			ov_log("menu: click with no item under the ray (hit=%d item=%d)", (int)hit, m.hover_item);

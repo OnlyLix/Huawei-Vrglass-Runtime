@@ -114,6 +114,9 @@ struct comp_compositor
 	//! The target we are displaying to.
 	struct comp_target *target;
 
+	//! System compositor that owns the externally visible refresh-rate info.
+	struct xrt_system_compositor *xsysc;
+
 	//! Renderer helper.
 	struct comp_renderer *r;
 
@@ -226,6 +229,13 @@ struct comp_compositor
  */
 void
 compositor_play_area_update(struct comp_compositor *c);
+
+/*!
+ * Keep the externally enumerated refresh-rate list in sync with the
+ * compositor's current frame interval.
+ */
+void
+compositor_update_refresh_rate_info(struct comp_compositor *c);
 
 /*!
  * Create the textures used by the play area visuals and upload them once.

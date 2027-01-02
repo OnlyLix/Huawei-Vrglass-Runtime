@@ -843,26 +843,60 @@ int main(int argc, char** argv)
     // that probe succeed, so the assistant is never started, and since the
     // assistant is what launches SteamVR when it thinks the headset got
     // unplugged, SteamVR stays out of the picture too.
-    HANDLE assistant_guard = CreateMutexA(nullptr, FALSE, "HwPCVRAssistant.exe");
-    DWORD guard_err = GetLastError();
-    logf_("assistant guard mutex=%p err=%lu (183 = assistant really is running)",
-          assistant_guard, guard_err);
-
+    //
     // One assistant-class owner at a time, and that rule covers us as well: the
     // official assistant and this host both drive the same HID/SLAM session, so
     // running them side by side is exactly the "one window lights up, the other
-    // stays black" bug. Switching modes is the control centre's job (it stops
-    // one side completely before starting the other); a direct start next to a
-    // live owner must therefore bow out instead of fighting for the device.
+    // stays black" bug. The control centre stops the official assistant before
+    // starting us and hwrx-guard keeps it out, but there is a short window
+    // right after launch where the assistant is still shutting down (or a
+    // previously started posehost is still exiting). Instead of immediately
+    // bowing out and leaving monado-service without 6DoF data forever, wait a
+    // bounded time for the old owner to release the mutex, then continue.
     {
         char coexist[8] = {0};
         size_t clen = 0;
         bool allow = (getenv_s(&clen, coexist, sizeof(coexist), "HUAWEI_ALLOW_COEXIST") == 0
                       && clen > 0 && atoi(coexist) != 0);
+        const DWORD wait_budget_ms = 15000;
+        DWORD wait_start = GetTickCount();
+        DWORD last_log = wait_start;
+        HANDLE assistant_guard = nullptr;
+        DWORD guard_err = 0;
+        for (;;) {
+            assistant_guard = CreateMutexA(nullptr, FALSE, "HwPCVRAssistant.exe");
+            guard_err = GetLastError();
+            if (guard_err != ERROR_ALREADY_EXISTS || allow) {
+                break;
+            }
+            DWORD elapsed = GetTickCount() - wait_start;
+            if (elapsed >= wait_budget_ms) {
+                break;
+            }
+            DWORD now = GetTickCount();
+            if (now - last_log >= 1000) {
+                logf_("assistant-class owner busy, waiting for mutex release (%lu ms elapsed)",
+                      (unsigned long)elapsed);
+                last_log = now;
+            }
+            if (assistant_guard != nullptr) {
+                CloseHandle(assistant_guard);
+                assistant_guard = nullptr;
+            }
+            Sleep(250);
+        }
+        DWORD waited = GetTickCount() - wait_start;
+        logf_("assistant guard mutex=%p err=%lu (183 = owner still present) waited=%lu ms",
+              assistant_guard, guard_err, (unsigned long)waited);
         if (guard_err == ERROR_ALREADY_EXISTS && !allow) {
-            logf_("assistant-class owner already running (official assistant or another posehost), "
-                  "exiting: switch modes with the control centre button instead");
+            logf_("assistant-class owner still running after %lu ms, exiting: "
+                  "switch modes with the control centre button instead",
+                  (unsigned long)waited);
             return 5;
+        }
+        if (waited >= 250) {
+            logf_("assistant-class owner released the mutex after %lu ms, continuing",
+                  (unsigned long)waited);
         }
     }
 

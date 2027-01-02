@@ -101,6 +101,12 @@ hwrx_launcher_state_to_active_file(const wchar_t *state_path, wchar_t *out, int 
 }
 
 static bool
+hwrx_launcher_state_to_config_file(const wchar_t *state_path, wchar_t *out, int cap)
+{
+	return hwrx_launcher_leaf_file(state_path, L"hwrx.config.json", out, cap);
+}
+
+static bool
 hwrx_launcher_read_bytes(const wchar_t *file, char **out, size_t *out_len)
 {
 	*out = NULL;
@@ -177,6 +183,43 @@ hwrx_launcher_trim_a(char *s)
 	while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) {
 		s[--n] = 0;
 	}
+}
+
+/* Read compositor.compat_mode from the hwrx.config.json next to the state file.
+ * Only this single boolean is needed by the launcher so it can pass the
+ * compatibility switch to the child process immediately, without requiring a
+ * runtime restart first. Missing/malformed config keeps the strict default. */
+static bool
+hwrx_launcher_config_compat_mode(const wchar_t *state_path)
+{
+	wchar_t cfg[1200];
+	if (!hwrx_launcher_state_to_config_file(state_path, cfg, _countof(cfg))) {
+		return false;
+	}
+	char *buf = NULL;
+	size_t len = 0;
+	if (!hwrx_launcher_read_bytes(cfg, &buf, &len) || buf == NULL) {
+		return false;
+	}
+	bool on = false;
+	char *sec = strstr(buf, "\"compositor\"");
+	if (sec != NULL) {
+		char *key = strstr(sec, "\"compat_mode\"");
+		if (key != NULL) {
+			char *colon = strchr(key, ':');
+			if (colon != NULL) {
+				char *v = colon + 1;
+				while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') {
+					v++;
+				}
+				if (strncmp(v, "true", 4) == 0 || *v == '1') {
+					on = true;
+				}
+			}
+		}
+	}
+	free(buf);
+	return on;
 }
 
 static void
@@ -539,6 +582,7 @@ hwrx_launcher_is_overridden_env_entry(const wchar_t *entry)
 	    L"VK_ICD_FILENAMES",
 	    L"VK_LOADER_DRIVERS_SELECT",
 	    L"VK_ADD_DRIVER_FILES",
+	    L"HWRX_COMPAT_MODE",
 	};
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		size_t n = wcslen(names[i]);
@@ -550,7 +594,7 @@ hwrx_launcher_is_overridden_env_entry(const wchar_t *entry)
 }
 
 static wchar_t *
-hwrx_launcher_build_env_block(const wchar_t *icd)
+hwrx_launcher_build_env_block(const wchar_t *icd, bool compat_mode)
 {
 	LPWCH env = GetEnvironmentStringsW();
 	if (env == NULL) {
@@ -566,8 +610,10 @@ hwrx_launcher_build_env_block(const wchar_t *icd)
 		p += len + 1;
 	}
 	size_t icd_len = wcslen(icd);
+	const wchar_t *pre3 = L"HWRX_COMPAT_MODE=";
+	size_t l3 = wcslen(pre3);
 	size_t add = (wcslen(L"VK_DRIVER_FILES=") + icd_len + 1) +
-	             (wcslen(L"VK_ICD_FILENAMES=") + icd_len + 1) + 1;
+	             (wcslen(L"VK_ICD_FILENAMES=") + icd_len + 1) + (l3 + 2) + 1;
 	wchar_t *block = (wchar_t *)malloc((keep + add + 2) * sizeof(wchar_t));
 	if (block == NULL) {
 		FreeEnvironmentStringsW(env);
@@ -596,6 +642,10 @@ hwrx_launcher_build_env_block(const wchar_t *icd)
 	q += l2;
 	memcpy(q, icd, icd_len * sizeof(wchar_t));
 	q += icd_len;
+	*q++ = 0;
+	memcpy(q, pre3, l3 * sizeof(wchar_t));
+	q += l3;
+	*q++ = compat_mode ? L'1' : L'0';
 	*q++ = 0;
 	*q++ = 0;
 	FreeEnvironmentStringsW(env);
@@ -741,7 +791,7 @@ hwrx_launcher_launch_path_w(const wchar_t *state_path, const wchar_t *path, wcha
 	} else {
 		swprintf_s(cmd, _countof(cmd), L"\"%ls\"", exe);
 	}
-	wchar_t *env = hwrx_launcher_build_env_block(icd);
+	wchar_t *env = hwrx_launcher_build_env_block(icd, hwrx_launcher_config_compat_mode(state_path));
 	if (env == NULL) {
 		if (err != NULL && errcap > 0) {
 			wcsncpy_s(err, errcap, L"无法构造子进程环境", _TRUNCATE);

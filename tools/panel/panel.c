@@ -270,6 +270,7 @@ static const struct
         {"compositor.refresh_hz", L"眼镜画面刷新率。自动（跟随屏幕）：不主动改 Windows 显示器模式，由运行时读取眼镜当前刷新率并同步帧节奏；90 赫兹：3200×1600 原生刷新率，动态画面最流畅，默认推荐；70 赫兹：降低刷新率与显卡负载，适合省电或低负载场景，但快速转头时画面更新没那么顺。切换后运行时会重设眼镜显示器刷新率并把合成器帧间隔同步到实际刷新率，需要重启运行时生效；如果当前显示器不支持所选刷新率，会自动保持原刷新率并在日志提示；运行时退出后会恢复切换前的 Windows 显示模式。"},
         {"compositor.display_output", L"运行时不再自动识别显卡和显示输出，默认未选择。请在列表中手动选择实际连接眼镜的显卡与输出口；列表只对最可能的候选做标注，不会替你做选择。未选择或保存的选择当前不可用时，运行时不会启动，也不会自动改用其他显示器；选择保存后下次启动直接使用这个输出。"},
         {"compositor.allow_non_huawei_output", L"仅开发者选项显示。默认关闭：选择非华为显示器（标识不含 HWV0003 / HUAWEIAV03 / VR Glass，且分辨率不是 3200x1600）时，运行时强制用普通窗口输出，避免双眼画面盖住桌面。打开后，非华为显示器也按正常 VR 输出方式（无边框全屏/置顶等）输出。保存并重启运行时生效。"},
+        {"compositor.compat_mode", L"仅开发者选项显示，默认关闭。模拟器兼容：①部分模拟器/兼容层会把投影层提交矩形报得比交换链大（如 1536×1600 的交换链提交 1600×1600），严格校验会返回 XR_ERROR_SWAPCHAIN_RECT_INVALID 并导致游戏黑屏；开启后只裁剪投影层的越界矩形。②开启后把 predictedDisplayPeriod 按实际下一帧间隔回报，避免 Venture 模拟器游戏慢动作（关闭时固定回报物理刷新周期，符合 PC/SteamVR 习惯，OFXR 等层可正常工作）。普通 PC VR（含配合 OFXR）请保持关闭；保存并重启运行时生效。"},
         {"compositor.scale_percent", L"合成器输出分辨率的百分比，降低可省显卡开销，但画面会变软。仅开发者选项可见。超过 100% 时像素数量按平方增加：显卡性能不足会掉帧，运行时重复显示上一帧并继续更新头显姿态，运动中会出现拖影、重影，建议保持 100%。"},
         {"compositor.preferred_image_count", L"交换链图像数量（1–4），就是输出端同时准备几块画面缓冲；3 张为通用默认（三重缓冲），实测画面稳定、资源占用比 4 张低。仅开发者选项可见。"},
         {"compositor.use_display_timing", L"用面板的真实刷新时序安排送帧，关掉则按估算时间。"},
@@ -346,6 +347,8 @@ static const struct setting SETTINGS[] = {
         S("compositor", "display_output", "显示输出", K_ENUM, NULL, 0, 0, 0, 0, P_DISPLAY),
         /* 仅开发者模式：允许非华为显示器也按正常 VR 输出方式输出；由显示输出卡片下方自定义行绘制。 */
         S("compositor", "allow_non_huawei_output", "非华为设备也正常输出（强制退出运行时 Ctrl+Alt+Shift+Q）", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
+        /* 仅开发者模式：启动器页的兼容开关；裁剪越界的投影层矩形，默认关闭。 */
+        S("compositor", "compat_mode", "兼容模式", K_BOOL, NULL, 0, 0, 0, 0, P_LAUNCHER),
         S("compositor", "scale_percent", "渲染缩放", K_NUM, NULL, 50, 150, 5, 0, P_DISPLAY),
         S("compositor", "preferred_image_count", "图像缓冲数", K_NUM_NULL, NULL, 1, 4, 1, 0, P_DISPLAY),
         S("compositor", "use_display_timing", "使用显示时序", K_BOOL, NULL, 0, 0, 0, 0, P_DISPLAY),
@@ -1241,6 +1244,139 @@ ensure_compositor_allow_non_huawei_key(void)
 	fwrite(blk, 1, blen, f);
 	fwrite(t + cut, 1, (size_t)(n - cut), f);
 	fclose(f);
+	free(t);
+}
+
+/* 兼容模式（compositor.compat_mode）是新增键；旧配置没有它时补上 false，
+ * 默认保持严格 OpenXR 矩形校验。仅开发者模式可见，保存并重启运行时生效。 */
+static void
+ensure_compositor_compat_mode_key(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	if (open == NULL) {
+		free(t);
+		return;
+	}
+	char *close = json_object_end(open);
+	if (close == NULL) {
+		free(t);
+		return;
+	}
+	char *have = strstr(open, "\"compat_mode\"");
+	if (have != NULL && have < close) {
+		free(t);
+		return;
+	}
+	char *p = close - 1;
+	while (p > open && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) {
+		p--;
+	}
+	bool had_comma = (*p == ',');
+	static const char blk_nocomma[] = ",\n    \"compat_mode\": false";
+	static const char blk_comma[] = "\n    \"compat_mode\": false";
+	const char *blk = had_comma ? blk_comma : blk_nocomma;
+	size_t blen = strlen(blk);
+	int cut = (int)(p + 1 - t);
+
+	FILE *f = fopen(CONFIG_PATH, "wb");
+	if (f == NULL) {
+		free(t);
+		return;
+	}
+	fwrite(t, 1, (size_t)cut, f);
+	fwrite(blk, 1, blen, f);
+	fwrite(t + cut, 1, (size_t)(n - cut), f);
+	fclose(f);
+	free(t);
+}
+
+/* 非开发者模式下不允许保留兼容模式=true：关闭开发者选项后必须退回默认
+ * false，避免隐藏开关仍在后台生效。 */
+static void
+ensure_compat_mode_dev_guard(void)
+{
+	char *t = NULL;
+	int n = load_file(CONFIG_PATH, &t);
+	if (n <= 0 || t == NULL) {
+		return;
+	}
+	bool dev_on = false;
+	char *dev = strstr(t, "\"developer\"");
+	if (dev != NULL) {
+		char *o = strchr(dev, '{');
+		char *c = o ? json_object_end(o) : NULL;
+		char *e = o ? strstr(o, "\"enabled\"") : NULL;
+		if (o != NULL && c != NULL && e != NULL && e < c) {
+			char *colon = strchr(e, ':');
+			if (colon != NULL && colon < c) {
+				char *v = colon + 1;
+				while (v < c && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+					v++;
+				}
+				if (v + 4 <= c && strncmp(v, "true", 4) == 0) {
+					dev_on = true;
+				}
+			}
+		}
+	}
+	if (dev_on) {
+		free(t);
+		return;
+	}
+	char *sec = strstr(t, "\"compositor\"");
+	if (sec == NULL) {
+		free(t);
+		return;
+	}
+	char *open = strchr(sec, '{');
+	char *close = open ? json_object_end(open) : NULL;
+	if (open == NULL || close == NULL) {
+		free(t);
+		return;
+	}
+	char *key = strstr(open, "\"compat_mode\"");
+	if (key == NULL || key >= close) {
+		free(t);
+		return;
+	}
+	char *colon = strchr(key, ':');
+	if (colon == NULL || colon >= close) {
+		free(t);
+		return;
+	}
+	char *v = colon + 1;
+	while (v < close && (*v == ' ' || *v == '\n' || *v == '\r' || *v == '\t')) {
+		v++;
+	}
+	if (v + 4 <= close && strncmp(v, "true", 4) == 0) {
+		static const char repl[] = "false";
+		size_t rlen = strlen(repl);
+		char *out = (char *)malloc((size_t)n + 2);
+		if (out != NULL) {
+			size_t head = (size_t)(v - t);
+			size_t tail = (size_t)(n - (int)(head + 4));
+			memcpy(out, t, head);
+			memcpy(out + head, repl, rlen);
+			memcpy(out + head + rlen, v + 4, tail);
+			size_t total = head + rlen + tail;
+			FILE *f = fopen(CONFIG_PATH, "wb");
+			if (f != NULL) {
+				fwrite(out, 1, total, f);
+				fclose(f);
+			}
+			free(out);
+		}
+	}
 	free(t);
 }
 
@@ -2642,6 +2778,7 @@ static volatile LONG g_conflict_busy = 0;
 static volatile LONG g_sync_busy = 0;
 static ULONGLONG g_last_keep_try = 0;
 static int g_keep_fail_count = 0;
+static int g_keep_gave_up = 0;
 static ULONGLONG g_last_conflict_clean = 0;
 static ULONGLONG g_last_openxr_check = 0;
 static wchar_t g_phase_text[200];
@@ -3096,6 +3233,23 @@ spawn_overlay_after_close(void)
 	}
 }
 
+static void
+format_runtime_failure(DWORD rc, wchar_t *out, size_t out_count)
+{
+	const wchar_t *why = L"运行时启动脚本异常（详见安装目录 panel_guard.log）";
+	switch (rc) {
+	case 2: why = L"官方助手正在占用面板"; break;
+	case 3: why = L"未检测到眼镜面板（请检查 HDMI/DP 转 Type-C 与供电）"; break;
+	case 6: why = L"尚未选择显示输出（请到「显示」页选择并保存）"; break;
+	case 7: why = L"已保存的显示输出不可用（请到「显示」页重新选择）"; break;
+	case 8: why = L"当前以管理员权限运行（请用普通权限重新打开控制中心）"; break;
+	case 9: why = L"运行时服务启动后立即退出（详见安装目录 panel_runtime.log）"; break;
+	case 0xFFFFFFFFu: why = L"启动脚本未执行、被中止或执行超时"; break;
+	default: break;
+	}
+	swprintf_s(out, out_count, L"%ls（错误码 %lu）", why, (unsigned long)rc);
+}
+
 /* Shared boot/restart body: close whatever owns the glasses, start our stack
  * while keeping this control centre window alive, then probe the glasses.
  * One recovery attempt (display reset -> start again) mirrors the hand-over. */
@@ -3119,6 +3273,16 @@ launch_runtime_and_probe(bool *glasses_out)
 		if (!g_abort_boot) {
 			Sleep(1500);
 			rc = run_ps_wait(g_run_ps1, extra, 600000, &g_abort_boot);
+		}
+	}
+	/* run_runtime.ps1 returns as soon as the stack is launched; if the service
+	 * dies immediately (ICD / display failure) treat it as a failed start here
+	 * so the keeper can count it, show the reason and eventually stop retrying. */
+	if (!g_abort_boot && rc == 0) {
+		Sleep(1200);
+		runtime_refresh();
+		if (!g_svc_running) {
+			rc = 9;
 		}
 	}
 	if (!g_abort_boot && glasses_out) {
@@ -3165,9 +3329,16 @@ boot_worker(void *unused)
 		goto done;
 	}
 	if (rc == 0) {
+		g_keep_fail_count = 0;
+		g_keep_gave_up = 0;
 		set_phase_text(glasses ? L"启动成功 · 已检测到眼镜" : L"启动成功 · 未检测到眼镜接入");
 	} else {
-		set_phase_text(glasses ? L"启动成功 · 运行时启动失败" : L"启动成功 · 未检测到眼镜接入");
+		wchar_t why[200];
+		wchar_t text[360];
+		format_runtime_failure(rc, why, _countof(why));
+		swprintf_s(text, _countof(text), L"运行时启动失败：%ls", why);
+		set_phase_text(text);
+		boot_log(L"boot: runtime launch failed rc=%lu (%ls)", (unsigned long)rc, why);
 	}
 done:
 	runtime_refresh();
@@ -3194,6 +3365,8 @@ start_boot_flow(void)
 	}
 	InterlockedExchange(&g_abort_boot, 0);
 	InterlockedExchange(&g_runtime_worker_busy, 1);
+	g_keep_gave_up = 0;
+	g_keep_fail_count = 0;
 	set_phase_text(L"正在启动");
 	HANDLE t = CreateThread(NULL, 0, boot_worker, NULL, 0, NULL);
 	if (t != NULL) {
@@ -3394,16 +3567,36 @@ light_worker(void *unused)
 		rc = launch_runtime_and_probe(&glasses);
 	}
 	runtime_refresh();
+	if (rc == 0 && !g_svc_running) rc = 9;
+	if (rc == 0) {
+		g_keep_fail_count = 0;
+		g_keep_gave_up = 0;
+	}
+	wchar_t why[200];
+	why[0] = 0;
+	if (rc != 0) {
+		format_runtime_failure(rc, why, _countof(why));
+		boot_log(L"light: runtime launch failed rc=%lu (%ls)", (unsigned long)rc, why);
+	}
 	if (!g_closing) {
+		wchar_t text[300];
 		if (g_boot_mode) {
 			if (rc == 0) {
 				set_phase_text(glasses ? (ok ? L"点亮完成 · 运行时已启动" : L"运行时已启动")
 				                       : L"运行时已启动 · 未检测到眼镜接入");
 			} else {
-				set_phase_text(ok ? L"点亮完成 · 运行时启动失败" : L"未检测到眼镜接入");
+				swprintf_s(text, _countof(text), L"点亮完成 · 运行时启动失败：%ls", why);
+				set_phase_text(text);
 			}
 		} else {
-			say(rc == 0 ? L"点亮完成，运行时已启动" : L"点亮后运行时启动失败，稍后自动重试");
+			if (rc == 0) {
+				set_phase_text(L"");
+				say(L"点亮完成，运行时已启动");
+			} else {
+				swprintf_s(text, _countof(text), L"点亮后运行时启动失败：%ls", why);
+				set_phase_text(text);
+				say(text);
+			}
 		}
 	}
 	g_last_keep_try = GetTickCount64();
@@ -3602,7 +3795,11 @@ keeper_restart_worker(void *unused)
 		return 0;
 	}
 	boot_log(L"keeper: runtime is down while control centre is open, restarting");
-	if (g_boot_mode) set_phase_text(L"正在启动运行时…");
+	if (g_boot_mode) {
+		set_phase_text(L"正在启动运行时…");
+	} else {
+		say(L"正在启动运行时…");
+	}
 	if (!g_abort_boot && !g_closing) {
 		close_conflicting_apps();
 	}
@@ -3612,20 +3809,36 @@ keeper_restart_worker(void *unused)
 		rc = launch_runtime_and_probe(&glasses);
 	}
 	runtime_refresh();
-	if (rc == 0) {
+	wchar_t fail_why[200];
+	fail_why[0] = 0;
+	if (rc == 0 && g_svc_running) {
 		g_keep_fail_count = 0;
-	} else if (g_keep_fail_count < 5) {
-		g_keep_fail_count++;
+		g_keep_gave_up = 0;
+	} else {
+		if (rc == 0) rc = 9;
+		format_runtime_failure(rc, fail_why, _countof(fail_why));
+		if (g_keep_fail_count < 5) g_keep_fail_count++;
+		if (g_keep_fail_count >= 5) g_keep_gave_up = 1;
+		boot_log(L"keeper: runtime launch failed rc=%lu attempt=%d/5 gave_up=%d (%ls)",
+		         (unsigned long)rc, g_keep_fail_count, g_keep_gave_up, fail_why);
 	}
 	if (!g_closing) {
-		if (g_boot_mode) {
-			if (rc == 0) {
+		wchar_t text[420];
+		if (rc == 0 && g_svc_running) {
+			if (g_boot_mode) {
 				set_phase_text(glasses ? L"运行时已自动恢复" : L"运行时已自动恢复 · 未检测到眼镜接入");
 			} else {
-				set_phase_text(L"运行时已停止 · 稍后自动重试");
+				set_phase_text(L"");
+				say(L"运行时已自动恢复");
 			}
 		} else {
-			say(rc == 0 ? L"运行时已自动恢复" : L"运行时恢复失败，稍后重试");
+			swprintf_s(text, _countof(text),
+			           g_keep_gave_up
+			               ? L"运行时启动失败：%ls（已连续失败 5 次，停止自动重试，请检查后手动重试）"
+			               : L"运行时启动失败：%ls（%d/5，稍后自动重试）",
+			           fail_why, g_keep_fail_count);
+			set_phase_text(text);
+			say(text);
 		}
 	}
 	g_last_keep_try = GetTickCount64();
@@ -3638,6 +3851,7 @@ runtime_keeper_tick(void)
 {
 	if (!g_keep_runtime || g_closing || g_close_requested) return;
 	if (g_elevated) return;
+	if (g_keep_gave_up) return;
 	if (g_light_busy || g_runtime_worker_busy) return;
 	ULONGLONG now = GetTickCount64();
 
@@ -3714,6 +3928,9 @@ kick_runtime_restart(const wchar_t *msg)
 		boot_log(L"runtime start blocked: elevated process");
 		return;
 	}
+	/* A manual start/restart also clears the automatic retry give-up state. */
+	g_keep_gave_up = 0;
+	g_keep_fail_count = 0;
 	enum display_output_status dst = display_output_status(false);
 	if (dst != DISPLAY_OUTPUT_OK) {
 		const wchar_t *m = display_output_status_text(dst);
@@ -5158,6 +5375,7 @@ setting_is_dev(int idx)
 	    {"play_area", "radius"},
 	    {"compositor", "window_taskbar"},
 	    {"compositor", "allow_non_huawei_output"},
+	    {"compositor", "compat_mode"},
 	};
 	for (size_t i = 0; i < sizeof(devkeys) / sizeof(devkeys[0]); i++) {
 		if (strcmp(s->section, devkeys[i].section) == 0 && strcmp(s->key, devkeys[i].key) == 0) {
@@ -5674,9 +5892,11 @@ profile_apply_if_new(void)
 		ensure_compositor_refresh_key();
 		ensure_compositor_display_output_key();
 		ensure_compositor_allow_non_huawei_key();
+		ensure_compositor_compat_mode_key();
 		ensure_preferred_image_count_default();
 		ensure_output_mode_dev_guard();
 		ensure_allow_non_huawei_dev_guard();
+		ensure_compat_mode_dev_guard();
 		config_load();
 		desktop_state_write();
 		/* keep the unit's snapshot in step, so the next start does not undo it */
@@ -6250,6 +6470,31 @@ draw_launcher(float x, float y, float w)
 	text_center(L"添加程序…", bx, by + 3, bw, bh - 3, g_f_body, C_ACCENT);
 	add_hit(bx, by, bx + bw, by + bh, A_LAUNCH_ADD, 0);
 	y += hh + 12.0f;
+
+	/* 仅开发者模式显示的兼容模式开关：放在启动器页，不在头显呼出菜单出现。 */
+	int ci = set_index("compositor", "compat_mode");
+	if (dev_enabled() && ci >= 0) {
+		float ch = 212.0f;
+		card(x, y, x + w, y + ch);
+		add_hit(x, y, x + w, y + 46.0f, A_NONE, ci);
+		if (g_hover == ci) {
+			g_brush->SetColor(D2D1::ColorF(0.14f, 0.155f, 0.19f));
+			g_rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x + 8, y + 4, x + w - 8, y + 44), 6, 6),
+			                          g_brush);
+		}
+		text(L"【开发者】兼容模式（模拟器）", x + 20, y + 8, w - 120, 30, g_f_h2, C_TEXT);
+		draw_toggle(x + w - 20.0f, y + 10.0f, val_bool(ci), ci, false);
+		text(L"原因一：部分模拟器/兼容层会把投影层提交矩形报得比交换链大（例如交换链 1536×1600，却提交 "
+		     L"1600×1600）；严格按 OpenXR 校验会返回 XR_ERROR_SWAPCHAIN_RECT_INVALID，导致应用持续黑屏。",
+		     x + 20, y + 48, w - 40, 42, g_f_small, C_DIM);
+		text(L"原因二：Venture 等模拟器把 predictedDisplayPeriod 当作游戏世界步进周期。关闭时固定回报屏幕物理刷新"
+		     L"周期（PC/SteamVR 习惯，OFXR 等层正常）；开启时按实际下一帧间隔回报，避免模拟器慢动作。",
+		     x + 20, y + 96, w - 40, 42, g_f_small, C_DIM);
+		text(L"开启后同时启用：仅裁剪投影层越界矩形（其他图层与非法参数仍严格报错），并按实际帧间隔回报周期。"
+		     L"普通 PC VR（包括配合 OFXR 使用）请保持关闭，否则 OFXR 可能把 90Hz 误判为低刷新率而闪屏。默认关闭，保存并重启运行时生效。",
+		     x + 20, y + 144, w - 40, 58, g_f_small, C_DIM);
+		y += ch + 12.0f;
+	}
 
 	if (g_launch_n == 0) {
 		card(x, y, x + w, y + 82.0f);
@@ -7107,6 +7352,11 @@ apply_action(int act, int idx)
 				if (an >= 0 && val_bool(an)) {
 					snprintf(g_val[an], sizeof(g_val[an]), "false");
 					mark_edited(an);
+				}
+				int cm = set_index("compositor", "compat_mode");
+				if (cm >= 0 && val_bool(cm)) {
+					snprintf(g_val[cm], sizeof(g_val[cm]), "false");
+					mark_edited(cm);
 				}
 			}
 		}
@@ -8179,9 +8429,11 @@ wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 	ensure_compositor_refresh_key();
 	ensure_compositor_display_output_key();
 	ensure_compositor_allow_non_huawei_key();
+	ensure_compositor_compat_mode_key();
 	ensure_preferred_image_count_default();
 	ensure_output_mode_dev_guard();
 	ensure_allow_non_huawei_dev_guard();
+	ensure_compat_mode_dev_guard();
 	config_load();
 	ctrl_panel_load();
 	desktop_state_write();

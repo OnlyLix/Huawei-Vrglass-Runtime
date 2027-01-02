@@ -625,27 +625,37 @@ hw_ctrl_thread(LPVOID param)
 
 		struct huawei_ctrl_buttons b = {0};
 
+		/* Per-hand presence/capacity byte: 100 while that controller is awake,
+		 * 0 once its battery is pulled or it goes to sleep. When a hand is
+		 * asleep the kit keeps streaming the same 128-byte frame with a hash
+		 * block in its offsets; parsing button bits / sticks from that block
+		 * produces phantom menu presses, trigger clicks and stick pushes. */
+		bool l_present = buf[72] >= 1 && buf[72] <= 100;
+		bool r_present = buf[108] >= 1 && buf[108] <= 100;
+		int trig_th = hw_ctrl_trig_threshold();
+
 		// Left hand.
 		// Byte 74 carries a 0..4 trigger level, not a bit: the low nibble is
 		// the level and bit 2 is the "past the press threshold" bit the old
 		// mapping used. Keep both, level wins.
-		int l_trig_lvl = (int)(buf[74] & 0x07);
-		if (l_trig_lvl > HW_CTRL_TRIG_MAX) {
-			l_trig_lvl = HW_CTRL_TRIG_MAX;
+		if (l_present) {
+			int l_trig_lvl = (int)(buf[74] & 0x07);
+			if (l_trig_lvl > HW_CTRL_TRIG_MAX) {
+				l_trig_lvl = HW_CTRL_TRIG_MAX;
+			}
+			b.l_trig_v = (float)l_trig_lvl / (float)HW_CTRL_TRIG_MAX;
+			b.l_trigger = (l_trig_lvl >= trig_th) || ((buf[82] & 0x10) != 0);
+			b.l_grip = (buf[76] & 0x04) != 0;
+			b.l_x = (buf[49] & 0x20) != 0;
+			b.l_y = (buf[49] & 0x10) != 0;
+			b.l_menu = (buf[49] & 0x02) != 0;
+			b.l_stick_click = (buf[49] & 0x08) != 0;
 		}
-		int trig_th = hw_ctrl_trig_threshold();
-		b.l_trig_v = (float)l_trig_lvl / (float)HW_CTRL_TRIG_MAX;
-		b.l_trigger = (l_trig_lvl >= trig_th) || ((buf[82] & 0x10) != 0);
-		b.l_grip = (buf[76] & 0x04) != 0;
-		b.l_x = (buf[49] & 0x20) != 0;
-		b.l_y = (buf[49] & 0x10) != 0;
-		b.l_menu = (buf[49] & 0x02) != 0;
-		b.l_stick_click = (buf[49] & 0x08) != 0;
 		int64_t now_ms = (int64_t)GetTickCount64();
-		int lx = (int)(int8_t)buf[79];
-		int ly = (int)(int8_t)buf[81];
-		int rx = (int)(int8_t)buf[115];
-		int ry = (int)(int8_t)buf[117];
+		int lx = l_present ? (int)(int8_t)buf[79] : 0;
+		int ly = l_present ? (int)(int8_t)buf[81] : 0;
+		int rx = r_present ? (int)(int8_t)buf[115] : 0;
+		int ry = r_present ? (int)(int8_t)buf[117] : 0;
 		// The kit quantizes the stick to a small direction vector: a real full
 		// deflection never exceeds about +-7 counts. When the controllers are
 		// asleep the kit keeps streaming its 1 kHz frame with a hash block in
@@ -656,32 +666,42 @@ hw_ctrl_thread(LPVOID param)
 		if (ly < -8 || ly > 8) ly = 0;
 		if (rx < -8 || rx > 8) rx = 0;
 		if (ry < -8 || ry > 8) ry = 0;
-		hw_stick_track(&g_cal_lx, lx, now_ms);
-		hw_stick_track(&g_cal_ly, ly, now_ms);
-		hw_stick_track(&g_cal_rx, rx, now_ms);
-		hw_stick_track(&g_cal_ry, ry, now_ms);
+		if (l_present) {
+			hw_stick_track(&g_cal_lx, lx, now_ms);
+			hw_stick_track(&g_cal_ly, ly, now_ms);
+		}
+		if (r_present) {
+			hw_stick_track(&g_cal_rx, rx, now_ms);
+			hw_stick_track(&g_cal_ry, ry, now_ms);
+		}
 		b.l_sx = 0.0f;
 		b.l_sy = 0.0f;
-		hw_stick_apply(lx, ly, &g_cal_lx, &g_cal_ly, &b.l_sx, &b.l_sy);
+		if (l_present) {
+			hw_stick_apply(lx, ly, &g_cal_lx, &g_cal_ly, &b.l_sx, &b.l_sy);
+		}
 
 		// Right hand.
-		int r_trig_lvl = (int)(buf[110] & 0x07);
-		if (r_trig_lvl > HW_CTRL_TRIG_MAX) {
-			r_trig_lvl = HW_CTRL_TRIG_MAX;
+		if (r_present) {
+			int r_trig_lvl = (int)(buf[110] & 0x07);
+			if (r_trig_lvl > HW_CTRL_TRIG_MAX) {
+				r_trig_lvl = HW_CTRL_TRIG_MAX;
+			}
+			b.r_trig_v = (float)r_trig_lvl / (float)HW_CTRL_TRIG_MAX;
+			b.r_trigger = (r_trig_lvl >= trig_th) || ((buf[118] & 0x10) != 0);
+			b.r_grip = (buf[112] & 0x04) != 0;
+			b.r_a = (buf[85] & 0x20) != 0;
+			b.r_b = (buf[85] & 0x10) != 0;
+			b.r_ball = (buf[85] & 0x02) != 0;
+			b.r_stick_click = (buf[85] & 0x08) != 0;
 		}
-		b.r_trig_v = (float)r_trig_lvl / (float)HW_CTRL_TRIG_MAX;
-		b.r_trigger = (r_trig_lvl >= trig_th) || ((buf[118] & 0x10) != 0);
-		b.r_grip = (buf[112] & 0x04) != 0;
-		b.r_a = (buf[85] & 0x20) != 0;
-		b.r_b = (buf[85] & 0x10) != 0;
-		b.r_ball = (buf[85] & 0x02) != 0;
-		b.r_stick_click = (buf[85] & 0x08) != 0;
 		// The red ball is passed straight through to the application as its
 		// menu/system button. No runtime-side long-press action: calibration /
 		// recenter is only triggered from the runtime menu (HWRX_CMD_RECENTER).
 		b.r_sx = 0.0f;
 		b.r_sy = 0.0f;
-		hw_stick_apply(rx, ry, &g_cal_rx, &g_cal_ry, &b.r_sx, &b.r_sy);
+		if (r_present) {
+			hw_stick_apply(rx, ry, &g_cal_rx, &g_cal_ry, &b.r_sx, &b.r_sy);
+		}
 
 		EnterCriticalSection(&g_ctrl_shared.lock);
 		b.have_frame = true;

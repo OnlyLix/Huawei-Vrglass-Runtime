@@ -44,6 +44,8 @@ MAPPING = [
     ("compositor", "display_output", "XRT_COMPOSITOR_MONITOR", "str"),
     # 仅开发者选项「非华为设备也正常输出」：设为 true 时非华为显示器也按正常 VR 输出方式输出。
     ("compositor", "allow_non_huawei_output", "HWRX_ALLOW_NON_HUAWEI_OUTPUT", "bool"),
+    # 仅开发者选项「兼容模式」：设为 true 时 OpenXR 客户端仅对投影层裁剪越界矩形。
+    ("compositor", "compat_mode", "HWRX_COMPAT_MODE", "bool"),
     ("compositor", "exclusive", "XRT_COMPOSITOR_EXCLUSIVE", "flag"),
     ("compositor", "preferred_image_count", "XRT_COMPOSITOR_PREFERRED_IMAGE_COUNT", "num"),
     ("compositor", "use_display_timing", "XRT_COMPOSITOR_USE_DISPLAY_TIMING", "bool"),

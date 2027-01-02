@@ -1,18 +1,29 @@
 ══════════════════════════════════════════════════════════════════════════════
-  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.4-RC
+  Huawei-Vrglass-Runtime  ·  HUAWEI VR Glass OpenXR Runtime  ·  社区非官方项目  ·  V1.1.5
 ══════════════════════════════════════════════════════════════════════════════
 
 在 Windows 上为 HUAWEI VR Glass（CV10）提供原生 OpenXR 运行时。
 支持眼镜单体 3DoF，以及接官方 6DoF 套件后的 6DoF（头显 + 左右手柄）。
-完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）；V1.1.4-RC 下载包内附中文《使用说明.pdf》，逐项说明控制中心、VR 菜单与全部设置。
+完整说明见同目录 README.md（含英文版 README_EN.md，仓库内）。
 
-  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.4-RC-Setup.zip，解压后运行其中的
-    HWvrglass-Runtime-Setup-V1.1.4-RC.exe，按向导安装即可（详见下文 六、组装 Release）
-    压缩包同时附带 Huawei-Vrglass-Runtime-V1.1.4-RC-使用说明.pdf 与安装速查 README.txt。
+  · 安装（推荐）：下载 Release 的 HWvrglass-Runtime-V1.1.5-Setup.zip，解压后运行其中的
+    HWvrglass-Runtime-Setup-V1.1.5.exe，按向导安装即可（详见下文 六、组装 Release）
+    压缩包同时附安装速查 README.txt 与 SHA256SUMS.txt。
   · 版本变更                           → 请读  【CHANGELOG.txt】
-  · 版本编号：V1.1.4-RC 为当前候选发布版；上一正式版为 V1.1.3，更早版本见 CHANGELOG.txt。
-  · 本版（RC）新增：标准 OpenXR 应用自动选卡——run_runtime.ps1 按控制中心所选显示
-    输出解析 64/32 位 Vulkan ICD 并写入 hwrx.active_gpu.txt；openxr_monado.dll 在
+  · 版本编号：V1.1.5 为当前正式版；V1.1.4 作为长期常驻优化项目持续进行，不单独发布
+    正式版，其 beta / RC / RC1 已验证可用改动全部并入 V1.1.5；上一正式版为 V1.1.3。
+  · V1.1.5 版本目标：长期优化与兼容适配（OpenXR 规范一致性、帧调度稳定性、输入可靠性、
+    模拟器 / 第三方 OpenXR 层 / 配件生态兼容），后续持续迭代，不是一次性功能终点。
+  · V1.1.5 新增：OpenXR 帧节拍规范化——默认 predictedDisplayPeriod 固定为物理刷新周期、
+    predictedDisplayTime 对齐合成器固定显示网格，避免异步提交层（如 OFXR-BRIDGE）工作线程
+    耗时被误算为应用帧周期，修复配合 OFXR-BRIDGE 时画面闪烁/节奏空洞；保留游戏慢帧修复。
+    开发者模式「兼容模式（模拟器）」保留投影层越界裁剪与按实际帧间隔回报周期语义（默认关，
+    普通 PC VR / OFXR 保持关闭，关闭开发者模式自动隐藏并复位）。
+  · V1.1.5 输入修复：华为 6DoF 手柄按左右手在位位门控 HID，休眠/掉线时不再把残余数据区
+    误读为菜单键、扳机或摇杆；菜单键增加 45ms 去抖，修复呼出菜单无操作时反复开关闪烁、
+    误触发长按重定位及手柄休眠时菜单卡在打开状态关不掉的问题。
+  · 继承 V1.1.4 系列已验证内容（以下为原有功能与修复）：
+    标准 OpenXR 应用自动选卡——run_runtime.ps1 按控制中心所选显示输出解析 64/32 位 Vulkan ICD 并写入 hwrx.active_gpu.txt；openxr_monado.dll 在
     xrCreateInstance 入口仅对当前进程绑定对应 ICD 并清除冲突环境变量，不写全局环境变量，
     标准 OpenXR 应用与 Quest 助手模拟器无需手动设置环境变量即可启动；控制中心与 VR 主菜单
     新增「启动器」页（拖入/添加/双击启动/移除，按目标 32/64 位自动绑定 ICD，仅子进程生效，
@@ -93,7 +104,7 @@
      —— 源码、构建脚本与测试结果全部公开，欢迎社区继续修改和扩展。
 
 ══════════════════════════════════════════════════════════════════════════════
-  二、功能概览（V1.1.4-RC）
+  二、功能概览（V1.1.5）
 ══════════════════════════════════════════════════════════════════════════════
 
   ┌─ 1. 运行时核心 ──────────────────────────────────────────────────────────┐
@@ -438,7 +449,7 @@
   仓库不包含编译好的二进制。发布时把自行编译的 exe/dll 和 packaging/ 组合成
   如下目录，且 不得放入任何华为官方文件、SteamVR 文件、日志或个人配置：
 
-    HWvrglass-Runtime-V1.1.4-RC/
+    HWvrglass-Runtime-V1.1.5/
       OpenXR.exe                （根目录直接启动器，安装后与 uninstall.exe 同级）
       start.ps1 / stop.ps1 / run_runtime.ps1 / supervise_runtime.ps1
       install-openxr.ps1
@@ -478,7 +489,7 @@
   安装向导（无额外依赖）：
 
       installer\build_installer.cmd <Release目录> <输出exe>
-      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.4-RC D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.4-RC-Setup\HWvrglass-Runtime-Setup-V1.1.4-RC.exe
+      例：installer\build_installer.cmd D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.5 D:\VRGLASS_Release\HWvrglass-Runtime-V1.1.5-Setup\HWvrglass-Runtime-Setup-V1.1.5.exe
 
   脚本把 Release 目录打成 zip（并临时编译 Uninstaller.cs 为 uninstall.exe 放入根目录）
   嵌入 exe 作为资源；installer\README.txt 随 Setup.zip 一起发布。
@@ -503,11 +514,10 @@
   [--gpu-official | --gpu-unsupported] 用于自动测试（静默模式仍要求四项均已自动检测到；
   默认快捷方式打开官方助手，--gpu-unsupported 改为直接打开 OpenXR.exe）。
 
-  当前 Release 附件（GitHub Releases 页面 V1.1.4-RC）只有一个压缩包：
-    · HWvrglass-Runtime-V1.1.4-RC-Setup.zip
+  当前 Release 附件（GitHub Releases 页面 V1.1.5）只有一个压缩包：
+    · HWvrglass-Runtime-V1.1.5-Setup.zip
       内含：
-      - HWvrglass-Runtime-Setup-V1.1.4-RC.exe（单文件安装向导）
-      - Huawei-Vrglass-Runtime-V1.1.4-RC-使用说明.pdf（中文使用说明，覆盖全部功能与菜单设置）
+      - HWvrglass-Runtime-Setup-V1.1.5.exe（单文件安装向导）
       - README.txt（安装速查说明）
       - SHA256SUMS.txt（压缩包内文件校验和；Release 说明同步列出）
 

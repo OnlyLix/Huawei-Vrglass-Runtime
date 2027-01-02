@@ -136,6 +136,9 @@ huawei_attach_shm6(struct huawei_hmd *hx)
 		return false;
 	}
 	HMD_INFO(hx, "attached to 6DoF pose shared memory (%s)", HW_SHM6_NAME);
+	// Do not clear the restart budget here: a posehost that maps the block and
+	// immediately dies must still count against the watchdog. The budget is
+	// reset in huawei_posehost_watchdog_note_live() after 10 s of live samples.
 	return true;
 }
 
@@ -562,8 +565,12 @@ huawei_read_shm6(struct huawei_hmd *hx,
 			 * died or hung). Hand out "no sample" so the HMD drops to untracked
 			 * instead of holding a frozen pose that still says tracked. */
 			ReleaseSRWLockExclusive(&g_shm6_lock);
+			// Let the missing-pose watchdog recover a crashed posehost too (the
+			// mapping stays valid, so attach alone would never notice it).
+			huawei_ensure_agent(hx);
 			return false;
 		}
+		huawei_posehost_watchdog_note_live();
 	}
 	if (g_shm6_done_valid && g_shm6_done_seq == s1) {
 		/* This vendor sample already went through the state machine (another

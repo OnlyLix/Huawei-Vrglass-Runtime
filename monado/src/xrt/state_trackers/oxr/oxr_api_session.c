@@ -421,6 +421,8 @@ oxr_xrEnumerateDisplayRefreshRatesFB(XrSession session,
 	struct oxr_logger log;
 	OXR_VERIFY_SESSION_AND_INIT_LOG(&log, session, sess, "xrEnumerateDisplayRefreshRatesFB");
 	OXR_VERIFY_SESSION_NOT_LOST(&log, sess);
+	OXR_VERIFY_SESSION_RUNNING(&log, sess);
+	OXR_VERIFY_ARG_NOT_NULL(&log, displayRefreshRateCountOutput);
 
 	// headless
 	if (!sess->sys->xsysc) {
@@ -440,6 +442,8 @@ oxr_xrGetDisplayRefreshRateFB(XrSession session, float *displayRefreshRate)
 	struct oxr_logger log;
 	OXR_VERIFY_SESSION_AND_INIT_LOG(&log, session, sess, "xrGetDisplayRefreshRateFB");
 	OXR_VERIFY_SESSION_NOT_LOST(&log, sess);
+	OXR_VERIFY_SESSION_RUNNING(&log, sess);
+	OXR_VERIFY_ARG_NOT_NULL(&log, displayRefreshRate);
 
 	// headless
 	if (!sess->sys->xsysc) {
@@ -461,24 +465,32 @@ oxr_xrRequestDisplayRefreshRateFB(XrSession session, float displayRefreshRate)
 	struct oxr_logger log;
 	OXR_VERIFY_SESSION_AND_INIT_LOG(&log, session, sess, "xrRequestDisplayRefreshRateFB");
 	OXR_VERIFY_SESSION_NOT_LOST(&log, sess);
+	OXR_VERIFY_SESSION_RUNNING(&log, sess);
 
 	if (displayRefreshRate == 0.0f) {
 		return XR_SUCCESS;
 	}
 
+	// Headless sessions have no display refresh rate to switch.
+	if (!sess->sys->xsysc) {
+		return XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
+	}
+
 	/*
-	 * For the requested display refresh rate, truncating to two decimal
-	 * places and checking if it's in the supported refresh rates.
+	 * Compare on the same two-decimal grid used by FB refresh rate
+	 * enumeration; an unsupported request must not be silently accepted.
 	 */
 	bool found = false;
-	for (int i = 0; i < (int)sess->sys->xsysc->info.refresh_rate_count; ++i) {
-		if ((int)(displayRefreshRate * 100.0f) == (int)(sess->sys->xsysc->info.refresh_rates_hz[i] * 100.0f)) {
+	for (uint32_t i = 0; i < sess->sys->xsysc->info.refresh_rate_count; ++i) {
+		const float supported = sess->sys->xsysc->info.refresh_rates_hz[i];
+		if (fabsf(displayRefreshRate - supported) <= 0.005f) {
 			found = true;
 			break;
 		}
 	}
 	if (!found) {
-		return XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
+		return oxr_error(&log, XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB,
+		                 "requested refresh rate %.2f Hz is not supported", displayRefreshRate);
 	}
 
 	return oxr_session_request_display_refresh_rate(&log, sess, displayRefreshRate);

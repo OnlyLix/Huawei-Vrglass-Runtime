@@ -19,6 +19,7 @@
 #include "util/u_misc.h"
 #include "util/u_time.h"
 #include "util/u_verify.h"
+#include "util/hwrx_ctrl_shm.h"
 
 #include "math/m_api.h"
 #include "math/m_mathinclude.h"
@@ -78,16 +79,87 @@ is_rect_neg(const XrRect2Di *imageRect)
 static XrResult
 is_rect_out_of_bounds(const XrRect2Di *imageRect, struct oxr_swapchain *sc)
 {
-	uint32_t total_width = imageRect->offset.x + imageRect->extent.width;
-	if (total_width > sc->width) {
+	int64_t total_width = (int64_t)imageRect->offset.x + (int64_t)imageRect->extent.width;
+	if (total_width < 0 || (uint64_t)total_width > sc->width) {
 		return true;
 	}
-	uint32_t total_height = imageRect->offset.y + imageRect->extent.height;
-	if (total_height > sc->height) {
+	int64_t total_height = (int64_t)imageRect->offset.y + (int64_t)imageRect->extent.height;
+	if (total_height < 0 || (uint64_t)total_height > sc->height) {
 		return true;
 	}
 
 	return false;
+}
+
+static volatile LONG g_hwrx_compat_clip_logs = 0;
+
+static bool
+hwrx_compat_mode_enabled(void)
+{
+	const char *v = getenv("HWRX_COMPAT_MODE");
+	if (v != NULL && v[0] != '\0') {
+		return atoi(v) != 0 || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y';
+	}
+#ifdef _WIN32
+	struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+	return ctrl != NULL && ctrl->compat_mode != 0;
+#else
+	return false;
+#endif
+}
+
+/* Developer-only compatibility mode (compositor.compat_mode): some simulation
+ * layers submit a projection imageRect that is not contained in the swapchain.
+ * For example Venture's OVRPlugin eye routing submits view 1 as
+ * {offset {-80, 0}, extent {1520, 1520}} for a 1440x1520 swapchain, and some
+ * wrappers submit 1600x1600 into 1536x1600. Strict OpenXR requires
+ * XR_ERROR_SWAPCHAIN_RECT_INVALID. In compat mode clamp only the projection
+ * color rectangle to the intersection with the swapchain bounds (including
+ * negative offsets); zero-size rectangles, empty intersections, other layer
+ * types and depth sub-images remain strict. */
+static bool
+hwrx_compat_clip_projection_rect(struct oxr_logger *log,
+                                 uint32_t layer_index,
+                                 uint32_t view_index,
+                                 XrRect2Di *rect,
+                                 const struct oxr_swapchain *sc)
+{
+	if (!hwrx_compat_mode_enabled()) {
+		return false;
+	}
+	if (rect->extent.width == 0 || rect->extent.height == 0) {
+		return false;
+	}
+	const int32_t old_x = rect->offset.x;
+	const int32_t old_y = rect->offset.y;
+	const uint32_t old_w = rect->extent.width;
+	const uint32_t old_h = rect->extent.height;
+	const int64_t x0 = old_x;
+	const int64_t y0 = old_y;
+	const int64_t x1 = x0 + (int64_t)old_w;
+	const int64_t y1 = y0 + (int64_t)old_h;
+	const int64_t nx0 = x0 < 0 ? 0 : x0;
+	const int64_t ny0 = y0 < 0 ? 0 : y0;
+	const int64_t nx1 = x1 > (int64_t)sc->width ? (int64_t)sc->width : x1;
+	const int64_t ny1 = y1 > (int64_t)sc->height ? (int64_t)sc->height : y1;
+	if (nx1 <= nx0 || ny1 <= ny0) {
+		return false; /* nothing left to clamp: keep strict error */
+	}
+	if (nx0 == x0 && ny0 == y0 && nx1 == x1 && ny1 == y1) {
+		return false; /* already fully inside; not a clip */
+	}
+	rect->offset.x = (int32_t)nx0;
+	rect->offset.y = (int32_t)ny0;
+	rect->extent.width = (uint32_t)(nx1 - nx0);
+	rect->extent.height = (uint32_t)(ny1 - ny0);
+	if (InterlockedIncrement(&g_hwrx_compat_clip_logs) <= 4) {
+		oxr_warn(log,
+		         "COMPAT MODE: clipping projection layer %u view %u imageRect "
+		         "{%i,%i %ux%u} -> {%i,%i %ux%u} to swapchain bounds (%u,%u)",
+		         layer_index, view_index, old_x, old_y, old_w, old_h, rect->offset.x,
+		         rect->offset.y, rect->extent.width, rect->extent.height, sc->width, sc->height);
+	}
+	return true;
 }
 
 static enum xrt_blend_mode
@@ -767,23 +839,30 @@ verify_projection_layer(struct oxr_session *sess,
 			                 layer_index, i, sc->face_count);
 		}
 
-		if (is_rect_neg(&view->subImage.imageRect)) {
-			return oxr_error(log, XR_ERROR_SWAPCHAIN_RECT_INVALID,
-			                 "(frameEndInfo->layers[%u]->views[%i]-"
-			                 ">subImage.imageRect.offset == {%i, "
-			                 "%i}) has negative component(s)",
-			                 layer_index, i, view->subImage.imageRect.offset.x,
-			                 view->subImage.imageRect.offset.y);
-		}
-
-		if (is_rect_out_of_bounds(&view->subImage.imageRect, sc)) {
-			return oxr_error(log, XR_ERROR_SWAPCHAIN_RECT_INVALID,
-			                 "(frameEndInfo->layers[%u]->views[%i]->subImage."
-			                 "imageRect == {{%i, %i}, {%u, %u}}) imageRect out "
-			                 "of image bounds (%u, %u)",
-			                 layer_index, i, view->subImage.imageRect.offset.x,
-			                 view->subImage.imageRect.offset.y, view->subImage.imageRect.extent.width,
-			                 view->subImage.imageRect.extent.height, sc->width, sc->height);
+		/* The app owns the projection struct, but in developer compatibility
+		 * mode clip it in place before the strict negative/out-of-bounds checks
+		 * below. Only a non-empty intersection with the swapchain is accepted;
+		 * zero-size rects and empty intersections keep the strict error. */
+		XrRect2Di *compat_rect = (XrRect2Di *)&view->subImage.imageRect;
+		const bool compat_clipped =
+		    hwrx_compat_clip_projection_rect(log, layer_index, i, compat_rect, sc);
+		if (!compat_clipped) {
+			if (is_rect_neg(compat_rect)) {
+				return oxr_error(log, XR_ERROR_SWAPCHAIN_RECT_INVALID,
+				                 "(frameEndInfo->layers[%u]->views[%i]-"
+				                 ">subImage.imageRect.offset == {%i, "
+				                 "%i}) has negative component(s)",
+				                 layer_index, i, compat_rect->offset.x, compat_rect->offset.y);
+			}
+			if (is_rect_out_of_bounds(compat_rect, sc)) {
+				return oxr_error(log, XR_ERROR_SWAPCHAIN_RECT_INVALID,
+				                 "(frameEndInfo->layers[%u]->views[%i]->subImage."
+				                 "imageRect == {{%i, %i}, {%u, %u}}) imageRect out "
+				                 "of image bounds (%u, %u)",
+				                 layer_index, i, compat_rect->offset.x, compat_rect->offset.y,
+				                 compat_rect->extent.width, compat_rect->extent.height, sc->width,
+				                 sc->height);
+			}
 		}
 
 #ifdef OXR_HAVE_KHR_composition_layer_depth

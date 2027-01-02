@@ -207,6 +207,16 @@ struct hwrx_shm_ctrl
 	volatile int32_t ctrl_calib_valid[2];
 	volatile float ctrl_calib_q[2][4];
 	volatile float ctrl_calib_cmd_q[4];
+
+	/* Developer-only compatibility mode (compositor.compat_mode): service ->
+	 * application, published from HWRX_COMPAT_MODE at runtime start. 1 enables
+	 * emulator compatibility: clamp out-of-bounds projection image rectangles
+	 * to the swapchain bounds (default 0 keeps strict validation) and report
+	 * predictedDisplayPeriod as the actual spacing between predicted display
+	 * times for Venture-style emulators (default 0 reports the physical
+	 * display refresh period, matching SteamVR-style PC runtimes).
+	 * Appended at the end for the same compatibility reason as above. */
+	volatile int32_t compat_mode;
 };
 
 struct hwrx_shm_input_block

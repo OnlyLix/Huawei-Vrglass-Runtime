@@ -376,6 +376,7 @@ if (Test-Path -LiteralPath $cfgPath) {
         $cfg = $cfgRaw | ConvertFrom-Json
         Add-Line ("display_output=" + [string]$cfg.compositor.display_output)
         Add-Line ("allow_non_huawei_output=" + [string]$cfg.compositor.allow_non_huawei_output)
+        Add-Line ("compat_mode=" + [string]$cfg.compositor.compat_mode)
         Add-Line ("developer.enabled=" + [string]$cfg.developer.enabled)
     } catch { Add-Line ("解析失败: " + $_.Exception.Message) }
     Add-Line "--- hwrx.config.json 原文 ---"

@@ -1,4 +1,4 @@
-// HWvrglass Runtime V1.1.4-RC installer (single-file wizard, .NET Framework 4.x, C# 5).
+// HWvrglass Runtime V1.1.5 installer (single-file wizard, .NET Framework 4.x, C# 5).
 // Payload: an embedded zip produced by build_installer.cmd (the runtime package).
 // Modes:
 //   (no args)                 GUI wizard
@@ -1076,7 +1076,7 @@ namespace HWvrglassSetup
     public class InstallerForm : Form
     {
         const string Product = "HWvrglass Runtime";
-        public const string Version = "V1.1.4-RC";
+        public const string Version = "V1.1.5";
         const string GitHubUrl = "https://github.com/OnlyLix/Huawei-Vrglass-Runtime";
 
         Panel header;
@@ -1212,9 +1212,10 @@ namespace HWvrglassSetup
                 "  · 作者：OnlyLix\r\n" +
                 "  · GitHub：" + GitHubUrl + "\r\n\r\n" +
                 "【验证说明】\r\n" +
-                "  · 本版为 V1.1.4-RC 候选发布版：已测 NVIDIA GTX 1650 独显环境；\r\n" +
-                "    新增标准 OpenXR 应用自动选卡、控制中心 / VR 主菜单「启动器」与「反馈信息详情」诊断工具；\r\n" +
-                "    因本机没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，\r\n" +
+                "  · 本版为 V1.1.5 正式版，定位为长期优化与兼容适配：继承 V1.1.4-beta / RC / RC1 的全部可用改动，\r\n" +
+                "    新增 OpenXR 固定显示网格节拍与兼容模式模拟器适配、手柄在位门控与菜单键去抖；\r\n" +
+                "    V1.1.4 为长期常驻优化项目，不单独发布正式版；已完成验证的改动全部并入 V1.1.5；\r\n" +
+                "    已测 NVIDIA GTX 1650 独显环境，因本机没有 AMD 独显、Intel 独显等其它类型独显的硬件条件，\r\n" +
                 "    其它类型独显未验证，不宣称适配所有独立显卡。\r\n\r\n" +
                 "【安装内容】\r\n" +
                 "  · 运行时本体（monado-service / openxr_monado / posehost）及控制中心、overlay、切换器等工具\r\n" +

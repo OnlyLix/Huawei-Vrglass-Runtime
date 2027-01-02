@@ -1972,6 +1972,11 @@ oxr_session_request_display_refresh_rate(struct oxr_logger *log, struct oxr_sess
 	}
 
 	xrt_result_t xret = xrt_comp_request_display_refresh_rate(xc, displayRefreshRate);
+	if (xret == XRT_ERROR_FEATURE_NOT_SUPPORTED) {
+		return oxr_error(log, XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB,
+		                 "requested refresh rate %.2f Hz is not supported by the compositor",
+		                 displayRefreshRate);
+	}
 	OXR_CHECK_XRET(log, sess, xret, xrt_comp_request_display_refresh_rate);
 
 	return XR_SUCCESS;

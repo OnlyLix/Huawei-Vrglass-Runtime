@@ -153,8 +153,34 @@ huawei_hmd_get_tracked_pose(struct xrt_device *xdev,
 	// Mode selection is by kit presence only: kit plugged in -> 6DoF (an
 	// invalid/occluded 6DoF sample is held, never replaced by 3DoF); kit absent
 	// -> glasses-only 3DoF orientation. Re-checked every second for hot plug.
+	// Require the new presence to stay stable for 1.5 s before switching so a
+	// loose connector / flaky HID enumeration cannot bounce 3DoF <-> 6DoF and
+	// restart posehost on every edge.
 #ifdef _WIN32
-	bool kit_connected = huawei_kit_connected();
+	bool kit_raw = huawei_kit_connected();
+	uint64_t kit_now = GetTickCount64();
+	bool kit_connected = kit_raw;
+	{
+		static bool kit_confirmed;
+		static bool kit_have;
+		static bool kit_pending;
+		static uint64_t kit_pending_since;
+		if (!kit_have) {
+			kit_have = true;
+			kit_confirmed = kit_raw;
+			kit_pending = kit_raw;
+			kit_pending_since = kit_now;
+		} else if (kit_raw == kit_confirmed) {
+			kit_pending = kit_confirmed;
+			kit_pending_since = kit_now;
+		} else if (kit_raw != kit_pending) {
+			kit_pending = kit_raw;
+			kit_pending_since = kit_now;
+		} else if (kit_now - kit_pending_since >= 1500) {
+			kit_confirmed = kit_pending;
+		}
+		kit_connected = kit_confirmed;
+	}
 #else
 	bool kit_connected = true;
 #endif

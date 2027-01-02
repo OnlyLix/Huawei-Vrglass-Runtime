@@ -2,7 +2,7 @@
 rem Locate Visual Studio Build Tools and initialize the x64 MSVC environment.
 rem Usage (from another batch file, already inside setlocal):
 rem     call "%~dp0build_env.cmd"
-set "LOCAL_VS=%~dp0..\..\VSBuildTools"
+set "LOCAL_VS=%~dp0..\VSBuildTools"
 if exist "%LOCAL_VS%\VC\Auxiliary\Build\vcvars64.bat" (
     call "%LOCAL_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
     if errorlevel 1 exit /b 1

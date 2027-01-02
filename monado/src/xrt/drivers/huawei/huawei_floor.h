@@ -40,10 +40,25 @@ void
 hw_floor_reload(struct huawei_hmd *hx);
 
 /*!
- * Ask the elevated hwrx-agent to come up when the pose shared memory is missing.
+ * Watch for a missing 6DoF pose shared block and restart posehost.exe after a
+ * grace period. Never raises a UAC prompt and never uses the legacy dev agent.
  */
 void
 huawei_ensure_agent(struct huawei_hmd *hx);
+
+/*!
+ * Called when the 6DoF shared block attaches successfully: forget the current
+ * missing-pose episode and allow future recovery attempts.
+ */
+void
+huawei_posehost_watchdog_reset(void);
+
+/*!
+ * Record a live 6DoF sample. Clears the missing-pose timer immediately and
+ * only resets the restart budget after 10 s of unbroken live samples.
+ */
+void
+huawei_posehost_watchdog_note_live(void);
 
 #ifdef _WIN32
 DWORD WINAPI

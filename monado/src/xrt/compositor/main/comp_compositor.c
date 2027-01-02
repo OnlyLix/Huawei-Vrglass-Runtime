@@ -677,11 +677,35 @@ compositor_request_display_refresh_rate(struct xrt_compositor *xc, float display
 		// Assume refresh rate change is immediate
 		if (result == XRT_SUCCESS) {
 			c->frame_interval_ns = U_TIME_1S_IN_NS / display_refresh_rate_hz;
+			compositor_update_refresh_rate_info(c);
 		}
 		return result;
 	}
+
+	// No target callback: only the current rate is actually supported.
+	float current_hz = (float)(U_TIME_1S_IN_NS / (double)c->frame_interval_ns);
+	float diff_hz = display_refresh_rate_hz - current_hz;
+	if (diff_hz < 0.0f) {
+		diff_hz = -diff_hz;
+	}
+	if (diff_hz > 0.5f) {
+		U_LOG_W("Refresh rate request %.2f Hz rejected: only current %.2f Hz is supported", display_refresh_rate_hz,
+		        current_hz);
+		return XRT_ERROR_FEATURE_NOT_SUPPORTED;
+	}
 #endif
 	return XRT_SUCCESS;
+}
+
+void
+compositor_update_refresh_rate_info(struct comp_compositor *c)
+{
+	if (c == NULL || c->xsysc == NULL || c->frame_interval_ns <= 0) {
+		return;
+	}
+	struct xrt_system_compositor_info *info = &c->xsysc->info;
+	info->refresh_rate_count = 1;
+	info->refresh_rates_hz[0] = (float)(1. / time_ns_to_s(c->frame_interval_ns));
 }
 
 static void
@@ -1955,6 +1979,8 @@ comp_main_create_system_compositor(struct xrt_system_context *xsctx,
 	    !c->deferred_surface,                   //
 	    out_xsysc);                             //
 	if (xret == XRT_SUCCESS) {
+		c->xsysc = out_xsysc != NULL ? *out_xsysc : NULL;
+		compositor_update_refresh_rate_info(c);
 		return xret;
 	}
 

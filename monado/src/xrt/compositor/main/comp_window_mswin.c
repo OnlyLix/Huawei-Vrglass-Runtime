@@ -981,6 +981,7 @@ comp_window_mswin_sync_refresh(struct comp_window_mswin *w)
 	if (c->xdev != NULL && c->xdev->hmd != NULL) {
 		c->xdev->hmd->screens[0].nominal_frame_interval_ns = interval_ns;
 	}
+	compositor_update_refresh_rate_info(c);
 	COMP_INFO(c, "HWRX refresh: monitor=%ls requested=%dHz(0=auto) effective=%dHz interval=%.3fms",
 	          w->monitor_device, w->want_refresh_hz, hz, (double)interval_ns / 1000000.0);
 }

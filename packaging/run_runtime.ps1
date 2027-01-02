@@ -702,9 +702,13 @@ if ((Test-Path -LiteralPath $cfgPath) -and $mapPath) {
 			}
 			if ($null -eq $val) { continue }
 			if ([string]::IsNullOrWhiteSpace([string]$val)) { continue }
-			# Existing shell env wins, matching hwrx_config.py.
-			$cur = [Environment]::GetEnvironmentVariable($p[2], 'Process')
-			if ($null -ne $cur) { continue }
+			# Existing shell env wins, matching hwrx_config.py. Exception:
+			# HWRX_COMPAT_MODE is driven by the saved control-centre switch, so
+			# a stale value inherited by a runtime restart must not pin it on.
+			if ($p[2] -ne 'HWRX_COMPAT_MODE') {
+				$cur = [Environment]::GetEnvironmentVariable($p[2], 'Process')
+				if ($null -ne $cur) { continue }
+			}
 			[Environment]::SetEnvironmentVariable($p[2], $val, 'Process')
 		}
 		# Derived: output_mode direct/extended/exclusive -> EXCLUSIVE/WINDOWED (same

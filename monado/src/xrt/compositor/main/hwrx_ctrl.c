@@ -725,6 +725,17 @@ hwrx_ctrl_runtime_init(void)
 		}
 		g_ctrl->seated_mode = mode;
 		U_LOG_I("HWRX-CTRL: seated-app mode published to clients: %d (%s)", (int)mode, mode == 1 ? "force" : (mode == 2 ? "off" : "auto"));
+
+		/* Developer-only compatibility mode: games started by Steam have no
+		 * HWRX_* environment, so publish the configured switch to clients. */
+		const char *cm = getenv("HWRX_COMPAT_MODE");
+		int32_t compat = 0;
+		if (cm != NULL && cm[0] != '\0' &&
+		    (strcmp(cm, "1") == 0 || _stricmp(cm, "true") == 0 || _stricmp(cm, "on") == 0)) {
+			compat = 1;
+		}
+		g_ctrl->compat_mode = compat;
+		U_LOG_I("HWRX-CTRL: compat-mode published to clients: %d", (int)compat);
 	}
 
 	ctrl_publish_state_locked_proto();

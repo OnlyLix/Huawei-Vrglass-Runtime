@@ -9,6 +9,7 @@
 #include "huawei_floor.h"
 #include "huawei_internal.h"
 #include "huawei_interface.h"
+#include "huawei_shm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -229,24 +230,69 @@ huawei_floor_start(struct huawei_hmd *hx)
 	CreateThread(NULL, 0, huawei_floor_thread, NULL, 0, NULL);
 }
 /*!
- * hwrx-agent auto start.
+ * 6DoF pose missing watchdog.
  *
- * The SLAM camera only opens for an elevated process, so the runtime can never
- * read poses by itself. When the pose shared memory is missing we ask the
- * helper agent to come up:
+ * On the release layout posehost.exe is started by run_runtime.ps1 and hosts
+ * the vendor driver directly, so the old "start the elevated dev agent and
+ * let it launch its own D:\...\posehost.exe" fallback cannot work on a user
+ * install: hwrx-agent.exe is not packaged, the scheduled task is not
+ * registered, and the hard-coded path does not exist. Worse, retrying the UAC
+ * fallback every 15 s popped the secure desktop / stalled composition and made
+ * the headset screen flash periodically while the 6DoF pose was dead.
  *
- *   - preferred: trigger the pre-registered scheduled task "\HuaweiXR\Agent".
- *     The task runs with highest privileges, so this path shows no UAC prompt
- *     after the one time installation.
- *   - fallback: ask for elevation once through PowerShell Start-Process -Verb
- *     RunAs, which shows the usual UAC dialog.
+ * When the shared block stays missing (posehost crashed, exited on an assistant
+ * mutex conflict, ...), ask the service's own hot-plug restart path to stop any
+ * stale posehost and start a fresh one from HWRX_POSEHOST_EXE. The restart
+ * helper waits for the mutex in posehost itself, so a launch race with the
+ * official assistant no longer kills 6DoF for the whole session. No elevation
+ * prompt is ever raised from here.
  *
- * Both are gated by an option so a user can run the agent by hand instead:
+ * Gated by the existing option so a developer can disable automatic recovery:
  *   %LOCALAPPDATA%\HuaweiXR\runtime.ini  ->  auto_agent=0
  *   or environment variable HUAWEI_AUTO_AGENT=0
  */
-#define HW_AGENT_EXE "D:\\huawei\\monado\\agent\\hwrx-agent.exe"
-#define HW_AGENT_TASK "\\HuaweiXR\\Agent"
+#define HW_POSE_MISSING_GRACE_MS 20000
+#define HW_POSE_RESTART_INTERVAL_MS 30000
+#define HW_POSE_RESTART_MAX_ATTEMPTS 3
+
+static uint64_t g_pose_missing_since_ms;
+static uint64_t g_pose_last_restart_ms;
+static uint64_t g_pose_live_since_ms;
+static int g_pose_restart_attempts;
+static bool g_pose_restart_gave_up;
+
+void
+huawei_posehost_watchdog_reset(void)
+{
+	g_pose_missing_since_ms = 0;
+	g_pose_last_restart_ms = 0;
+	g_pose_live_since_ms = 0;
+	g_pose_restart_attempts = 0;
+	g_pose_restart_gave_up = false;
+}
+
+/* A fresh shared-memory producer is not enough by itself: posehost that maps
+ * the block and dies right away must not reset the retry budget every cycle.
+ * Only 10 s of continuous live samples clears the attempt counter. */
+void
+huawei_posehost_watchdog_note_live(void)
+{
+	uint64_t now = GetTickCount64();
+	if (g_pose_missing_since_ms != 0) {
+		g_pose_missing_since_ms = 0;
+		g_pose_live_since_ms = 0;
+	}
+	if (g_pose_live_since_ms == 0) {
+		g_pose_live_since_ms = now;
+		return;
+	}
+	if (now - g_pose_live_since_ms >= 10000 &&
+	    (g_pose_restart_attempts > 0 || g_pose_restart_gave_up)) {
+		g_pose_restart_attempts = 0;
+		g_pose_restart_gave_up = false;
+		g_pose_last_restart_ms = 0;
+	}
+}
 
 static int
 hw_cfg_auto_agent(void)
@@ -283,79 +329,60 @@ hw_cfg_auto_agent(void)
 	return val;
 }
 
-//! Tell the agent which process to watch, so it dies together with the runtime.
-static void
-hw_write_parent_pid(void)
-{
-	const char *la = getenv("LOCALAPPDATA");
-	if (la == NULL) {
-		return;
-	}
-	char dir[MAX_PATH];
-	snprintf(dir, sizeof(dir), "%s\\HuaweiXR", la);
-	CreateDirectoryA(dir, NULL);
-	char path[MAX_PATH];
-	snprintf(path, sizeof(path), "%s\\HuaweiXR\\parent.pid", la);
-	FILE *f = fopen(path, "w");
-	if (f != NULL) {
-		fprintf(f, "%lu", (unsigned long)GetCurrentProcessId());
-		fclose(f);
-	}
-}
-
-static bool
-hw_spawn_hidden(const char *cmdline, DWORD wait_ms)
-{
-	STARTUPINFOA si;
-	PROCESS_INFORMATION pi;
-	ZeroMemory(&si, sizeof(si));
-	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESHOWWINDOW;
-	si.wShowWindow = SW_HIDE;
-	ZeroMemory(&pi, sizeof(pi));
-
-	char *buf = _strdup(cmdline);
-	if (buf == NULL) {
-		return false;
-	}
-	BOOL ok = CreateProcessA(NULL, buf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-	free(buf);
-	if (!ok) {
-		return false;
-	}
-	DWORD code = 0;
-	if (WaitForSingleObject(pi.hProcess, wait_ms) == WAIT_OBJECT_0) {
-		GetExitCodeProcess(pi.hProcess, &code);
-	}
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
-	return code == 0;
-}
-
 void
 huawei_ensure_agent(struct huawei_hmd *hx)
 {
-	static uint64_t last_ms = 0;
 	uint64_t now = GetTickCount64();
-	if (last_ms != 0 && now - last_ms < 15000) {
+
+	// Glasses-only 3DoF does not consume the 6DoF block; hwrx-3dof publishes the
+	// pose on its own. The 3DoF->6DoF hot-plug edge already restarts posehost
+	// when a kit appears, so never spend a recovery attempt on a 3DoF session.
+	if (!huawei_kit_connected()) {
+		huawei_posehost_watchdog_reset();
 		return;
 	}
-	last_ms = now;
 
 	if (!hw_cfg_auto_agent()) {
-		HMD_INFO(hx, "hwrx-agent autostart disabled by config, waiting for manual start");
+		static bool told;
+		if (!told) {
+			HMD_INFO(hx, "automatic posehost recovery disabled by config, waiting for manual start");
+			told = true;
+		}
 		return;
 	}
-	hw_write_parent_pid();
-	if (hw_spawn_hidden("cmd.exe /c schtasks /run /tn \"" HW_AGENT_TASK "\" >nul 2>&1", 8000)) {
-		HMD_INFO(hx, "asked hwrx-agent to start via scheduled task (no UAC)");
+
+	if (g_pose_missing_since_ms == 0) {
+		g_pose_missing_since_ms = now;
+		g_pose_live_since_ms = 0;
+		HMD_INFO(hx, "6DoF pose shared memory missing; will restart posehost after %d s if still absent",
+		         (int)(HW_POSE_MISSING_GRACE_MS / 1000));
 		return;
 	}
-	HMD_INFO(hx, "scheduled task missing, falling back to one-time UAC elevation");
-	char cmd[1024];
-	snprintf(cmd, sizeof(cmd),
-	         "powershell -NoProfile -WindowStyle Hidden -Command \"Start-Process -FilePath '%s' -Verb RunAs\"",
-	         HW_AGENT_EXE);
-	hw_spawn_hidden(cmd, 3000);
+
+	if (g_pose_restart_gave_up) {
+		return;
+	}
+
+	uint64_t missing_ms = now - g_pose_missing_since_ms;
+	if (missing_ms < HW_POSE_MISSING_GRACE_MS) {
+		return;
+	}
+
+	if (g_pose_last_restart_ms != 0 && now - g_pose_last_restart_ms < HW_POSE_RESTART_INTERVAL_MS) {
+		return;
+	}
+
+	if (g_pose_restart_attempts >= HW_POSE_RESTART_MAX_ATTEMPTS) {
+		g_pose_restart_gave_up = true;
+		HMD_INFO(hx, "6DoF pose still missing after %d posehost restart attempts; giving up",
+		         g_pose_restart_attempts);
+		return;
+	}
+
+	g_pose_restart_attempts++;
+	g_pose_last_restart_ms = now;
+	HMD_INFO(hx, "6DoF pose shared memory missing for %.1f s; restarting posehost (attempt %d/%d)",
+	         (double)missing_ms / 1000.0, g_pose_restart_attempts, HW_POSE_RESTART_MAX_ATTEMPTS);
+	huawei_posehost_restart_async();
 }
 #endif // _WIN32

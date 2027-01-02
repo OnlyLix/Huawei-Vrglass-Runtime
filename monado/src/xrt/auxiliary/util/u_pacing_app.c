@@ -17,13 +17,15 @@
 #include "util/u_metrics.h"
 #include "util/u_logging.h"
 #include "util/u_trace_marker.h"
+#include "util/hwrx_ctrl_shm.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <assert.h>
 
 DEBUG_GET_ONCE_LOG_OPTION(log_level, "U_PACING_APP_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_FLOAT_OPTION(min_app_time_ms, "U_PACING_APP_MIN_TIME_MS", 1.0f)
-DEBUG_GET_ONCE_FLOAT_OPTION(min_margin_ms, "U_PACING_APP_MIN_MARGIN_MS", 2.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(min_margin_ms, "U_PACING_APP_MIN_MARGIN_MS", 0.5f)
 DEBUG_GET_ONCE_BOOL_OPTION(use_min_frame_period, "U_PACING_APP_USE_MIN_FRAME_PERIOD", false)
 DEBUG_GET_ONCE_BOOL_OPTION(immediate_wait_frame_return, "U_PACING_APP_IMMEDIATE_WAIT_FRAME_RETURN", false)
 DEBUG_GET_ONCE_BOOL_OPTION(immediate_wait_frame_return_below_refresh,
@@ -266,7 +268,13 @@ last_return_predicted_display(const struct pacing_app *pa)
 static int64_t
 total_app_time_ns(const struct pacing_app *pa)
 {
-	int64_t total_ns = pa->app.cpu_time_ns + pa->app.draw_time_ns + pa->app.gpu_time_ns;
+	/*
+	 * CPU (after wait-frame returns) and draw (inside the frame submission)
+	 * are serial on the app's render thread. GPU completion is pipelined and
+	 * overlaps the next frame's CPU work, so adding it here made the pacer
+	 * overestimate the app as slower than it is and skip extra vsyncs.
+	 */
+	int64_t total_ns = pa->app.cpu_time_ns + pa->app.draw_time_ns;
 	int64_t min_ns = min_app_time(pa);
 
 	if (total_ns < min_ns) {
@@ -279,7 +287,13 @@ total_app_time_ns(const struct pacing_app *pa)
 static int64_t
 total_compositor_time_ns(const struct pacing_app *pa)
 {
-	return margin_time(pa) + pa->last_input.extra_ns;
+	/*
+	 * extra_ns is the pipeline lead between the compositor wake point and
+	 * the predicted display time, not serial app-side work. Subtracting it
+	 * from the app's wake-up budget forced every app onto half refresh even
+	 * when it could make the next display slot. Keep only the small margin.
+	 */
+	return margin_time(pa);
 }
 
 static int64_t
@@ -316,6 +330,32 @@ calc_app_period(const struct pacing_app *pa, int64_t display_period_ns)
 	}
 
 	return app_period_ns;
+}
+
+static int64_t
+predict_display_time_steady_grid(const struct pacing_app *pa, int64_t now_ns, int64_t display_period_ns)
+{
+	/*
+	 * HWRX: PC/SteamVR-style fixed display grid. predictedDisplayTime is the
+	 * next scanout slot aligned with the compositor clock, not an estimate
+	 * pushed forward by measured app render time. Middleware layers such as
+	 * OFXR call WaitFrame from an async worker and use the returned time as
+	 * the native delivery slot; adding a 30-40 ms worker/queue delay to the
+	 * prediction makes those slots jump by several refreshes, producing
+	 * irregular frame repeats (visible flicker). Keep one display period of
+	 * spacing between calls and never return a time already in the past.
+	 */
+	int64_t val = last_sample_displayed(pa);
+	const int64_t half = display_period_ns / 2;
+	const int64_t last = last_return_predicted_display(pa);
+
+	while (val <= last + half) {
+		val += display_period_ns;
+	}
+	while (val <= now_ns + margin_time(pa)) {
+		val += display_period_ns;
+	}
+	return val;
 }
 
 static int64_t
@@ -472,6 +512,21 @@ do_tracing(struct pacing_app *pa, struct u_pa_frame *f)
  *
  */
 
+static bool
+hwrx_pacing_compat_mode_enabled(void)
+{
+	const char *v = getenv("HWRX_COMPAT_MODE");
+	if (v != NULL && v[0] != '\0') {
+		return atoi(v) != 0 || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y';
+	}
+#ifdef _WIN32
+	struct hwrx_shm_ctrl *ctrl = hwrx_shm_get_ctrl();
+	return ctrl != NULL && ctrl->compat_mode != 0;
+#else
+	return false;
+#endif
+}
+
 static void
 pa_predict(struct u_pacing_app *upa,
            int64_t now_ns,
@@ -488,17 +543,66 @@ pa_predict(struct u_pacing_app *upa,
 	DEBUG_PRINT_ID(frame_id);
 
 	// Error checking.
+	int64_t previous_predicted_ns = pa->last_returned_ns;
 	int64_t display_period_ns = display_period(pa);
 	if (display_period_ns == 0) {
 		assert(false && "Have not yet received and samples from timing driver.");
 		display_period_ns = U_TIME_1MS_IN_NS * 16; // Sure
 	}
 
-	int64_t app_period_ns = calc_app_period(pa, display_period_ns);
-
-	int64_t predict_ns = predict_display_time(pa, now_ns, display_period_ns, app_period_ns);
+	/*
+	 * HWRX: PC VR mainstream convention (SteamVR-style) is to report the
+	 * physical display refresh period in predictedDisplayPeriod even when the
+	 * app only makes every N-th refresh; predictedDisplayTime still advances
+	 * over the actually achievable refresh slots. OpenXR layers such as OFXR
+	 * use predictedDisplayPeriod as the physical output cadence, so returning
+	 * a multi-refresh interval by default makes them mistake a 90 Hz headset
+	 * for 22-45 Hz and mis-schedule frames (visible flicker).
+	 *
+	 * Developer compatibility mode (compositor.compat_mode) is the emulator
+	 * switch. Venture/Unity uses predictedDisplayPeriod as its game-world
+	 * step; there the old behavior is needed: describe the spacing between
+	 * the predicted display times we return (when the app cannot make every
+	 * refresh that is 2x/3x/... the period), avoiding slow motion.
+	 */
+	const bool compat_mode = hwrx_pacing_compat_mode_enabled();
+	int64_t app_period_ns = display_period_ns;
+	int64_t predict_ns = 0;
+	if (compat_mode) {
+		// Emulator/Unity compatibility: old adaptive prediction, and report the
+		// spacing between returned times as the period.
+		predict_ns = predict_display_time(pa, now_ns, display_period_ns, display_period_ns);
+		if (previous_predicted_ns > 0 && predict_ns > previous_predicted_ns) {
+			int64_t predicted_interval_ns = predict_ns - previous_predicted_ns;
+			if (predicted_interval_ns >= display_period_ns) {
+				app_period_ns = predicted_interval_ns;
+			}
+		}
+	} else {
+		// PC/SteamVR-style: fixed physical refresh grid for both period and
+		// predictedDisplayTime, independent of measured app/worker delay.
+		predict_ns = predict_display_time_steady_grid(pa, now_ns, display_period_ns);
+	}
 	// How long we think the frame should take.
 	int64_t frame_time_ns = total_app_time_ns(pa);
+
+	// Rate-limited pacing diagnostics: correlate the predicted display cadence
+	// returned to the app with our internal app/compositor budget estimates.
+	{
+		static int64_t s_next_log_ns;
+		if (now_ns >= s_next_log_ns) {
+			s_next_log_ns = now_ns + U_TIME_1S_IN_NS;
+			U_LOG_W("HWRX pacing: disp=%.2fms app_est=%.2fms (cpu=%.2f draw=%.2f gpu=%.2f) "
+			        "comp_est=%.2fms (margin=%.2f extra=%.2f) pred_delta=%.2fms lead=%.2fms compat=%d",
+			        time_ns_to_ms_f(display_period_ns), time_ns_to_ms_f(frame_time_ns),
+			        time_ns_to_ms_f(pa->app.cpu_time_ns), time_ns_to_ms_f(pa->app.draw_time_ns),
+			        time_ns_to_ms_f(pa->app.gpu_time_ns),
+			        time_ns_to_ms_f(total_compositor_time_ns(pa)), time_ns_to_ms_f(margin_time(pa)),
+			        time_ns_to_ms_f(pa->last_input.extra_ns),
+			        time_ns_to_ms_f(predict_ns - pa->last_returned_ns), time_ns_to_ms_f(predict_ns - now_ns),
+			        compat_mode ? 1 : 0);
+		}
+	}
 	// When should the client wake up.
 	int64_t wake_up_time_ns;
 
@@ -508,10 +612,16 @@ pa_predict(struct u_pacing_app *upa,
 	 * The former uses substantially more power but is sometimes useful in debugging
 	 *.or as a workaround.
 	 */
-	if (should_return_immediately(frame_time_ns, display_period_ns)) {
+	if (compat_mode && should_return_immediately(frame_time_ns, display_period_ns)) {
 		wake_up_time_ns = now_ns;
-	} else {
+	} else if (compat_mode) {
 		wake_up_time_ns = predict_ns - total_app_and_compositor_time_ns(pa);
+	} else {
+		// Fixed refresh lead: return one display period before the predicted
+		// scanout slot. This bounds WaitFrame to the panel cadence even when
+		// the caller is an asynchronous layer worker, and gives a normal app
+		// one full refresh to render for its slot.
+		wake_up_time_ns = predict_ns - display_period_ns;
 	}
 
 	// When the client's GPU work should have completed.
